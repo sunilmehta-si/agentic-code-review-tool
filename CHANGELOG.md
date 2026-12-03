@@ -4,6 +4,11 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-03
+
+A patch release for the container image, which the action runs: it is built on Python 3.15.1 instead of 3.12, pinned
+by digest.
+
 ### Changed
 
 - The container image is built on `python:3.15-slim` (3.15.1, built 2026-10-21, 19 days old) instead of 3.12. The
