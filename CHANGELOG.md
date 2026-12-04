@@ -4,6 +4,10 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-04
+
+A patch release: one false positive in ACR-SEC-002 fixed.
+
 ### Fixed
 
 - ACR-SEC-002 took a field of a secret's reference, reached by a dot, for the secret: a Go test that set
