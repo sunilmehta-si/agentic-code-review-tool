@@ -4,6 +4,13 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- ACR-SEC-002 took a field of a secret's reference, reached by a dot, for the secret: a Go test that set
+  `Spec.SecretStoreRef.Name` to a store's name was reported as a hardcoded password. Names that end in a
+  reference's field (`.Name`, `.Kind`, `.Ref`) are skipped after a dot as they were after `_` or a letter; a
+  credential-shaped value under a dotted name is still reported. Found by kube-diagnose's review.
+
 ## [0.11.2] - 2026-12-03
 
 A patch release for the container image, which the action runs: it is built on Python 3.15.1 instead of 3.12, pinned
