@@ -23,8 +23,9 @@ GENERIC = re.compile(
     r"\s*[:=]\s*['\"]([^'\"\s]{8,})['\"]")
 # Plural "tokens" names are settings, not credentials: max_tokens, http_tokens = "required", tokens_per_minute. A name
 # that ends in name, ref, key-name, path, flag and the like holds where a secret lives, not the secret: a
-# secret_name set to aws-creds, an initialPasswordSecretName naming a Kubernetes Secret, a TokenKey naming a key in it.
-NOT_A_SECRET_NAME = re.compile(r"(?i)tokens\b|tokens_|(_|[a-z])(names?|ref|refs|path|file|flag|flagname|header|field|label|prefix|suffix|"
+# secret_name set to aws-creds, an initialPasswordSecretName naming a Kubernetes Secret, a TokenKey naming a key in it,
+# or a field of such a reference reached by a dot (Spec.SecretStoreRef.Name, secretRef.kind).
+NOT_A_SECRET_NAME = re.compile(r"(?i)tokens\b|tokens_|(_|\.|[a-z])(names?|ref|refs|path|file|flag|flagname|header|field|label|prefix|suffix|"
                                r"type|kind|mode|url|uri|env|var|id|interval|ttl|count|length|len|endpoint|audience|annotation|"
                                r"format|version|subject|claims|keykey|param|pattern|mtime)$|"
                                r"(secret|token|password|passwd)[_-]?key$|(secret|token|password)key$")

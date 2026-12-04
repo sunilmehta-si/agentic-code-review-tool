@@ -39,12 +39,16 @@ class SecretRules(unittest.TestCase):
                  ("TokenAudience", "modelexpress", go), ("minioArtifactAccessKeyKey", "accesskey", go),
                  ("S3ParamAccessKeyKey", "accessKeyKey", go), ("AuthMethodTokenReview", "tokenreview", go),
                  ("CHANGE_PASSWORD_PARAM", "changePassword", {"lang:typescript"}), ("pass" + "word", "password", go),
-                 ("ARGOCD_AUTH_TOKEN", "$DEX_TOKEN", {"shell"}), ("passwordPattern", "^.{8,32}$", set()))
+                 ("ARGOCD_AUTH_TOKEN", "$DEX_TOKEN", {"shell"}), ("passwordPattern", "^.{8,32}$", set()),
+                 # a field of a reference, reached by a dot (seen in kube-diagnose's tests of External Secrets)
+                 ("s.ExternalSecrets[0].Spec.SecretStoreRef.Kind, s.ExternalSecrets[0].Spec.SecretStoreRef.Name",
+                  "ClusterSecretStore", go), ("spec.tlsSecretRef.name", "ingress-tls-cert", {"lang:typescript"}))
         for name, value, kinds in cases:
             src = f'{name} = "{value}"\n'
             self.assertEqual(ids("a.py", src, kinds), [], src)
         # a credential-shaped value still is one, whatever the name
-        for name, value in (("aws_secret_" + "access_key", "wJalrXUtnFEMI/K7MDENG/bPxRfiCY"), ("pass" + "word", "Tr0ub4dor&3xyz")):
+        for name, value in (("aws_secret_" + "access_key", "wJalrXUtnFEMI/K7MDENG/bPxRfiCY"), ("pass" + "word", "Tr0ub4dor&3xyz"),
+                            ("cfg.DB." + "Pass" + "word", "Tr0ub4dor&3xyz")):
             self.assertEqual(ids("a.py", f'{name} = "{value}"\n', PY), ["ACR-SEC-002"], name)
 
 
