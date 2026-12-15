@@ -202,3 +202,37 @@ class DependabotCooldownRule(unittest.TestCase):
 
     def test_it_runs_on_the_dependabot_file_only(self):
         self.assertEqual(self.findings(UPDATES, path="ci.yml", kinds={"github-actions"}), [])
+
+
+class UnsafeIndexStrategy(unittest.TestCase):
+    def test_each_place_the_strategy_is_set(self):
+        from agentic_code_review.classify import kinds
+        cases = [("pyproject.toml", "[tool.uv]\nindex-strategy = \"unsafe-best-match\"\n"),
+                 ("uv.toml", "index-strategy = 'unsafe-first-match'\n"),
+                 ("Dockerfile", "FROM python:3.14\nRUN uv pip install --index-strategy unsafe-best-match -r req.txt\n"),
+                 ("Dockerfile", "FROM python:3.14\nENV UV_INDEX_STRATEGY=unsafe-best-match\n"),
+                 (".github/workflows/ci.yml", "on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    env:\n"
+                                              "      UV_INDEX_STRATEGY: unsafe-best-match\n    steps:\n      - run: uv sync\n")]
+        for path, src in cases:
+            self.assertIn("ACR-DEP-007", ids(path, src, kinds(path, src)), path)
+
+    def test_the_default_strategy_comments_and_docs_are_quiet(self):
+        from agentic_code_review.classify import kinds
+        for path, src in (("pyproject.toml", "[tool.uv]\nindex-strategy = \"first-index\"\n"),
+                          ("pyproject.toml", "# index-strategy = \"unsafe-best-match\" was needed once\n"),
+                          ("README.md", "Run with --index-strategy unsafe-best-match if you must.\n")):
+            self.assertNotIn("ACR-DEP-007", ids(path, src, kinds(path, src)), src)
+
+
+class DependabotCodeExecution(unittest.TestCase):
+    SRC = ("version: 2\nupdates:\n  - package-ecosystem: pip\n    directory: /\n    schedule:\n      interval: weekly\n"
+           "    cooldown:\n      default-days: 14\n    registries: [internal]\n")
+
+    def test_allow_is_reported_at_its_line(self):
+        src = self.SRC + "    insecure-external-code-execution: allow\n"
+        found = [f.line for f in base.run_rules(".github/dependabot.yml", src, {"dependabot"}) if f.rule_id == "ACR-DEP-008"]
+        self.assertEqual(found, [10])
+
+    def test_deny_or_absent_is_quiet(self):
+        for src in (self.SRC, self.SRC + "    insecure-external-code-execution: deny\n"):
+            self.assertNotIn("ACR-DEP-008", ids(".github/dependabot.yml", src, {"dependabot"}))

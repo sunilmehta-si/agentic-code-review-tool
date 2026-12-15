@@ -1,0 +1,8 @@
+# Dependabot may run the package manager's code (setup.py, build scripts) while it updates this file's ecosystem.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    insecure-external-code-execution: allow

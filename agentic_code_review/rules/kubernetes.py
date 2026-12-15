@@ -66,22 +66,54 @@ def host_path(path, text, lines):
         yield f
 
 
+# Pod Security baseline: the only capabilities a container may add (the container runtime's defaults).
+BASELINE_CAPS = frozenset({"AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD", "NET_BIND_SERVICE",
+                           "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT"})
+# Each of these alone is a well-trodden way out of the container or onto other pods' traffic.
+ESCAPE_CAPS = frozenset({"ALL", "SYS_ADMIN", "NET_ADMIN", "SYS_PTRACE", "SYS_MODULE", "NET_RAW", "DAC_READ_SEARCH",
+                         "BPF", "SYS_BOOT"})
+# What RDMA (InfiniBand, RoCE, GPUDirect) needs to pin memory and drive the NIC. Inference charts add them to every
+# multi-node runtime (KServe's LLMInferenceService configs: 274 lines), so they are low: still outside baseline, and
+# the namespace still needs Pod Security privileged, but expected on a GPU node with an RDMA NIC.
+RDMA_CAPS = frozenset({"IPC_LOCK", "SYS_RAWIO"})
+
+
 @rule("ACR-K8S-004", "Dangerous Linux capability added", Severity.HIGH, "kubernetes", K8S,
-      fix="Drop ALL capabilities and add back only what the process needs (rarely more than NET_BIND_SERVICE).",
-      references=[PSS])
+      fix="Drop ALL capabilities and add back only what the process needs (rarely more than NET_BIND_SERVICE). The Pod "
+          "Security baseline profile allows only the runtime's default set; anything else needs the privileged profile.",
+      references=[PSS + "#baseline"])
 def capabilities(path, text, lines):
-    pat = re.compile(r"\b(SYS_ADMIN|NET_ADMIN|SYS_PTRACE|SYS_MODULE|NET_RAW|DAC_READ_SEARCH|\"?ALL\"?)\b")
+    def added(item: str) -> list[str]:
+        names = [n.strip().strip("'\"").upper() for n in item.strip().strip("[]").split(",")]
+        names = [n.removeprefix("CAP_") for n in names if n and not n.startswith("#")]
+        return [n for n in names if re.fullmatch(r"[A-Z_]+", n) and n not in BASELINE_CAPS]
+
+    def finding(i: int, names: list[str]):
+        if set(names) & ESCAPE_CAPS:
+            worst = Severity.HIGH
+        elif set(names) <= RDMA_CAPS:
+            return make(capabilities.info, path, i, f"Adds {', '.join(names)}, outside the Pod Security baseline set; "
+                        "expected only for RDMA (InfiniBand, GPUDirect).", Severity.LOW)
+        else:
+            worst = Severity.MEDIUM
+        return make(capabilities.info, path, i, f"Adds {', '.join(names)}, outside the Pod Security baseline set.", worst)
+
     in_add = False
     for i, line in enumerate(lines, start=1):
-        if re.match(r"^\s*add\s*:", line):
+        code = line.split("#", 1)[0]
+        if re.match(r"^\s*add\s*:", code):
             in_add = True
-            if pat.search(line.split(":", 1)[1]):
-                yield make(capabilities.info, path, i)
+            names = added(code.split(":", 1)[1])
+            if names:
+                yield finding(i, names)
             continue
         if in_add:
-            if re.match(r"^\s*-\s*", line) and pat.search(line):
-                yield make(capabilities.info, path, i)
-            elif not re.match(r"^\s*-", line):
+            item = re.match(r"^\s*-\s*(.*)$", code)
+            if item:
+                names = added(item.group(1))
+                if names:
+                    yield finding(i, names)
+            elif code.strip():
                 in_add = False
 
 
@@ -423,3 +455,219 @@ def allow_all_ingress(path, text, lines):
             start = find_line(lines, re.compile(r"^\s*ingress\s*:"))
             yield make(info, path, find_line(lines, re.compile(r"^\s*-\s*\{\s*\}\s*(#.*)?$"), start),
                        f"NetworkPolicy '{(doc.get('metadata') or {}).get('name', '')}' admits traffic from every pod and namespace.")
+
+
+# The Pod Security baseline's "safe" sysctls: namespaced per pod and isolated from other pods on the node. Copied from
+# the Pod Security Standards page (Kubernetes 1.37); a newer one shows up as a finding the reviewer can dismiss.
+SAFE_SYSCTLS = frozenset({
+    "kernel.shm_rmid_forced", "net.ipv4.ip_local_port_range", "net.ipv4.ip_unprivileged_port_start",
+    "net.ipv4.tcp_syncookies", "net.ipv4.ping_group_range", "net.ipv4.ip_local_reserved_ports",
+    "net.ipv4.tcp_keepalive_time", "net.ipv4.tcp_fin_timeout", "net.ipv4.tcp_keepalive_intvl",
+    "net.ipv4.tcp_keepalive_probes", "net.ipv4.tcp_rmem", "net.ipv4.tcp_wmem", "net.ipv4.tcp_slow_start_after_idle",
+    "net.ipv4.tcp_notsent_lowat",
+})
+
+
+@rule("ACR-K8S-022", "Pod sets a sysctl outside the safe set", Severity.MEDIUM, "kubernetes", ["kubernetes"],
+      fix="Keep pod sysctls to the Pod Security baseline's safe set. A kernel setting that is not namespaced changes the "
+          "node for every pod on it; set it on the node pool (kubelet --allowed-unsafe-sysctls or a node tuning "
+          "operator) for the nodes that need it.",
+      references=[PSS + "#baseline", "https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/"])
+def unsafe_sysctls(path, text, lines):
+    if is_fixture(path):
+        return
+    info = unsafe_sysctls.info
+    for doc in _workloads(text):
+        sysctls = (_pod_spec(doc).get("securityContext") or {}).get("sysctls")
+        for s in sysctls if isinstance(sysctls, list) else []:
+            name = str((s or {}).get("name", "")) if isinstance(s, dict) else ""
+            # The kubelet accepts either separator: kernel/shm_rmid_forced is kernel.shm_rmid_forced.
+            if name and name.replace("/", ".") not in SAFE_SYSCTLS:
+                yield make(info, path, find_line(lines, re.compile(rf"^\s*-?\s*name\s*:\s*['\"]?{re.escape(name)}['\"]?")),
+                           f"{doc['kind']} '{(doc.get('metadata') or {}).get('name', '')}' sets {name}.")
+
+
+def _security_contexts(doc: dict):
+    """(where, securityContext) for the pod and each of its containers, init and ephemeral ones included."""
+    spec = _pod_spec(doc)
+    if isinstance(spec.get("securityContext"), dict):
+        yield "the pod", spec["securityContext"]
+    for key in ("containers", "initContainers", "ephemeralContainers"):
+        for c in spec.get(key) if isinstance(spec.get(key), list) else []:
+            if isinstance(c, dict) and isinstance(c.get("securityContext"), dict):
+                yield f"container '{c.get('name')}'", c["securityContext"]
+
+
+SELINUX_TYPES = frozenset({"container_t", "container_init_t", "container_kvm_t", "container_engine_t"})
+
+
+@rule("ACR-K8S-023", "SELinux label lets the container out of its confinement", Severity.HIGH, "kubernetes",
+      ["kubernetes"],
+      fix="Leave seLinuxOptions.type unset (or container_t); never set seLinuxOptions.user or role. A type such as "
+          "spc_t (super-privileged container) or unconfined_t runs the process without SELinux confinement.",
+      references=[PSS + "#baseline"])
+def selinux_override(path, text, lines):
+    if is_fixture(path):
+        return
+    info = selinux_override.info
+    for doc in _workloads(text):
+        for where, sc in _security_contexts(doc):
+            opts = sc.get("seLinuxOptions")
+            if not isinstance(opts, dict):
+                continue
+            bad = [f"type {opts['type']}"] if opts.get("type") not in (None, "", *SELINUX_TYPES) else []
+            bad += [f"{k} {opts[k]}" for k in ("user", "role") if opts.get(k) not in (None, "")]
+            if bad:
+                key = "type" if bad[0].startswith("type") else bad[0].split()[0]
+                yield make(info, path, find_line(lines, re.compile(rf"^\s*{key}\s*:\s*['\"]?{re.escape(str(opts[key]))}")),
+                           f"{doc['kind']} '{(doc.get('metadata') or {}).get('name', '')}' sets SELinux "
+                           f"{', '.join(bad)} for {where}.")
+
+
+@rule("ACR-K8S-024", "Windows HostProcess container runs on the host", Severity.CRITICAL, "kubernetes", K8S,
+      fix="Run the workload as an ordinary Windows container. A HostProcess container runs as a process on the node, with "
+          "the node's network and file system; keep it to node agents in a namespace that enforces Pod Security "
+          "privileged, and review it as you would a DaemonSet with hostPath /.",
+      references=[PSS + "#baseline", "https://kubernetes.io/docs/tasks/configure-pod-container/create-hostprocess-pod/"])
+def host_process(path, text, lines):
+    yield from line_matches(host_process.info, path, lines, re.compile(r"^\s*hostProcess\s*:\s*['\"]?true\b"))
+
+
+# Pod Security baseline (Kubernetes 1.34+): a probe or lifecycle hook may not name a host. The kubelet makes the request,
+# from the node, so a host there turns the pod spec into a way to reach anything the node can reach.
+PROBES = ("livenessProbe", "readinessProbe", "startupProbe")
+
+
+@rule("ACR-K8S-025", "Probe or lifecycle hook sends the kubelet to another host", Severity.MEDIUM, "kubernetes",
+      ["kubernetes"],
+      fix="Drop `host:` from httpGet and tcpSocket handlers so the kubelet checks the pod's own IP. To check a "
+          "dependency, do it inside the container with an exec probe, or in the application's own health endpoint.",
+      references=[PSS + "#baseline"])
+def probe_host(path, text, lines):
+    if is_fixture(path):
+        return
+    info = probe_host.info
+    for doc in _workloads(text):
+        spec = _pod_spec(doc)
+        for key in ("containers", "initContainers", "ephemeralContainers"):
+            for c in spec.get(key) if isinstance(spec.get(key), list) else []:
+                if not isinstance(c, dict):
+                    continue
+                handlers = [(p, c.get(p)) for p in PROBES]
+                handlers += [(f"lifecycle.{h}", (c.get("lifecycle") or {}).get(h)) for h in ("postStart", "preStop")
+                             if isinstance(c.get("lifecycle"), dict)]
+                for where, h in handlers:
+                    for kind in ("httpGet", "tcpSocket"):
+                        host = (h or {}).get(kind, {}).get("host") if isinstance(h, dict) and isinstance(
+                            h.get(kind), dict) else None
+                        if host not in (None, ""):
+                            start = find_line(lines, re.compile(rf"^\s*{where.split('.')[-1]}\s*:"),
+                                              _container_line(lines, c.get("name")))
+                            yield make(info, path, find_line(lines, re.compile(r"^\s*host\s*:"), start),
+                                       f"Container '{c.get('name')}' {where} {kind} targets {host}.")
+
+
+# Groups every request falls into. A binding to system:unauthenticated (or the user system:anonymous) answers anyone who
+# can reach the API server; system:authenticated is every identity the cluster accepts, which on a managed cluster can
+# be any account of the cloud provider. Kubernetes binds them only to these discovery roles itself.
+PUBLIC_SUBJECTS = {("Group", "system:unauthenticated"): Severity.CRITICAL, ("User", "system:anonymous"): Severity.CRITICAL,
+                   ("Group", "system:authenticated"): Severity.HIGH}
+DISCOVERY_ROLES = {"system:discovery", "system:basic-user", "system:public-info-viewer"}
+
+
+@rule("ACR-K8S-026", "RBAC binding grants a role to anonymous or every authenticated user", Severity.CRITICAL,
+      "kubernetes", ["kubernetes"],
+      fix="Bind the role to the service accounts, users or groups that need it. Kubernetes binds the public groups only to "
+          "its discovery roles; anything more is open to anyone who reaches the API server, or to any identity it "
+          "accepts.",
+      references=["https://kubernetes.io/docs/reference/access-authn-authz/rbac/#user-facing-roles",
+                  "https://kubernetes.io/docs/concepts/security/rbac-good-practices/"])
+def public_binding(path, text, lines):
+    if is_fixture(path):
+        return
+    info = public_binding.info
+    for doc in _docs(text, {"RoleBinding", "ClusterRoleBinding"}):
+        role = str((doc.get("roleRef") or {}).get("name", ""))
+        if role in DISCOVERY_ROLES:
+            continue
+        subjects = doc.get("subjects") if isinstance(doc.get("subjects"), list) else []
+        for s in subjects:
+            key = (s.get("kind"), s.get("name")) if isinstance(s, dict) else None
+            if key in PUBLIC_SUBJECTS:
+                name = (doc.get("metadata") or {}).get("name", "")
+                yield make(info, path, find_line(lines, re.compile(rf"^\s*-?\s*name\s*:\s*['\"]?{re.escape(key[1])}['\"]?")),
+                           f"{doc['kind']} '{name}' grants {doc.get('roleRef', {}).get('kind', 'role')} '{role}' to "
+                           f"{key[1]}.", PUBLIC_SUBJECTS[key])
+
+
+@rule("ACR-K8S-027", "Service claims external IPs (CVE-2020-8554 traffic interception)", Severity.MEDIUM, "kubernetes",
+      ["kubernetes"],
+      fix="Use a LoadBalancer Service, or an Ingress or Gateway, for outside traffic. Any Service can claim any address in "
+          "externalIPs and the nodes route that address's traffic to it; turn on the DenyServiceExternalIPs admission "
+          "plugin, or a policy, so no Service can.",
+      references=["https://github.com/kubernetes/kubernetes/issues/97076",
+                  "https://kubernetes.io/docs/concepts/services-networking/service/#external-ips"])
+def external_ips(path, text, lines):
+    if is_fixture(path):
+        return
+    info = external_ips.info
+    for doc in _docs(text, {"Service"}):
+        ips = (doc.get("spec") or {}).get("externalIPs")
+        if isinstance(ips, list) and ips:
+            yield make(info, path, find_line(lines, re.compile(r"^\s*externalIPs\s*:")),
+                       f"Service '{(doc.get('metadata') or {}).get('name', '')}' claims {', '.join(map(str, ips[:3]))}"
+                       f"{' and more' if len(ips) > 3 else ''}.")
+
+
+@rule("ACR-K8S-028", "Long-lived service account token stored in a Secret", Severity.MEDIUM, "kubernetes", ["kubernetes"],
+      fix="Let pods use the short-lived projected token the kubelet mounts, and give anything outside the cluster a token "
+          "from `kubectl create token` (or the TokenRequest API) with an expiry. A kubernetes.io/service-account-token "
+          "Secret never expires and is valid until the Secret is deleted.",
+      references=["https://kubernetes.io/docs/concepts/security/service-accounts/#authenticating-credentials",
+                  "https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/#legacy-serviceaccount-token-cleaner"])
+def legacy_token_secret(path, text, lines):
+    if is_fixture(path):
+        return
+    info = legacy_token_secret.info
+    for doc in _docs(text, {"Secret"}):
+        if doc.get("type") == "kubernetes.io/service-account-token":
+            sa = ((doc.get("metadata") or {}).get("annotations") or {}).get("kubernetes.io/service-account.name", "?")
+            yield make(info, path, find_line(lines, re.compile(r"^\s*type\s*:\s*['\"]?kubernetes\.io/service-account-token")),
+                       f"Secret '{(doc.get('metadata') or {}).get('name', '')}' asks for a non-expiring token for "
+                       f"service account '{sa}'.")
+
+
+@rule("ACR-K8S-029", "Kubelet or API server accepts anonymous or unauthorised requests", Severity.CRITICAL, "kubernetes",
+      K8S + ["shell", "dockerfile", "terraform"],
+      fix="Turn anonymous access off on the kubelet (authentication.anonymous.enabled: false, --anonymous-auth=false) and "
+          "use Webhook authorisation (Node,RBAC on the API server). With AlwaysAllow or anonymous kubelet access, anyone "
+          "who reaches port 10250 can list pods and run commands in them.",
+      references=["https://kubernetes.io/docs/reference/access-authn-authz/kubelet-authn-authz/",
+                  "https://kubernetes.io/docs/reference/access-authn-authz/authorization/#authorization-modules"])
+def component_open_access(path, text, lines):
+    """Flags and kubeadm extraArgs (anonymous-auth true, authorization-mode AlwaysAllow), and the same settings in a
+    KubeletConfiguration document."""
+    info = component_open_access.info
+    flags = re.compile(r"""--anonymous-auth[=\s]+['"]?true\b|--authorization-mode[=\s]+['"]?([\w,]*,)?AlwaysAllow\b"""
+                       r"""|^\s*-?\s*['"]?(anonymous-auth)['"]?\s*:\s*['"]?true\b"""
+                       r"""|^\s*-?\s*['"]?authorization-mode['"]?\s*:\s*['"]?([\w,]*,)?AlwaysAllow\b""")
+    for f in line_matches(info, path, lines, flags):
+        if not lines[f.line - 1].lstrip().startswith("#"):
+            yield f
+    # kubeadm v1beta4 writes extraArgs as name/value pairs, the value on the next line
+    for i, line in enumerate(lines[:-1], start=1):
+        name = re.match(r"""^\s*-?\s*name\s*:\s*['"]?(anonymous-auth|authorization-mode)['"]?\s*$""", line)
+        value = re.match(r"""^\s*value\s*:\s*['"]?([\w,]+)""", lines[i])
+        if name and value and (value.group(1) == "true" if name.group(1) == "anonymous-auth"
+                               else "AlwaysAllow" in value.group(1).split(",")):
+            yield make(info, path, i + 1)
+    for doc in _docs(text, {"KubeletConfiguration"}):
+        authn = (doc.get("authentication") or {}) if isinstance(doc.get("authentication"), dict) else {}
+        authz = (doc.get("authorization") or {}) if isinstance(doc.get("authorization"), dict) else {}
+        if isinstance(authn.get("anonymous"), dict) and authn["anonymous"].get("enabled") is True:
+            yield make(info, path, find_line(lines, re.compile(r"^\s*enabled\s*:\s*true"),
+                                             find_line(lines, re.compile(r"^\s*anonymous\s*:"))),
+                       "KubeletConfiguration enables anonymous requests.")
+        if authz.get("mode") == "AlwaysAllow":
+            yield make(info, path, find_line(lines, re.compile(r"^\s*mode\s*:\s*['\"]?AlwaysAllow")),
+                       "KubeletConfiguration authorises every request (AlwaysAllow).")

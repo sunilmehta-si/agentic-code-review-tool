@@ -83,14 +83,17 @@ def world_writable(path, text, lines):
     yield from line_matches(world_writable.info, path, lines, pat)
 
 
+# Download and install commands told to skip TLS or signature checks; shared with the workflow rule ACR-GHA-021.
+VERIFICATION_OFF = re.compile(r"\bcurl\b[^|\n]*\s(-[a-zA-Z]*k[a-zA-Z]*|--insecure)\b|\bwget\b[^|\n]*--no-check-certificate"
+                              r"|--trusted-host\b|strict-ssl\s+false|--allow-untrusted\b|--allow-unauthenticated\b"
+                              r"|--nogpgcheck\b|http\.sslVerify(\s+|=)false\b|GIT_SSL_NO_VERIFY|PIP_TRUSTED_HOST", re.I)
+
+
 @rule("ACR-DOCKER-008", "TLS or package signature checks disabled during the build", Severity.HIGH, "container", DF,
       fix="Keep verification on. Add the private CA to the image (COPY ca.crt + update-ca-certificates) or use a trusted "
           "mirror instead of skipping checks; a man-in-the-middle can otherwise swap what gets installed.")
 def build_verification_off(path, text, lines):
-    pat = re.compile(r"\bcurl\b[^|\n]*\s(-[a-zA-Z]*k[a-zA-Z]*|--insecure)\b|\bwget\b[^|\n]*--no-check-certificate"
-                     r"|--trusted-host\b|strict-ssl\s+false|--allow-untrusted\b|--allow-unauthenticated\b|--nogpgcheck\b"
-                     r"|http\.sslVerify\s+false|GIT_SSL_NO_VERIFY|PIP_TRUSTED_HOST", re.I)
-    yield from line_matches(build_verification_off.info, path, lines, pat)
+    yield from line_matches(build_verification_off.info, path, lines, VERIFICATION_OFF)
 
 
 @rule("ACR-DOCKER-009", "Credential file copied into the image", Severity.HIGH, "container", DF,
@@ -175,3 +178,14 @@ def unpinned_install(path, text, lines):
                           for p in loose]
         if loose_all:                                      # one finding per RUN, naming everything loose in it
             yield make(info, path, line_no, "; ".join(loose_all) + ".")
+
+
+@rule("ACR-DOCKER-013", "Account password set during the image build", Severity.HIGH, "container", DF,
+      fix="Don't give image users a password: run as a non-root USER with no login, and use `docker exec` or an "
+          "orchestrator's exec to get in. The password stays in the image's layers or build history for anyone who "
+          "pulls it, and every container from the image shares it.",
+      references=["https://docs.docker.com/build/building/best-practices/#user"])
+def build_password(path, text, lines):
+    pat = re.compile(r"\|\s*(sudo\s+)?chpasswd\b|\bchpasswd\b[^\n]*<<<|\|\s*(sudo\s+)?passwd\b|\bpasswd\s+--stdin\b"
+                     r"|\b(useradd|usermod|adduser)\b[^\n#]*\s(-p|--password)[\s=]+\S")
+    yield from line_matches(build_password.info, path, lines, pat)

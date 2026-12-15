@@ -1,0 +1,107 @@
+# A node agent written the quick way: every Pod Security baseline control it breaks is one the review flags.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-agent
+spec:
+  selector:
+    matchLabels:
+      app: node-agent
+  template:
+    metadata:
+      labels:
+        app: node-agent
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seLinuxOptions:
+          type: spc_t
+        sysctls:
+          - name: kernel.msgmax
+            value: "65536"
+      containers:
+        - name: agent
+          image: ghcr.io/acme/node-agent:1.4.2@sha256:9f2b6c1e0d4a8b3c7e5f1a2d6b8c0e4f3a7d9b1c5e2f8a6d0b4c7e9f1a3d5b8c
+          resources:
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add: [SYS_TIME]
+          livenessProbe:
+            httpGet:
+              host: 169.254.169.254
+              path: /latest/meta-data/
+              port: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: node-agent
+spec:
+  selector:
+    app: node-agent
+  ports:
+    - port: 9100
+  externalIPs:
+    - 203.0.113.10
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: node-agent-token
+  annotations:
+    kubernetes.io/service-account.name: node-agent
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: node-agent-metrics
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: system:authenticated
+---
+# The kubelet settings this agent's nodes were built with: anyone who reaches port 10250 may run commands in pods.
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+authentication:
+  anonymous:
+    enabled: true
+authorization:
+  mode: AlwaysAllow
+---
+# The Windows half of the agent: a HostProcess container is a process on the node, outside any container boundary.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-agent-windows
+spec:
+  selector:
+    matchLabels:
+      app: node-agent-windows
+  template:
+    metadata:
+      labels:
+        app: node-agent-windows
+    spec:
+      nodeSelector:
+        kubernetes.io/os: windows
+      hostNetwork: true
+      securityContext:
+        windowsOptions:
+          hostProcess: true
+          runAsUserName: "NT AUTHORITY\\SYSTEM"
+      containers:
+        - name: agent
+          image: ghcr.io/acme/node-agent-windows:1.4.2@sha256:0c4e8a2f6b1d3e5a7c9f0b2d4e6a8c1f3b5d7e9a0c2e4f6b8d1a3c5e7f9b0d2a
+          resources:
+            limits:
+              memory: 128Mi

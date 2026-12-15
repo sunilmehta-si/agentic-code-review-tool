@@ -8,3 +8,19 @@ services:
     image: redis:7.4
     ports:
       - "6379:6379"
+  llm:
+    image: ollama/ollama:0.12.3
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      OLLAMA_ORIGINS: "*"
+  notebook:
+    image: quay.io/jupyter/base-notebook:2026-11-30
+    command: start-notebook.py --IdentityProvider.token='' --ServerApp.password=''
+  ray-head:
+    image: rayproject/ray:2.62.0
+    command: ray start --head --dashboard-host=0.0.0.0 --block
+    environment:
+      RAY_AUTH_MODE: disabled

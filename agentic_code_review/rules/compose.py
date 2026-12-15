@@ -5,7 +5,7 @@ import re
 
 from ..models import Severity
 from .base import line_matches, make, rule
-from .kubernetes import UNAUTHENTICATED_PORTS
+from .kubernetes import BASELINE_CAPS, ESCAPE_CAPS, RDMA_CAPS, UNAUTHENTICATED_PORTS
 
 COMPOSE = ["compose"]
 COMPOSE_REF = "https://docs.docker.com/reference/compose-file/services/"
@@ -65,3 +65,46 @@ def compose_exposed_port(path, text, lines):
         if target in EXPOSED_PORTS and ip in (None, "", "0.0.0.0", "[::]", "::"):
             f.detail = f"{EXPOSED_PORTS[target]} (port {target}) is published on every interface of the host."
             yield f
+
+
+@rule("ACR-COMPOSE-005", "Compose service adds a dangerous Linux capability", Severity.HIGH, "container", COMPOSE,
+      fix="Remove it from cap_add; add `cap_drop: [ALL]` and back only what the process needs (rarely more than "
+          "NET_BIND_SERVICE). SYS_ADMIN, NET_ADMIN, SYS_PTRACE and the like are each a known way out of the container.",
+      references=[COMPOSE_REF + "#cap_add", "https://man7.org/linux/man-pages/man7/capabilities.7.html"])
+def compose_capabilities(path, text, lines):
+    info = compose_capabilities.info
+
+    def check(i: int, item: str):
+        names = [n.strip().strip("'\"").upper().removeprefix("CAP_") for n in item.strip().strip("[]").split(",")]
+        names = [n for n in names if re.fullmatch(r"[A-Z_]+", n) and n not in BASELINE_CAPS]
+        if names:
+            sev = Severity.HIGH if set(names) & ESCAPE_CAPS else Severity.LOW if set(names) <= RDMA_CAPS else Severity.MEDIUM
+            return make(info, path, i, f"Adds {', '.join(names)}.", sev)
+
+    in_add = False
+    for i, line in enumerate(lines, start=1):
+        code = line.split("#", 1)[0]
+        head = re.match(r"^\s*cap_add\s*:(.*)$", code)
+        if head:
+            in_add = True
+            if (f := check(i, head.group(1))):
+                yield f
+            continue
+        if in_add:
+            item = re.match(r"^\s*-\s*(.*)$", code)
+            if item:
+                if (f := check(i, item.group(1))):
+                    yield f
+            elif code.strip():
+                in_add = False
+
+
+@rule("ACR-COMPOSE-006", "Compose service turns off seccomp, AppArmor, SELinux or the /proc masks", Severity.HIGH,
+      "container", COMPOSE,
+      fix="Remove the security_opt entry. Docker's default seccomp and AppArmor profiles block the syscalls most escapes "
+          "use; if one call is missing, write a profile that allows it (seccomp=./profile.json) rather than unconfined.",
+      references=[COMPOSE_REF + "#security_opt", "https://docs.docker.com/engine/security/seccomp/"])
+def compose_unconfined(path, text, lines):
+    pat = re.compile(r"""^\s*(-\s*|security_opt\s*:\s*\[.*)['"]?(seccomp|apparmor|systempaths)[:=]unconfined\b"""
+                     r"""|^\s*(-\s*|security_opt\s*:\s*\[.*)['"]?label[:=]disable\b""")
+    yield from line_matches(compose_unconfined.info, path, lines, pat)

@@ -1,0 +1,176 @@
+"""GitHub Actions rules added in 0.12."""
+import unittest
+
+from agentic_code_review.rules.base import run_rules
+from tests.helpers import ids
+
+GHA = {"github-actions"}
+WF = ".github/workflows/w.yml"
+
+
+def found(src, rule_id):
+    return [(f.line, f.severity.name, f.detail) for f in run_rules(WF, src, GHA) if f.rule_id == rule_id]
+
+
+class GithubScriptInjection(unittest.TestCase):
+    SRC = ("on: issues\njobs:\n  triage:\n    runs-on: ubuntu-latest\n    steps:\n"
+           "      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1\n"
+           "        with:\n          script: |\n            const title = '${{ github.event.issue.title }}'\n"
+           "            core.info(title)\n"
+           "      - name: label\n        with:\n          script: console.log('${{ github.event.issue.body }}')\n"
+           "        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1\n")
+
+    def test_untrusted_data_in_a_github_script_is_reported_whatever_the_key_order(self):
+        self.assertEqual(found(self.SRC, "ACR-GHA-002"),
+                         [(9, "HIGH", "Interpolated into actions/github-script JavaScript."),
+                          (13, "HIGH", "Interpolated into actions/github-script JavaScript.")])
+
+    def test_payload_reads_and_script_inputs_of_other_actions_are_quiet(self):
+        safe = self.SRC.replace("'${{ github.event.issue.title }}'", "context.payload.issue.title")
+        self.assertEqual(found(safe, "ACR-GHA-002"), [(13, "HIGH", "Interpolated into actions/github-script JavaScript.")])
+        other = ("on: issues\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
+                 "      - uses: some/action@60a0d83039c74a4aee543508d2ffcb1c3799cdea\n        with:\n"
+                 "          script: echo '${{ github.event.issue.title }}'\n")
+        self.assertNotIn("ACR-GHA-002", ids(WF, other, GHA))
+
+
+class RunMappingsAreNotScripts(unittest.TestCase):
+    def test_a_job_named_run_and_defaults_run_do_not_make_env_values_scripts(self):
+        src = ("on:\n  issue_comment:\n    types: [created]\ndefaults:\n  run:\n    shell: bash\njobs:\n  run:\n"
+               "    runs-on: ubuntu-latest\n    if: startsWith(github.event.comment.body, '/cvt')\n    steps:\n"
+               "      - env:\n          BODY: ${{ github.event.comment.body }}\n        run: |\n"
+               "          printf '%s' \"$BODY\"\n          echo ${{ github.event.comment.body }}\n")
+        self.assertEqual([line for line, *_ in found(src, "ACR-GHA-002")], [16])
+
+    def test_block_scalars_with_chomping_and_plain_multiline_scripts_still_count(self):
+        for head in ("run: |+", "run: >-", "run: |2", "run:"):
+            src = ("on: issues\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
+                   f"      - {head}\n          echo ${{{{ github.event.issue.title }}}}\n")
+            self.assertEqual([line for line, *_ in found(src, "ACR-GHA-002")], [7], head)
+
+
+class ActorBotCheck(unittest.TestCase):
+    def wf(self, trigger, cond):
+        return (f"on:\n  {trigger}:\n    types: [opened, synchronize]\njobs:\n  automerge:\n    runs-on: ubuntu-latest\n"
+                f"    if: {cond}\n    steps:\n      - run: gh pr merge --auto --squash \"$PR\"\n")
+
+    def test_actor_or_triggering_actor_compared_with_a_bot_in_a_privileged_workflow(self):
+        for trigger in ("pull_request_target", "workflow_run"):
+            for cond in ("github.actor == 'dependabot[bot]'", "${{ github.triggering_actor == \"renovate[bot]\" }}",
+                         "'dependabot[bot]' == github.actor && true"):
+                self.assertEqual([line for line, *_ in found(self.wf(trigger, cond), "ACR-GHA-019")], [7], (trigger, cond))
+
+    def test_the_pull_request_author_or_an_unprivileged_trigger_is_quiet(self):
+        self.assertEqual(found(self.wf("pull_request_target", "github.event.pull_request.user.login == 'dependabot[bot]'"),
+                               "ACR-GHA-019"), [])
+        self.assertEqual(found(self.wf("pull_request", "github.actor == 'dependabot[bot]'"), "ACR-GHA-019"), [])
+        self.assertEqual(found(self.wf("pull_request_target", "github.actor != 'dependabot[bot]'"), "ACR-GHA-019"), [])
+
+
+class ReleaseCache(unittest.TestCase):
+    def wf(self, on, steps, perms="    permissions:\n      contents: write\n"):
+        return f"on:\n{on}jobs:\n  publish:\n    runs-on: ubuntu-latest\n{perms}    steps:\n" + steps
+
+    def test_caches_restored_by_a_release_or_tag_workflow(self):
+        steps = ("      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0\n"
+                 "      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0\n"
+                 "        with:\n          cache: npm\n"
+                 "      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n"
+                 "        with:\n          path: ~/.m2\n          key: m2\n")
+        got = found(self.wf("  push:\n    tags: ['v*']\n", steps), "ACR-GHA-020")
+        self.assertEqual([(line, detail) for line, _, detail in got], [
+            (10, "The workflow runs on a pushed tag and restores actions/setup-go (caches by default since v4)."),
+            (11, "The workflow runs on a pushed tag and restores actions/setup-node cache: npm."),
+            (14, "The workflow runs on a pushed tag and restores actions/cache.")])
+        secret = steps + "      - run: twine upload dist/*\n        env:\n          TWINE_PASSWORD: ${{ secrets.PYPI_TOKEN }}\n"
+        self.assertEqual(len(found(self.wf("  push:\n    tags: ['v*']\n", secret, perms=""), "ACR-GHA-020")), 3)
+        uv = "      - uses: astral-sh/setup-uv@v6\n        with:\n          enable-cache: true\n"
+        self.assertEqual(len(found(self.wf("  release:\n    types: [published]\n", uv), "ACR-GHA-020")), 1)
+
+    def test_builds_without_cache_and_non_release_workflows_are_quiet(self):
+        steps = ("      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0\n"
+                 "        with:\n          cache: false\n"
+                 "      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0\n"
+                 "      - uses: actions/setup-go@v3\n      - uses: actions/cache/save@v4\n")
+        self.assertEqual(found(self.wf("  push:\n    tags: ['v*']\n", steps), "ACR-GHA-020"), [])
+        cached = "      - uses: actions/cache@v4\n        with:\n          path: x\n          key: k\n"
+        self.assertEqual(found(self.wf("  push:\n    branches: [main]\n", cached), "ACR-GHA-020"), [])
+        self.assertEqual(found(self.wf("  pull_request:\n", cached), "ACR-GHA-020"), [])
+        # a tag-triggered check with a read-only token and no secrets publishes nothing
+        self.assertEqual(found(self.wf("  push:\n    tags: ['v*']\n", cached, perms="    permissions:\n      contents: read\n"),
+                               "ACR-GHA-020"), [])
+
+
+class WorkflowVerificationOff(unittest.TestCase):
+    def wf(self, body):
+        return "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n" + body
+
+    def test_each_switch_is_reported(self):
+        for body in ("      - run: curl -fsSLk https://get.example.com/x.sh -o x.sh\n",
+                     "      - run: wget --no-check-certificate https://x/y.tgz\n",
+                     "      - run: pip install --trusted-host pypi.internal foo==1.0\n",
+                     "      - run: git -c http.sslVerify=false clone https://x/y\n",
+                     "      - env:\n          NODE_TLS_REJECT_UNAUTHORIZED: '0'\n        run: npm ci\n",
+                     "      - run: kubectl --insecure-skip-tls-verify apply -f k8s/\n",
+                     "      - run: npm config set strict-ssl false\n"):
+            self.assertIn("ACR-GHA-021", ids(WF, self.wf(body), GHA), body)
+
+    def test_verified_downloads_comments_and_explicit_true_settings_are_quiet(self):
+        body = ("      # curl -k was needed before the CA was added\n"
+                "      - run: curl -fsSL --cacert ca.pem https://x/y -o y\n"
+                "      - env:\n          NODE_TLS_REJECT_UNAUTHORIZED: '1'\n        run: kubectl --insecure-skip-tls-verify=false get ns\n")
+        self.assertNotIn("ACR-GHA-021", ids(WF, self.wf(body), GHA))
+
+
+class WorkflowRunArtifact(unittest.TestCase):
+    HEAD = ("on:\n  workflow_run:\n    workflows: [ci]\n    types: [completed]\njobs:\n  comment:\n"
+            "    runs-on: ubuntu-latest\n    permissions:\n      pull-requests: write\n    steps:\n"
+            "      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0\n")
+
+    def test_downloads_of_the_triggering_run_into_the_workspace(self):
+        src = self.HEAD + (
+            "      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0\n"
+            "        with:\n          run-id: ${{ github.event.workflow_run.id }}\n          github-token: ${{ github.token }}\n"
+            "      - uses: dawidd6/action-download-artifact@ac66b43f0e6a346234dd65d4d0c8fbb31cb316e5 # v11\n"
+            "        with:\n          path: ./\n"
+            "      - run: |\n          gh run download \"$RUN\" -n coverage\n          bash ./ci/post-comment.sh\n")
+        self.assertEqual([(line, detail) for line, _, detail in found(src, "ACR-GHA-022")], [
+            (12, "actions/download-artifact unpacks over the checkout."),
+            (16, "dawidd6/action-download-artifact unpacks over the checkout."),
+            (20, "gh run download unpacks over the checkout.")])
+
+    def test_downloads_into_runner_temp_same_run_downloads_and_other_triggers_are_quiet(self):
+        src = self.HEAD + (
+            "      - uses: actions/download-artifact@v4\n        with:\n          run-id: ${{ github.event.workflow_run.id }}\n"
+            "          path: ${{ runner.temp }}/artifact\n"
+            "      - uses: actions/download-artifact@v4\n        with:\n          name: built-here\n"
+            "      - uses: actions/download-artifact@v4\n        with:\n          run-id: ${{ github.event.workflow_run.id }}\n"
+            "          path: pr-comment\n"
+            "      - run: |\n          gh run download \"$RUN\" \\\n            -n coverage \\\n            -D \"$RUNNER_TEMP/cov\"\n")
+        self.assertEqual(found(src, "ACR-GHA-022"), [])
+        no_checkout = src.replace("      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0\n", "")
+        self.assertEqual(found(no_checkout.replace("path: pr-comment", "path: ."), "ACR-GHA-022"), [])
+        pushed = src.replace("  workflow_run:\n    workflows: [ci]\n    types: [completed]\n", "  push:\n")
+        self.assertEqual(found(pushed.replace("path: pr-comment", "path: ."), "ACR-GHA-022"), [])
+
+
+class PrivilegedCheckoutForms(unittest.TestCase):
+    def wf(self, with_):
+        return ("on:\n  pull_request_target:\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
+                "      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0\n        with:\n" + with_ +
+                "      - run: npm ci && npm test\n")
+
+    def test_merge_commit_and_fork_repository_checkouts_are_reported(self):
+        for with_ in ("          ref: ${{ github.event.pull_request.merge_commit_sha }}\n",
+                      "          repository: ${{ github.event.pull_request.head.repo.full_name }}\n"):
+            self.assertEqual([line for line, *_ in found(self.wf(with_), "ACR-GHA-001")], [9], with_)
+
+    def test_the_base_repository_and_base_sha_are_quiet(self):
+        for with_ in ("          ref: ${{ github.event.pull_request.base.sha }}\n",
+                      "          repository: ${{ github.repository }}\n"):
+            self.assertEqual(found(self.wf(with_), "ACR-GHA-001"), [], with_)
+
+    def test_a_checkout_naming_both_fork_and_head_is_one_finding(self):
+        with_ = ("          repository: ${{ github.event.pull_request.head.repo.full_name }}\n"
+                 "          ref: ${{ github.event.pull_request.head.sha }}\n")
+        self.assertEqual([line for line, *_ in found(self.wf(with_), "ACR-GHA-001")], [10])

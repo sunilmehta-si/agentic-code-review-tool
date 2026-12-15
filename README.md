@@ -260,8 +260,26 @@ others, with `scripts/sweep.py`), and the false positives that turn up are fixed
 deployments, the name of a secret is not the secret, a pull request's base branch is not attacker input. The changelog
 says how each sweep moved the counts.
 
+The Kubernetes rules cover every control of the [Pod Security baseline
+profile](https://kubernetes.io/docs/concepts/security/pod-security-standards/#baseline) (Kubernetes 1.37), so a
+manifest that a namespace enforcing baseline would refuse is caught in review, before it is applied:
 
-128 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
+| Baseline control | Rule |
+|---|---|
+| HostProcess | ACR-K8S-024 |
+| Host namespaces | ACR-K8S-002 |
+| Privileged containers | ACR-K8S-001 |
+| Capabilities | ACR-K8S-004 |
+| HostPath volumes | ACR-K8S-003 |
+| Host ports | ACR-K8S-013 |
+| Host probes and lifecycle hooks | ACR-K8S-025 |
+| AppArmor | ACR-K8S-012 |
+| SELinux | ACR-K8S-023 |
+| /proc mount type | ACR-K8S-014 |
+| Seccomp | ACR-K8S-012 |
+| Sysctls | ACR-K8S-022 |
+
+151 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
 
 <!-- regenerate: acr rules --format markdown -->
 
@@ -298,6 +316,7 @@ says how each sweep moved the counts.
 | Application code | `ACR-APP-024` | medium | Go HTTP server with no request timeouts |
 | Application code | `ACR-APP-025` | medium | File or directory created world-writable |
 | Application code | `ACR-APP-026` | high | Authorisation checked with assert |
+| Application code | `ACR-APP-027` | medium | Broken cipher or ECB mode used for encryption |
 | AI / LLM / agent code | `ACR-AI-001` | high | User input concatenated into a system prompt (LLM01 Prompt Injection) |
 | AI / LLM / agent code | `ACR-AI-002` | critical | LLM output used as code, shell, SQL or HTML (LLM05 Improper Output Handling) |
 | AI / LLM / agent code | `ACR-AI-003` | high | Agent given dangerous tools without guardrails (LLM06 Excessive Agency) |
@@ -315,6 +334,9 @@ says how each sweep moved the counts.
 | AI / LLM / agent code | `ACR-AI-015` | high | Agent settings open the whole disk or home directory to the agent |
 | AI / LLM / agent code | `ACR-AI-016` | high | Agent plugin marketplace entry not pinned to a commit (LLM03 Supply Chain) |
 | AI / LLM / agent code | `ACR-AI-017` | critical | Agent plugin hook runs a remote script or reads credentials (LLM03 Supply Chain) |
+| AI / LLM / agent code | `ACR-AI-018` | medium | Ollama accepts requests from any website (OLLAMA_ORIGINS=*) |
+| AI / LLM / agent code | `ACR-AI-019` | high | Jupyter server started with no token or password |
+| AI / LLM / agent code | `ACR-AI-020` | high | Ray cluster token authentication turned off (RAY_AUTH_MODE=disabled) |
 | AI / LLM / agent code | `ACR-MCP-001` | high | MCP server installed from an unpinned package |
 | AI / LLM / agent code | `ACR-MCP-003` | high | MCP server over plain HTTP or with broad host access |
 | AI / LLM / agent code | `ACR-MCP-004` | medium | MCP tools run without asking the user |
@@ -341,10 +363,20 @@ says how each sweep moved the counts.
 | Kubernetes | `ACR-K8S-019` | medium | NetworkPolicy allows all ingress traffic |
 | Kubernetes | `ACR-K8S-020` | high | RBAC grants a privilege-escalation path |
 | Kubernetes | `ACR-K8S-021` | low | Container keeps its default capabilities or may escalate privileges |
+| Kubernetes | `ACR-K8S-022` | medium | Pod sets a sysctl outside the safe set |
+| Kubernetes | `ACR-K8S-023` | high | SELinux label lets the container out of its confinement |
+| Kubernetes | `ACR-K8S-024` | critical | Windows HostProcess container runs on the host |
+| Kubernetes | `ACR-K8S-025` | medium | Probe or lifecycle hook sends the kubelet to another host |
+| Kubernetes | `ACR-K8S-026` | critical | RBAC binding grants a role to anonymous or every authenticated user |
+| Kubernetes | `ACR-K8S-027` | medium | Service claims external IPs (CVE-2020-8554 traffic interception) |
+| Kubernetes | `ACR-K8S-028` | medium | Long-lived service account token stored in a Secret |
+| Kubernetes | `ACR-K8S-029` | critical | Kubelet or API server accepts anonymous or unauthorised requests |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-001` | critical | Compose service runs privileged or shares a host namespace |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-002` | high | Compose service mounts the Docker socket or a sensitive host path |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-003` | medium | Compose image not pinned (latest or no tag) |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-004` | high | Compose publishes a database or unauthenticated port on all interfaces |
+| Containers (Dockerfile, Compose) | `ACR-COMPOSE-005` | high | Compose service adds a dangerous Linux capability |
+| Containers (Dockerfile, Compose) | `ACR-COMPOSE-006` | high | Compose service turns off seccomp, AppArmor, SELinux or the /proc masks |
 | Containers (Dockerfile, Compose) | `ACR-DOCKER-001` | medium | Base image not pinned (latest or no tag) |
 | Containers (Dockerfile, Compose) | `ACR-DOCKER-002` | medium | Image runs as root (no USER instruction) |
 | Containers (Dockerfile, Compose) | `ACR-DOCKER-003` | high | Remote script piped straight into a shell |
@@ -357,6 +389,7 @@ says how each sweep moved the counts.
 | Containers (Dockerfile, Compose) | `ACR-DOCKER-010` | medium | SSH server installed or exposed in the image |
 | Containers (Dockerfile, Compose) | `ACR-DOCKER-011` | medium | Stage copies from an external image not pinned (latest or no tag) |
 | Containers (Dockerfile, Compose) | `ACR-DOCKER-012` | medium | Package installed into the image at whatever version is latest |
+| Containers (Dockerfile, Compose) | `ACR-DOCKER-013` | high | Account password set during the image build |
 | GitHub Actions | `ACR-GHA-001` | critical | Privileged workflow checks out untrusted PR code |
 | GitHub Actions | `ACR-GHA-002` | high | Untrusted event data interpolated into a shell script |
 | GitHub Actions | `ACR-GHA-003` | medium | Third-party action not pinned to a commit SHA |
@@ -374,6 +407,10 @@ says how each sweep moved the counts.
 | GitHub Actions | `ACR-GHA-015` | high | Untrusted event data written into GITHUB_ENV or GITHUB_PATH |
 | GitHub Actions | `ACR-GHA-017` | high | Checkout credentials uploaded in a workflow artifact |
 | GitHub Actions | `ACR-GHA-018` | high | Action from an owner that looks like a well-known one (typosquat) |
+| GitHub Actions | `ACR-GHA-019` | high | Privileged workflow trusts a bot by github.actor |
+| GitHub Actions | `ACR-GHA-020` | medium | Release workflow restores a cache other workflows can write |
+| GitHub Actions | `ACR-GHA-021` | medium | Workflow step turns off TLS or package signature checks |
+| GitHub Actions | `ACR-GHA-022` | high | workflow_run job unpacks the triggering run's artifact into its workspace |
 | Terraform | `ACR-TF-001` | critical | Sensitive port open to the whole internet |
 | Terraform | `ACR-TF-002` | high | Storage or data service exposed publicly |
 | Terraform | `ACR-TF-003` | high | Encryption or TLS weakened |
@@ -388,12 +425,16 @@ says how each sweep moved the counts.
 | Terraform | `ACR-TF-012` | low | Bucket uses per-object ACLs instead of uniform access |
 | Terraform | `ACR-TF-013` | high | Serverless function exposed on a public URL without authentication |
 | Terraform | `ACR-TF-014` | medium | Secrets and keys can be permanently deleted at once |
+| Terraform | `ACR-TF-015` | medium | Long-lived IAM user access key created in Terraform |
+| Terraform | `ACR-TF-016` | high | VM runs as the default service account with the cloud-platform scope |
 | Dependencies | `ACR-DEP-001` | high | certifi pinned before 2026.10.18, which still trusts the compromised emSign ECC root |
 | Dependencies | `ACR-DEP-002` | high | Packages fetched over plain HTTP or from a host exempted from TLS checks |
 | Dependencies | `ACR-DEP-003` | medium | Extra package index next to PyPI, open to dependency confusion |
 | Dependencies | `ACR-DEP-004` | low | npm lock installs a package from git with no integrity hash |
 | Dependencies | `ACR-DEP-005` | medium | pip requirement installed from a moving git ref |
 | Dependencies | `ACR-DEP-006` | low | Dependabot proposes a release the day it is published |
+| Dependencies | `ACR-DEP-007` | medium | uv told to pick packages from any index (unsafe index strategy) |
+| Dependencies | `ACR-DEP-008` | medium | Dependabot allowed to run code from the manifests it updates |
 | Dependencies | `ACR-GHA-016` | medium | Dependency installed from a moving git ref in a workflow |
 
 ## Optional scanners
@@ -416,10 +457,10 @@ When two tools report the same issue on the same line, the report shows it once 
 
 | Part | State |
 |---|---|
-| Diff-aware engine, 109 built-in rules, 7 scanner adapters (run in parallel) | ✅ Done, unit-tested |
+| Diff-aware engine, 151 built-in rules, 7 scanner adapters (run in parallel) | ✅ Done, unit-tested |
 | Markdown / JSON / SARIF reports, CLI with severity gate | ✅ Done, unit-tested |
 | AI review agent (Claude + OpenAI-compatible) with read-only tools | ✅ Done, unit-tested with a fake model |
-| Inline PR comments and composite GitHub Action (single run) | ✅ Done, unit-tested; first live run pending |
+| Inline PR comments and composite GitHub Action (single run) | ✅ Done, unit-tested; live on [PR #1](https://github.com/sunilmehta-si/agentic-code-review-tool/pull/1) |
 | `.acr.yml` config, baseline, `acr explain`, pre-commit hook, container image | ✅ Done (v0.2.0) |
 | Scoped suppressions, `--staged`, GitHub annotations, `acr init`, coding-agent rules | ✅ Done (v0.3.0) |
 | Custom rules, `--include`, `acr classify`, SARIF fingerprints, secret redaction for the agent | ✅ Done (v0.4.0) |

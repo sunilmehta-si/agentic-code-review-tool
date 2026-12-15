@@ -12,7 +12,7 @@ import yaml
 
 from ..classify import PIP_PINS
 from ..models import Finding, Severity
-from .base import ignored, make, rule
+from .base import ignored, line_matches, make, rule
 
 LOCK = {"lockfile"}
 DEPENDABOT = {"dependabot"}
@@ -221,3 +221,33 @@ def dependabot_cooldown(path, text, lines):
         what = "has no cooldown" if "cooldown" not in update else f"waits {days} day{'s' if days != 1 else ''}"
         yield make(info, path, line, f"The '{update.get('package-ecosystem', '?')}' update {what}; a release that is "
                                      f"less than {MIN_COOLDOWN_DAYS} days old can be proposed.")
+
+
+@rule("ACR-DEP-007", "uv told to pick packages from any index (unsafe index strategy)", Severity.MEDIUM, "dependency",
+      ["python-project", "dockerfile", "shell", "github-actions", "compose", "kubernetes"],
+      fix="Drop the unsafe strategy and keep uv's default, first-index, which takes each package from the first index "
+          "that has it. If an internal package must come from a private index, pin it there with [tool.uv.sources] and "
+          "an explicit = true index.",
+      references=["https://docs.astral.sh/uv/concepts/indexes/#searching-across-multiple-indexes"])
+def unsafe_index_strategy(path: str, text: str, lines: list[str]) -> Iterable[Finding]:
+    """unsafe-best-match (pip's behaviour) and unsafe-first-match search every index for every package, so a public
+    package with an internal package's name can win; uv's documentation names the dependency-confusion risk. Set on
+    the command line, in UV_INDEX_STRATEGY, or as index-strategy in pyproject.toml or uv.toml."""
+    pat = re.compile(r"""(--index-strategy[\s=]+|UV_INDEX_STRATEGY['"]?\s*[:=]\s*|^\s*index-strategy\s*=\s*)['"]?"""
+                     r"""unsafe-(best|first)-match\b""", re.M)
+    for f in line_matches(unsafe_index_strategy.info, path, lines, pat):
+        if not lines[f.line - 1].lstrip().startswith("#"):
+            yield f
+
+
+@rule("ACR-DEP-008", "Dependabot allowed to run code from the manifests it updates", Severity.MEDIUM, "dependency",
+      DEPENDABOT,
+      fix="Remove `insecure-external-code-execution: allow`. If the update fails without it, vendor or pin what setup.py "
+          "or the Gemfile runs, or update that ecosystem by hand. GitHub's reference warns that the option lets a "
+          "compromised package steal the credentials of the registries the update uses.",
+      references=[DEPENDABOT_OPTIONS + "#insecure-external-code-execution"])
+def dependabot_code_execution(path, text, lines):
+    """Supported for bundler, mix and pip: Dependabot runs setup.py, a Gemfile or mix.exs while it updates, with that
+    update's registry credentials in reach."""
+    pat = re.compile(r"""^\s*insecure-external-code-execution\s*:\s*['"]?allow\b""")
+    yield from line_matches(dependabot_code_execution.info, path, lines, pat)

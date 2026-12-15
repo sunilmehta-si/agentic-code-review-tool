@@ -224,3 +224,43 @@ def public_function_url(path, text, lines):
 def secret_store_purge(path, text, lines):
     pat = re.compile(r"\bpurge_protection_enabled\s*=\s*false\b|\brecovery_window_in_days\s*=\s*0\b")
     yield from line_matches(secret_store_purge.info, path, lines, pat)
+
+
+@rule("ACR-TF-015", "Long-lived IAM user access key created in Terraform", Severity.MEDIUM, "iac", TF,
+      fix="Give workloads a role instead (an instance profile, IRSA or EKS Pod Identity, GitHub OIDC for CI). If a key is "
+          "unavoidable, create it outside Terraform: the secret is written in plain text to the state file, and anyone "
+          "who can read the state has it until the key is rotated.",
+      references=["https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_access_key",
+                  "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html#bp-workloads-use-roles"])
+def iam_access_key(path, text, lines):
+    """aws_iam_access_key without a pgp_key keeps the secret in state unencrypted; with one, the encrypted secret is
+    there instead, which is still a long-lived key, so both are reported and the detail says which."""
+    info = iam_access_key.info
+    for start, end, header in _blocks(lines):
+        if re.match(r'^resource\s+"aws_iam_access_key"', header):
+            body = "\n".join(lines[start - 1:end])
+            how = "encrypted with a PGP key" if re.search(r"^\s*pgp_key\s*=", body, re.M) else "in plain text"
+            yield make(info, path, start, f"The secret is stored in the Terraform state {how}.")
+
+
+@rule("ACR-TF-016", "VM runs as the default service account with the cloud-platform scope", Severity.HIGH, "iac", TF,
+      fix="Create a service account for the VM with only the roles it needs, set it in service_account.email, and keep "
+          "scopes = [\"cloud-platform\"] with IAM doing the limiting. The Compute Engine default account has Editor on the "
+          "project in many organisations, so any code on the VM (or an SSRF to the metadata server) gets that.",
+      references=["https://cloud.google.com/compute/docs/access/service-accounts#default_service_account"])
+def gce_default_account(path, text, lines):
+    info = gce_default_account.info
+    kinds = ("google_compute_instance", "google_compute_instance_template", "google_compute_region_instance_template")
+    for start, end, header in _blocks(lines):
+        if not re.match(rf'^resource\s+"({"|".join(kinds)})"', header):
+            continue
+        body = "\n".join(lines[start - 1:end])
+        sa = re.search(r"service_account\s*\{([^{}]*)\}", body)
+        if not sa or not re.search(r"cloud-platform", sa.group(1)):
+            continue
+        email = re.search(r"email\s*=\s*([^\n]+)", sa.group(1))
+        if email is None or re.search(r"-compute@developer\.gserviceaccount\.com|default_service_account", email.group(1)):
+            yield make(info, path, start + body[:sa.start()].count("\n"),
+                       "service_account has the cloud-platform scope and no email of its own, so the VM gets the "
+                       "Compute Engine default account." if email is None else
+                       "service_account is the Compute Engine default account, with the cloud-platform scope.")

@@ -452,3 +452,14 @@ class RulesCategoryTests(unittest.TestCase):
         data = json.loads(buf.getvalue())
         self.assertTrue(data)
         self.assertEqual({r["category"] for r in data}, {"ai-security"})
+
+
+class ReadmeStatusTable(unittest.TestCase):
+    def test_the_status_row_counts_rules_and_scanners_from_the_code(self):
+        from pathlib import Path
+
+        from agentic_code_review.rules import base
+        from agentic_code_review.scanners.tools import ALL_SCANNERS
+        readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+        row = next(line for line in readme.splitlines() if line.startswith("| Diff-aware engine"))
+        self.assertIn(f"{len(base.REGISTRY)} built-in rules, {len(ALL_SCANNERS)} scanner adapters", row)

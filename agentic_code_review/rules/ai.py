@@ -172,3 +172,59 @@ def public_demo(path, text, lines):
         if "auth=" in lines[f.line - 1]:
             f.severity, f.detail = Severity.LOW, "The link is public but protected by auth=; check the credentials are not hardcoded."
         yield f
+
+
+@rule("ACR-AI-018", "Ollama accepts requests from any website (OLLAMA_ORIGINS=*)", Severity.MEDIUM, "ai-security",
+      ["dockerfile", "compose", "kubernetes", "helm-template", "shell", "github-actions"],
+      fix="List the origins that need the API (OLLAMA_ORIGINS=https://app.example.com), or leave it unset: Ollama has no "
+          "authentication, so with * any page the user opens can call it from their browser, read its models and run "
+          "prompts on its GPU.",
+      references=["https://docs.ollama.com/faq#how-can-i-allow-additional-web-origins-to-access-ollama"])
+def ollama_any_origin(path, text, lines):
+    """The environment variable set to a bare *, or a list holding one, in an image, Compose file, manifest, script or
+    workflow."""
+    pat = re.compile(r"""OLLAMA_ORIGINS['"]?\s*[:=]\s*['"]?([^'"\s#]*,)?\*(['"\s,]|$)"""
+                     r"""|name\s*:\s*['"]?OLLAMA_ORIGINS['"]?\s*,?\s*value\s*:\s*['"]?\*['"]?""")
+    yield from line_matches(ollama_any_origin.info, path, lines, pat)
+    # Kubernetes env entries put the value on the next line
+    for i, line in enumerate(lines[:-1], start=1):
+        if re.match(r"""^\s*-?\s*name\s*:\s*['"]?OLLAMA_ORIGINS['"]?\s*$""", line) and \
+                re.match(r"""^\s*value\s*:\s*['"]?\*['"]?\s*(#.*)?$""", lines[i]):
+            yield make(ollama_any_origin.info, path, i + 1)
+
+
+SERVER_FILES = ["dockerfile", "compose", "kubernetes", "helm-template", "shell", "github-actions"]
+
+
+@rule("ACR-AI-019", "Jupyter server started with no token or password", Severity.HIGH, "ai-security", SERVER_FILES + ["lang:python"],
+      fix="Keep Jupyter's token (it is generated at start) or set a hashed password, and reach the server through a "
+          "tunnel or an authenticating proxy. An open notebook server is a shell on the machine, with its GPU, data "
+          "and cloud credentials; scanners look for them on the internet.",
+      references=["https://jupyter-server.readthedocs.io/en/latest/operators/security.html"])
+def jupyter_no_auth(path, text, lines):
+    """The token or password option of ServerApp, NotebookApp or IdentityProvider set to an empty string, on a command
+    line, in a manifest's args or in a jupyter_server_config.py. Jupyter's security guide gives empty values as the
+    way to turn authentication off."""
+    pat = re.compile(r"""\b(ServerApp|NotebookApp|IdentityProvider)\.(token|password)\s*=\s*"""
+                     r"""(''|""|\\['"]\\['"]|['"]?(\s|$|[,\]]))""")
+    for f in line_matches(jupyter_no_auth.info, path, lines, pat):
+        if not lines[f.line - 1].lstrip().startswith("#"):
+            yield f
+
+
+@rule("ACR-AI-020", "Ray cluster token authentication turned off (RAY_AUTH_MODE=disabled)", Severity.HIGH,  # acr:ignore[ACR-AI-020]
+      "ai-security", SERVER_FILES + ["lang:python"],
+      fix="Leave RAY_AUTH_MODE unset (token authentication is on by default since Ray 2.61) and hand clients the token. "
+          "Without it, anyone who reaches the dashboard or the Jobs API can submit a job, which is code execution on "
+          "every node; attackers have scanned for open Ray clusters since 2023 (ShadowRay).",
+      references=["https://docs.ray.io/en/latest/ray-security/index.html",
+                  "https://nvd.nist.gov/vuln/detail/CVE-2023-48022"])
+def ray_auth_disabled(path, text, lines):
+    pat = re.compile(r"""RAY_AUTH_MODE['"\]]*\s*[:=,]?\s*['"]?disabled\b""")
+    for f in line_matches(ray_auth_disabled.info, path, lines, pat):
+        if not lines[f.line - 1].lstrip().startswith("#"):
+            yield f
+    for i, line in enumerate(lines[:-1], start=1):      # Kubernetes env: value on the next line
+        if re.match(r"""^\s*-?\s*name\s*:\s*['"]?RAY_AUTH_MODE['"]?\s*$""", line) and \
+                re.match(r"""^\s*value\s*:\s*['"]?disabled['"]?\s*(#.*)?$""", lines[i]):
+            yield make(ray_auth_disabled.info, path, i + 1)

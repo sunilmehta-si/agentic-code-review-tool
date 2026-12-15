@@ -1,0 +1,15 @@
+# Release and bot workflows with the patterns that turn a pull request into the release's credentials.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - run: curl -fsSLk https://downloads.example.com/signer.tgz -o signer.tgz
+      - run: make release

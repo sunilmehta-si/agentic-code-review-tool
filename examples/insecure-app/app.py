@@ -80,3 +80,8 @@ def unpack_model(archive):
 def delete_model(request, model):
     assert request.user.is_admin, "admins only"
     model.delete()
+
+
+def encrypt_token(key, token):
+    from Crypto.Cipher import AES
+    return AES.new(key, AES.MODE_ECB).encrypt(token)

@@ -1,0 +1,84 @@
+"""Kubernetes rules added in 0.12 outside Pod Security: RBAC subjects, Services, service account tokens."""
+import unittest
+
+from agentic_code_review.rules.base import run_rules
+from tests.helpers import ids
+
+K8S = {"kubernetes"}
+
+
+def binding(subject_kind: str, subject: str, role: str = "view", kind: str = "ClusterRoleBinding") -> str:
+    return (f"apiVersion: rbac.authorization.k8s.io/v1\nkind: {kind}\nmetadata:\n  name: open\nroleRef:\n"
+            f"  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: {role}\nsubjects:\n"
+            f"  - kind: ServiceAccount\n    name: app\n    namespace: default\n"
+            f"  - apiGroup: rbac.authorization.k8s.io\n    kind: {subject_kind}\n    name: {subject}\n")
+
+
+class PublicBindingRule(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.severity.name, f.detail) for f in run_rules("rb.yaml", src, K8S) if f.rule_id == "ACR-K8S-026"]
+
+    def test_anonymous_and_unauthenticated_are_critical_authenticated_high(self):
+        self.assertEqual(self.found(binding("Group", "system:unauthenticated")),
+                         [(15, "CRITICAL", "ClusterRoleBinding 'open' grants ClusterRole 'view' to system:unauthenticated.")])
+        self.assertEqual(self.found(binding("User", "system:anonymous", kind="RoleBinding"))[0][1], "CRITICAL")
+        self.assertEqual(self.found(binding("Group", "'system:authenticated'", role="edit"))[0][:2], (15, "HIGH"))
+
+    def test_discovery_roles_and_ordinary_subjects_are_quiet(self):
+        for role in ("system:discovery", "system:basic-user", "system:public-info-viewer"):
+            self.assertEqual(self.found(binding("Group", "system:authenticated", role=role)), [], role)
+        self.assertEqual(self.found(binding("Group", "system:serviceaccounts:ci")), [])
+        self.assertEqual(self.found(binding("User", "system:anonymous").replace("subjects:\n", "subjects: oops\n#")), [])
+
+
+SERVICE = "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\nspec:\n  selector:\n    app: web\n  ports:\n    - port: 80\n"
+
+
+class ExternalIpsRule(unittest.TestCase):
+    def test_a_service_with_external_ips_is_reported_at_the_field(self):
+        src = SERVICE + "  externalIPs:\n    - 10.0.0.1\n    - 8.8.8.8\n    - 1.1.1.1\n    - 9.9.9.9\n"
+        found = [(f.line, f.detail) for f in run_rules("svc.yaml", src, K8S) if f.rule_id == "ACR-K8S-027"]
+        self.assertEqual(found, [(10, "Service 'web' claims 10.0.0.1, 8.8.8.8, 1.1.1.1 and more.")])
+
+    def test_empty_or_absent_external_ips_and_load_balancers_are_quiet(self):
+        self.assertNotIn("ACR-K8S-027", ids("svc.yaml", SERVICE, K8S))
+        self.assertNotIn("ACR-K8S-027", ids("svc.yaml", SERVICE + "  externalIPs: []\n", K8S))
+        self.assertNotIn("ACR-K8S-027", ids("svc.yaml", SERVICE + "  type: LoadBalancer\n  loadBalancerIP: 1.2.3.4\n", K8S))
+
+
+class LegacyTokenRule(unittest.TestCase):
+    def test_a_service_account_token_secret_is_reported(self):
+        src = ("apiVersion: v1\nkind: Secret\nmetadata:\n  name: ci-token\n  annotations:\n"
+               "    kubernetes.io/service-account.name: ci\ntype: kubernetes.io/service-account-token\n")
+        found = [(f.line, f.detail) for f in run_rules("s.yaml", src, K8S) if f.rule_id == "ACR-K8S-028"]
+        self.assertEqual(found, [(7, "Secret 'ci-token' asks for a non-expiring token for service account 'ci'.")])
+        self.assertNotIn("ACR-K8S-011", ids("s.yaml", src, K8S))      # no data: not a committed value
+
+    def test_other_secret_types_are_quiet(self):
+        for t in ("Opaque", "kubernetes.io/tls", "kubernetes.io/dockerconfigjson"):
+            src = f"apiVersion: v1\nkind: Secret\nmetadata:\n  name: x\ntype: {t}\n"
+            self.assertNotIn("ACR-K8S-028", ids("s.yaml", src, K8S), t)
+
+
+class ComponentOpenAccess(unittest.TestCase):
+    def test_kubelet_configuration_and_flags(self):
+        src = ("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nauthentication:\n  anonymous:\n"
+               "    enabled: true\n  webhook:\n    enabled: true\nauthorization:\n  mode: AlwaysAllow\n")
+        found = [(f.line, f.detail) for f in run_rules("kubelet.yaml", src, K8S) if f.rule_id == "ACR-K8S-029"]
+        self.assertEqual(found, [(5, "KubeletConfiguration enables anonymous requests."),
+                                 (9, "KubeletConfiguration authorises every request (AlwaysAllow).")])
+        for line in ("kubelet --anonymous-auth=true --kubeconfig /etc/kubernetes/kubelet.conf\n",
+                     "kube-apiserver --authorization-mode=Node,AlwaysAllow \\\n"):
+            self.assertIn("ACR-K8S-029", ids("start.sh", line, {"shell"}), line)
+        kubeadm = ("apiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\napiServer:\n  extraArgs:\n"
+                   "    - name: authorization-mode\n      value: Node,AlwaysAllow\n"
+                   "    - name: anonymous-auth\n      value: \"false\"\n")
+        self.assertEqual([f.line for f in run_rules("kubeadm.yaml", kubeadm, K8S) if f.rule_id == "ACR-K8S-029"], [6])
+        self.assertIn("ACR-K8S-029", ids("kubeadm.yaml", "kubeletExtraArgs:\n  anonymous-auth: \"true\"\n", K8S))
+
+    def test_secure_settings_and_comments_are_quiet(self):
+        src = ("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nauthentication:\n  anonymous:\n"
+               "    enabled: false\nauthorization:\n  mode: Webhook\n")
+        self.assertNotIn("ACR-K8S-029", ids("kubelet.yaml", src, K8S))
+        self.assertNotIn("ACR-K8S-029", ids("start.sh", "kubelet --anonymous-auth=false --authorization-mode=Webhook\n"
+                                                        "# --authorization-mode=AlwaysAllow is for tests only\n", {"shell"}))
