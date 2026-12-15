@@ -469,3 +469,21 @@ def assert_for_authorisation(path, text, lines):
                      r"can_(read|write|edit|delete|view|access)|permissions?|authoriz\w*|authent\w*|is_allowed|allowed|roles?|token|api_key|owner_id|user_id"
                      r"|current_user|request\.user|scopes?)\b", re.I)
     yield from line_matches(assert_for_authorisation.info, path, lines, pat)
+
+
+@rule("ACR-APP-027", "Broken cipher or ECB mode used for encryption", Severity.MEDIUM, "app-security", PY + JS + GO,
+      fix="Use an authenticated cipher: AES-GCM or ChaCha20-Poly1305 (Python cryptography's AESGCM, Node "
+          "createCipheriv('aes-256-gcm'), Go crypto/cipher NewGCM), with a fresh random nonce per message. DES, 3DES, RC4 "
+          "and Blowfish are broken or too small, and ECB encrypts equal blocks to equal ciphertext.",
+      references=["https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html#algorithms"])
+def broken_cipher(path, text, lines):
+    """Python: PyCryptodome's DES/DES3/ARC4/Blowfish modules and MODE_ECB, cryptography's ECB mode and TripleDES/ARC4/
+    Blowfish algorithms. Node: createCipheriv or createDecipheriv with an ECB, DES, RC4 or Blowfish name, and the
+    removed createCipher, which derived its key with one MD5 round. Go: crypto/des and crypto/rc4 constructors; tests
+    are skipped as for the weak-hash rule, since they exercise the primitives."""
+    if path.endswith(".go") and _is_test(path):
+        return
+    pat = re.compile(r"\b(DES3?|ARC4|Blowfish)\.new\(|\.MODE_ECB\b|\bmodes\.ECB\(|\balgorithms\.(TripleDES|ARC4|Blowfish)\("  # acr:ignore[ACR-APP-027]
+                     r"""|create(De)?[cC]ipheriv\(\s*['"`](\w+-)*(ecb|des|rc4|bf)\b|\bcrypto\.create(De)?[cC]ipher\("""  # acr:ignore[ACR-APP-027]
+                     r"|\b(des\.NewCipher|des\.NewTripleDESCipher|rc4\.NewCipher)\(", re.I)  # acr:ignore[ACR-APP-027]
+    yield from line_matches(broken_cipher.info, path, lines, pat)

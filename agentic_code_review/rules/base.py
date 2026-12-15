@@ -46,8 +46,8 @@ def expired_on(text: str, rule_id: str, today: datetime.date | None = None) -> s
 # rules whose checks that tool also makes, and no others: a bare `//nolint` silences linters, not security rules.
 GOSEC_MARKER = re.compile(r"//\s*(?:nolint\s*:[\w,\s-]*\bgosec\b|#nosec\b)")
 BANDIT_MARKER = re.compile(r"#\s*nosec\b")
-GOSEC_RULES = frozenset(f"ACR-APP-{n:03d}" for n in (1, 2, 5, 7, 10, 13, 14, 22, 23, 24, 25))
-BANDIT_RULES = frozenset(f"ACR-APP-{n:03d}" for n in (1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 21, 22, 23, 26))
+GOSEC_RULES = frozenset(f"ACR-APP-{n:03d}" for n in (1, 2, 5, 7, 10, 13, 14, 22, 23, 24, 25, 27))
+BANDIT_RULES = frozenset(f"ACR-APP-{n:03d}" for n in (1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 21, 22, 23, 26, 27))
 
 
 def _acknowledged(text: str, rule_id: str) -> bool:
