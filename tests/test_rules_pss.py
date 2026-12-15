@@ -50,3 +50,37 @@ class SelinuxRule(unittest.TestCase):
         for t in ("container_t", "container_init_t", "container_kvm_t", "container_engine_t", '""'):
             src = pod(f"  securityContext:\n    seLinuxOptions:\n      type: {t}\n      level: s0:c123,c456\n")
             self.assertNotIn("ACR-K8S-023", ids("pod.yaml", src, K8S), t)
+
+
+class HostProcessRule(unittest.TestCase):
+    def test_host_process_true_is_critical_wherever_it_is_set(self):
+        src = pod("  securityContext:\n    windowsOptions:\n      hostProcess: true\n      runAsUserName: "
+                  "'NT AUTHORITY\\\\SYSTEM'\n  hostNetwork: true\n")
+        found = [f for f in run_rules("pod.yaml", src, K8S) if f.rule_id == "ACR-K8S-024"]
+        self.assertEqual([(f.line, f.severity.name) for f in found], [(8, "CRITICAL")])
+        self.assertIn("ACR-K8S-024", ids("templates/ds.yaml", "      windowsOptions:\n        hostProcess: true\n",
+                                         {"helm-template"}))
+
+    def test_false_or_absent_is_quiet(self):
+        self.assertNotIn("ACR-K8S-024", ids("pod.yaml", pod("  securityContext:\n    windowsOptions:\n"
+                                                            "      hostProcess: false\n"), K8S))
+
+
+class ProbeHostRule(unittest.TestCase):
+    def test_a_probe_or_hook_with_a_host_is_reported_at_that_host(self):
+        src = pod(container="      livenessProbe:\n        httpGet:\n          host: 169.254.169.254\n"
+                            "          path: /latest/meta-data/\n          port: 80\n"
+                            "      lifecycle:\n        preStop:\n          tcpSocket:\n            host: db.internal\n"
+                            "            port: 5432\n")
+        found = [f for f in run_rules("pod.yaml", src, K8S) if f.rule_id == "ACR-K8S-025"]
+        self.assertEqual([(f.line, f.detail) for f in found], [
+            (11, "Container 'app' livenessProbe httpGet targets 169.254.169.254."),
+            (17, "Container 'app' lifecycle.preStop tcpSocket targets db.internal."),
+        ])
+
+    def test_probes_on_the_pod_ip_and_exec_probes_are_quiet(self):
+        src = pod(container="      readinessProbe:\n        httpGet:\n          path: /healthz\n          port: 8080\n"
+                            "          httpHeaders:\n            - name: Host\n              value: example.com\n"
+                            "      startupProbe:\n        exec:\n          command: [cat, /tmp/ready]\n"
+                            "      livenessProbe:\n        tcpSocket:\n          port: 8080\n          host: ''\n")
+        self.assertNotIn("ACR-K8S-025", ids("pod.yaml", src, K8S))

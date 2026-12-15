@@ -261,7 +261,7 @@ deployments, the name of a secret is not the secret, a pull request's base branc
 says how each sweep moved the counts.
 
 
-130 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
+132 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
 
 <!-- regenerate: acr rules --format markdown -->
 
@@ -343,6 +343,8 @@ says how each sweep moved the counts.
 | Kubernetes | `ACR-K8S-021` | low | Container keeps its default capabilities or may escalate privileges |
 | Kubernetes | `ACR-K8S-022` | medium | Pod sets a sysctl outside the safe set |
 | Kubernetes | `ACR-K8S-023` | high | SELinux label lets the container out of its confinement |
+| Kubernetes | `ACR-K8S-024` | critical | Windows HostProcess container runs on the host |
+| Kubernetes | `ACR-K8S-025` | medium | Probe or lifecycle hook sends the kubelet to another host |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-001` | critical | Compose service runs privileged or shares a host namespace |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-002` | high | Compose service mounts the Docker socket or a sensitive host path |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-003` | medium | Compose image not pinned (latest or no tag) |

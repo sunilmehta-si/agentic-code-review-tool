@@ -490,3 +490,46 @@ def selinux_override(path, text, lines):
                 yield make(info, path, find_line(lines, re.compile(rf"^\s*{key}\s*:\s*['\"]?{re.escape(str(opts[key]))}")),
                            f"{doc['kind']} '{(doc.get('metadata') or {}).get('name', '')}' sets SELinux "
                            f"{', '.join(bad)} for {where}.")
+
+
+@rule("ACR-K8S-024", "Windows HostProcess container runs on the host", Severity.CRITICAL, "kubernetes", K8S,
+      fix="Run the workload as an ordinary Windows container. A HostProcess container runs as a process on the node, with "
+          "the node's network and file system; keep it to node agents in a namespace that enforces Pod Security "
+          "privileged, and review it as you would a DaemonSet with hostPath /.",
+      references=[PSS + "#baseline", "https://kubernetes.io/docs/tasks/configure-pod-container/create-hostprocess-pod/"])
+def host_process(path, text, lines):
+    yield from line_matches(host_process.info, path, lines, re.compile(r"^\s*hostProcess\s*:\s*['\"]?true\b"))
+
+
+# Pod Security baseline (Kubernetes 1.34+): a probe or lifecycle hook may not name a host. The kubelet makes the request,
+# from the node, so a host there turns the pod spec into a way to reach anything the node can reach.
+PROBES = ("livenessProbe", "readinessProbe", "startupProbe")
+
+
+@rule("ACR-K8S-025", "Probe or lifecycle hook sends the kubelet to another host", Severity.MEDIUM, "kubernetes",
+      ["kubernetes"],
+      fix="Drop `host:` from httpGet and tcpSocket handlers so the kubelet checks the pod's own IP. To check a "
+          "dependency, do it inside the container with an exec probe, or in the application's own health endpoint.",
+      references=[PSS + "#baseline"])
+def probe_host(path, text, lines):
+    if is_fixture(path):
+        return
+    info = probe_host.info
+    for doc in _workloads(text):
+        spec = _pod_spec(doc)
+        for key in ("containers", "initContainers", "ephemeralContainers"):
+            for c in spec.get(key) if isinstance(spec.get(key), list) else []:
+                if not isinstance(c, dict):
+                    continue
+                handlers = [(p, c.get(p)) for p in PROBES]
+                handlers += [(f"lifecycle.{h}", (c.get("lifecycle") or {}).get(h)) for h in ("postStart", "preStop")
+                             if isinstance(c.get("lifecycle"), dict)]
+                for where, h in handlers:
+                    for kind in ("httpGet", "tcpSocket"):
+                        host = (h or {}).get(kind, {}).get("host") if isinstance(h, dict) and isinstance(
+                            h.get(kind), dict) else None
+                        if host not in (None, ""):
+                            start = find_line(lines, re.compile(rf"^\s*{where.split('.')[-1]}\s*:"),
+                                              _container_line(lines, c.get("name")))
+                            yield make(info, path, find_line(lines, re.compile(r"^\s*host\s*:"), start),
+                                       f"Container '{c.get('name')}' {where} {kind} targets {host}.")
