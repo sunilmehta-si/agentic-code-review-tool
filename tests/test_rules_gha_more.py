@@ -152,3 +152,25 @@ class WorkflowRunArtifact(unittest.TestCase):
         self.assertEqual(found(no_checkout.replace("path: pr-comment", "path: ."), "ACR-GHA-022"), [])
         pushed = src.replace("  workflow_run:\n    workflows: [ci]\n    types: [completed]\n", "  push:\n")
         self.assertEqual(found(pushed.replace("path: pr-comment", "path: ."), "ACR-GHA-022"), [])
+
+
+class PrivilegedCheckoutForms(unittest.TestCase):
+    def wf(self, with_):
+        return ("on:\n  pull_request_target:\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
+                "      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0\n        with:\n" + with_ +
+                "      - run: npm ci && npm test\n")
+
+    def test_merge_commit_and_fork_repository_checkouts_are_reported(self):
+        for with_ in ("          ref: ${{ github.event.pull_request.merge_commit_sha }}\n",
+                      "          repository: ${{ github.event.pull_request.head.repo.full_name }}\n"):
+            self.assertEqual([line for line, *_ in found(self.wf(with_), "ACR-GHA-001")], [9], with_)
+
+    def test_the_base_repository_and_base_sha_are_quiet(self):
+        for with_ in ("          ref: ${{ github.event.pull_request.base.sha }}\n",
+                      "          repository: ${{ github.repository }}\n"):
+            self.assertEqual(found(self.wf(with_), "ACR-GHA-001"), [], with_)
+
+    def test_a_checkout_naming_both_fork_and_head_is_one_finding(self):
+        with_ = ("          repository: ${{ github.event.pull_request.head.repo.full_name }}\n"
+                 "          ref: ${{ github.event.pull_request.head.sha }}\n")
+        self.assertEqual([line for line, *_ in found(self.wf(with_), "ACR-GHA-001")], [10])

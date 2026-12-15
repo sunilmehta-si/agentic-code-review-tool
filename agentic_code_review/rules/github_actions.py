@@ -51,9 +51,16 @@ def prt_checkout(path, text, lines):
     if not re.search(r"^\s*(pull_request_target|issue_comment|workflow_run)\s*:|^on\s*:[^\n]*\b(pull_request_target|issue_comment|workflow_run)\b",
                      text, re.M):
         return
-    pat = re.compile(r"ref\s*:\s*['\"]?(\$\{\{\s*github\.(event\.pull_request\.head\.(sha|ref)|head_ref|event\.workflow_run\.head_(sha|branch))"
-                     r"|refs/pull/\$\{\{)")
-    yield from line_matches(prt_checkout.info, path, lines, pat)
+    # The PR's code is reachable as its head (sha, ref, head_ref), its test merge commit (merge_commit_sha holds the
+    # PR's changes merged into the base), refs/pull/N/head or /merge, or the fork itself through checkout's repository:.
+    pat = re.compile(r"ref\s*:\s*['\"]?(\$\{\{\s*github\.(event\.pull_request\.(head\.(sha|ref)|merge_commit_sha)|head_ref"
+                     r"|event\.workflow_run\.head_(sha|branch))|refs/pull/\$\{\{)"
+                     r"|repository\s*:\s*['\"]?\$\{\{\s*github\.event\.(pull_request\.head\.repo\.full_name"
+                     r"|workflow_run\.head_repository\.full_name)")
+    found = list(line_matches(prt_checkout.info, path, lines, pat))
+    refs = {f.line for f in found if "repository" not in lines[f.line - 1].split(":", 1)[0]}
+    # One checkout that names both the fork and its head is one finding, at the ref.
+    yield from (f for f in found if f.line in refs or not refs & set(range(f.line - 4, f.line + 5)))
 
 
 def _indent(line: str) -> int:
