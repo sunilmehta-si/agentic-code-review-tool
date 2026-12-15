@@ -4,6 +4,67 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-15
+
+23 new rules and five widened ones, 128 to 151. The Kubernetes rules now cover every control of the Pod Security
+baseline profile. Each rule was swept over the 53 repositories checked out on the author's machine (KServe, KAI,
+Argo CD, MLflow, flytekit, llm-d, Kthena, odh, Datadog integrations and others) before it shipped; the counts below
+are from that sweep.
+
+### Added
+
+- Kubernetes, Pod Security baseline:
+  - `ACR-K8S-022` sysctls outside the safe set.
+  - `ACR-K8S-023` SELinux type, user or role overrides.
+  - `ACR-K8S-024` Windows HostProcess containers.
+  - `ACR-K8S-025` probe and lifecycle-hook hosts.
+
+  The README maps each of the twelve baseline controls to its rule, and a test checks the table.
+- Kubernetes, more:
+  - `ACR-K8S-026` bindings to `system:anonymous`, `system:unauthenticated` or `system:authenticated` (2 real hits in
+    llm-d-benchmark: a `pods/exec` Role for every authenticated user).
+  - `ACR-K8S-027` Service `externalIPs` (CVE-2020-8554).
+  - `ACR-K8S-028` non-expiring service account token Secrets.
+  - `ACR-K8S-029` anonymous or `AlwaysAllow` kubelet and API server settings.
+- Compose: `ACR-COMPOSE-005` dangerous `cap_add`, `ACR-COMPOSE-006` seccomp, AppArmor, SELinux or `/proc` masks
+  turned off in `security_opt`.
+- GitHub Actions:
+  - `ACR-GHA-019` a privileged workflow that trusts a bot by `github.actor`.
+  - `ACR-GHA-020` a release workflow that restores a shared cache (29 hits in 11 repositories).
+  - `ACR-GHA-021` TLS or signature checks off in a step.
+  - `ACR-GHA-022` a `workflow_run` job that unpacks the triggering run's artifact over its checkout.
+- Containers and code:
+  - `ACR-DOCKER-013` passwords set during the build.
+  - `ACR-APP-027` DES, 3DES, RC4, Blowfish or ECB in Python, JavaScript and Go.
+- Infrastructure: `ACR-TF-015` `aws_iam_access_key`, `ACR-TF-016` a VM on the Compute Engine default account with the
+  cloud-platform scope.
+- AI infrastructure:
+  - `ACR-AI-018` `OLLAMA_ORIGINS=*`.
+  - `ACR-AI-019` Jupyter with an empty token or password (1 real hit, flytekit's flyteinteractive plugin).
+  - `ACR-AI-020` `RAY_AUTH_MODE=disabled`.
+- Dependencies:
+  - `ACR-DEP-007` uv's `unsafe-best-match` and `unsafe-first-match` index strategies (9 hits: KServe, openpipe-art,
+    xinference).
+  - `ACR-DEP-008` Dependabot's `insecure-external-code-execution: allow`.
+- A `python-project` file kind for `pyproject.toml` and `uv.toml`.
+- The demo app has an example of each new rule, and `test_examples` requires them.
+
+### Changed
+
+- `ACR-K8S-004` reports every capability outside the baseline set, not six by name. Medium for most, low for the
+  RDMA pair `IPC_LOCK` and `SYS_RAWIO` (274 lines in KServe and llm-d-benchmark), high for the escape set as before.
+- `ACR-GHA-001` counts a checkout of `merge_commit_sha` or of the fork's repository as PR code.
+- `ACR-GHA-002` reads the `script:` of `actions/github-script` steps too.
+- `ACR-MCP-003` reports a containerised server given the Docker socket or the host's PID, network or IPC namespace.
+- `ACR-DOCKER-008` (and the new GHA-021) match `git -c http.sslVerify=false`.
+
+### Fixed
+
+- A job named `run`, or `defaults: run:`, made the workflow rules treat the job body as a script: MLflow's
+  `COMMENT_BODY: ${{ github.event.comment.body }}` env value was reported by ACR-GHA-002.
+- The README status table said 109 rules and the Action's live run was pending; both now come from the code or are
+  true, and a test holds the counts.
+
 ## [0.11.3] - 2026-12-04
 
 A patch release: one false positive in ACR-SEC-002 fixed.
