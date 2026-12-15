@@ -36,7 +36,8 @@ class DemoTests(unittest.TestCase):
                     # 0.12.0 rules
                     "ACR-K8S-022", "ACR-K8S-023", "ACR-K8S-025", "ACR-K8S-026", "ACR-K8S-027", "ACR-K8S-028",
                     "ACR-COMPOSE-005", "ACR-COMPOSE-006", "ACR-GHA-019", "ACR-GHA-020", "ACR-GHA-021", "ACR-GHA-022",
-                    "ACR-DOCKER-013", "ACR-APP-027", "ACR-TF-015", "ACR-AI-018", "ACR-DEP-007"):
+                    "ACR-DOCKER-013", "ACR-APP-027", "ACR-TF-015", "ACR-AI-018", "ACR-DEP-007",
+                    "ACR-K8S-024", "ACR-K8S-029", "ACR-AI-019", "ACR-AI-020", "ACR-DEP-008"):
             self.assertIn(rid, rules)
 
     def test_clean_pod_only_trips_the_rule_it_demonstrates(self):
