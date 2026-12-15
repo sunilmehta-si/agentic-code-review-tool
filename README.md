@@ -279,7 +279,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Seccomp | ACR-K8S-012 |
 | Sysctls | ACR-K8S-022 |
 
-148 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
+149 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
 
 <!-- regenerate: acr rules --format markdown -->
 
@@ -432,6 +432,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Dependencies | `ACR-DEP-005` | medium | pip requirement installed from a moving git ref |
 | Dependencies | `ACR-DEP-006` | low | Dependabot proposes a release the day it is published |
 | Dependencies | `ACR-DEP-007` | medium | uv told to pick packages from any index (unsafe index strategy) |
+| Dependencies | `ACR-DEP-008` | medium | Dependabot allowed to run code from the manifests it updates |
 | Dependencies | `ACR-GHA-016` | medium | Dependency installed from a moving git ref in a workflow |
 
 ## Optional scanners
@@ -454,7 +455,7 @@ When two tools report the same issue on the same line, the report shows it once 
 
 | Part | State |
 |---|---|
-| Diff-aware engine, 148 built-in rules, 7 scanner adapters (run in parallel) | ✅ Done, unit-tested |
+| Diff-aware engine, 149 built-in rules, 7 scanner adapters (run in parallel) | ✅ Done, unit-tested |
 | Markdown / JSON / SARIF reports, CLI with severity gate | ✅ Done, unit-tested |
 | AI review agent (Claude + OpenAI-compatible) with read-only tools | ✅ Done, unit-tested with a fake model |
 | Inline PR comments and composite GitHub Action (single run) | ✅ Done, unit-tested; live on [PR #1](https://github.com/sunilmehta-si/agentic-code-review-tool/pull/1) |

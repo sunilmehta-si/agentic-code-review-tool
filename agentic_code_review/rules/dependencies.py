@@ -238,3 +238,16 @@ def unsafe_index_strategy(path: str, text: str, lines: list[str]) -> Iterable[Fi
     for f in line_matches(unsafe_index_strategy.info, path, lines, pat):
         if not lines[f.line - 1].lstrip().startswith("#"):
             yield f
+
+
+@rule("ACR-DEP-008", "Dependabot allowed to run code from the manifests it updates", Severity.MEDIUM, "dependency",
+      DEPENDABOT,
+      fix="Remove `insecure-external-code-execution: allow`. If the update fails without it, vendor or pin what setup.py "
+          "or the Gemfile runs, or update that ecosystem by hand. GitHub's reference warns that the option lets a "
+          "compromised package steal the credentials of the registries the update uses.",
+      references=[DEPENDABOT_OPTIONS + "#insecure-external-code-execution"])
+def dependabot_code_execution(path, text, lines):
+    """Supported for bundler, mix and pip: Dependabot runs setup.py, a Gemfile or mix.exs while it updates, with that
+    update's registry credentials in reach."""
+    pat = re.compile(r"""^\s*insecure-external-code-execution\s*:\s*['"]?allow\b""")
+    yield from line_matches(dependabot_code_execution.info, path, lines, pat)

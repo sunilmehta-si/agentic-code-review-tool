@@ -222,3 +222,17 @@ class UnsafeIndexStrategy(unittest.TestCase):
                           ("pyproject.toml", "# index-strategy = \"unsafe-best-match\" was needed once\n"),
                           ("README.md", "Run with --index-strategy unsafe-best-match if you must.\n")):
             self.assertNotIn("ACR-DEP-007", ids(path, src, kinds(path, src)), src)
+
+
+class DependabotCodeExecution(unittest.TestCase):
+    SRC = ("version: 2\nupdates:\n  - package-ecosystem: pip\n    directory: /\n    schedule:\n      interval: weekly\n"
+           "    cooldown:\n      default-days: 14\n    registries: [internal]\n")
+
+    def test_allow_is_reported_at_its_line(self):
+        src = self.SRC + "    insecure-external-code-execution: allow\n"
+        found = [f.line for f in base.run_rules(".github/dependabot.yml", src, {"dependabot"}) if f.rule_id == "ACR-DEP-008"]
+        self.assertEqual(found, [10])
+
+    def test_deny_or_absent_is_quiet(self):
+        for src in (self.SRC, self.SRC + "    insecure-external-code-execution: deny\n"):
+            self.assertNotIn("ACR-DEP-008", ids(".github/dependabot.yml", src, {"dependabot"}))
