@@ -279,7 +279,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Seccomp | ACR-K8S-012 |
 | Sysctls | ACR-K8S-022 |
 
-135 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
+137 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
 
 <!-- regenerate: acr rules --format markdown -->
 
@@ -370,6 +370,8 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-002` | high | Compose service mounts the Docker socket or a sensitive host path |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-003` | medium | Compose image not pinned (latest or no tag) |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-004` | high | Compose publishes a database or unauthenticated port on all interfaces |
+| Containers (Dockerfile, Compose) | `ACR-COMPOSE-005` | high | Compose service adds a dangerous Linux capability |
+| Containers (Dockerfile, Compose) | `ACR-COMPOSE-006` | high | Compose service turns off seccomp, AppArmor, SELinux or the /proc masks |
 | Containers (Dockerfile, Compose) | `ACR-DOCKER-001` | medium | Base image not pinned (latest or no tag) |
 | Containers (Dockerfile, Compose) | `ACR-DOCKER-002` | medium | Image runs as root (no USER instruction) |
 | Containers (Dockerfile, Compose) | `ACR-DOCKER-003` | high | Remote script piped straight into a shell |
