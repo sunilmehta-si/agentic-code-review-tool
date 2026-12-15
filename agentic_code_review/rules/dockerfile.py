@@ -178,3 +178,14 @@ def unpinned_install(path, text, lines):
                           for p in loose]
         if loose_all:                                      # one finding per RUN, naming everything loose in it
             yield make(info, path, line_no, "; ".join(loose_all) + ".")
+
+
+@rule("ACR-DOCKER-013", "Account password set during the image build", Severity.HIGH, "container", DF,
+      fix="Don't give image users a password: run as a non-root USER with no login, and use `docker exec` or an "
+          "orchestrator's exec to get in. The password stays in the image's layers or build history for anyone who "
+          "pulls it, and every container from the image shares it.",
+      references=["https://docs.docker.com/build/building/best-practices/#user"])
+def build_password(path, text, lines):
+    pat = re.compile(r"\|\s*(sudo\s+)?chpasswd\b|\bchpasswd\b[^\n]*<<<|\|\s*(sudo\s+)?passwd\b|\bpasswd\s+--stdin\b"
+                     r"|\b(useradd|usermod|adduser)\b[^\n#]*\s(-p|--password)[\s=]+\S")
+    yield from line_matches(build_password.info, path, lines, pat)

@@ -279,7 +279,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Seccomp | ACR-K8S-012 |
 | Sysctls | ACR-K8S-022 |
 
-141 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
+142 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
 
 <!-- regenerate: acr rules --format markdown -->
 
@@ -384,6 +384,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Containers (Dockerfile, Compose) | `ACR-DOCKER-010` | medium | SSH server installed or exposed in the image |
 | Containers (Dockerfile, Compose) | `ACR-DOCKER-011` | medium | Stage copies from an external image not pinned (latest or no tag) |
 | Containers (Dockerfile, Compose) | `ACR-DOCKER-012` | medium | Package installed into the image at whatever version is latest |
+| Containers (Dockerfile, Compose) | `ACR-DOCKER-013` | high | Account password set during the image build |
 | GitHub Actions | `ACR-GHA-001` | critical | Privileged workflow checks out untrusted PR code |
 | GitHub Actions | `ACR-GHA-002` | high | Untrusted event data interpolated into a shell script |
 | GitHub Actions | `ACR-GHA-003` | medium | Third-party action not pinned to a commit SHA |
