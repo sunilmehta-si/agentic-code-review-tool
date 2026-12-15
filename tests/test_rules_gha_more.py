@@ -33,3 +33,17 @@ class GithubScriptInjection(unittest.TestCase):
                  "          script: echo '${{ github.event.issue.title }}'\n")
         self.assertNotIn("ACR-GHA-002", ids(WF, other, GHA))
 
+
+class RunMappingsAreNotScripts(unittest.TestCase):
+    def test_a_job_named_run_and_defaults_run_do_not_make_env_values_scripts(self):
+        src = ("on:\n  issue_comment:\n    types: [created]\ndefaults:\n  run:\n    shell: bash\njobs:\n  run:\n"
+               "    runs-on: ubuntu-latest\n    if: startsWith(github.event.comment.body, '/cvt')\n    steps:\n"
+               "      - env:\n          BODY: ${{ github.event.comment.body }}\n        run: |\n"
+               "          printf '%s' \"$BODY\"\n          echo ${{ github.event.comment.body }}\n")
+        self.assertEqual([line for line, *_ in found(src, "ACR-GHA-002")], [16])
+
+    def test_block_scalars_with_chomping_and_plain_multiline_scripts_still_count(self):
+        for head in ("run: |+", "run: >-", "run: |2", "run:"):
+            src = ("on: issues\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
+                   f"      - {head}\n          echo ${{{{ github.event.issue.title }}}}\n")
+            self.assertEqual([line for line, *_ in found(src, "ACR-GHA-002")], [7], head)

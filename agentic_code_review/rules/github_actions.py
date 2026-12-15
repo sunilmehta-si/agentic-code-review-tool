@@ -25,8 +25,14 @@ def _run_block_lines(lines: list[str]) -> set[int]:
     for i, line in enumerate(lines, start=1):
         m = re.match(r"^(\s*)(-\s*)?run\s*:\s*(.*)$", line)
         if m:
+            value = m.group(3).split(" #", 1)[0].strip()
+            nxt = next((n for n in lines[i:] if n.strip()), "")
+            # `defaults: run:` and a job called `run` are mappings, not scripts: their next line is a `key: value`.
+            if value == "" and re.match(r"^\s*[\w-]+\s*:(\s|$)", nxt):
+                indent = None
+                continue
             out.add(i)
-            indent = len(m.group(1)) + (2 if m.group(2) else 0) if m.group(3).strip() in ("|", ">", "|-", ">-", "") else None
+            indent = len(m.group(1)) + (2 if m.group(2) else 0) if re.fullmatch(r"[|>][-+0-9]*|", value) else None
             continue
         if indent is not None:
             if line.strip() == "" or len(line) - len(line.lstrip()) > indent:
