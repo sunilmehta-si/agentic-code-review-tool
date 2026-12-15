@@ -453,10 +453,10 @@ When two tools report the same issue on the same line, the report shows it once 
 
 | Part | State |
 |---|---|
-| Diff-aware engine, 109 built-in rules, 7 scanner adapters (run in parallel) | ✅ Done, unit-tested |
+| Diff-aware engine, 147 built-in rules, 7 scanner adapters (run in parallel) | ✅ Done, unit-tested |
 | Markdown / JSON / SARIF reports, CLI with severity gate | ✅ Done, unit-tested |
 | AI review agent (Claude + OpenAI-compatible) with read-only tools | ✅ Done, unit-tested with a fake model |
-| Inline PR comments and composite GitHub Action (single run) | ✅ Done, unit-tested; first live run pending |
+| Inline PR comments and composite GitHub Action (single run) | ✅ Done, unit-tested; live on [PR #1](https://github.com/sunilmehta-si/agentic-code-review-tool/pull/1) |
 | `.acr.yml` config, baseline, `acr explain`, pre-commit hook, container image | ✅ Done (v0.2.0) |
 | Scoped suppressions, `--staged`, GitHub annotations, `acr init`, coding-agent rules | ✅ Done (v0.3.0) |
 | Custom rules, `--include`, `acr classify`, SARIF fingerprints, secret redaction for the agent | ✅ Done (v0.4.0) |
