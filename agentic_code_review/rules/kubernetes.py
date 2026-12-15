@@ -635,3 +635,39 @@ def legacy_token_secret(path, text, lines):
             yield make(info, path, find_line(lines, re.compile(r"^\s*type\s*:\s*['\"]?kubernetes\.io/service-account-token")),
                        f"Secret '{(doc.get('metadata') or {}).get('name', '')}' asks for a non-expiring token for "
                        f"service account '{sa}'.")
+
+
+@rule("ACR-K8S-029", "Kubelet or API server accepts anonymous or unauthorised requests", Severity.CRITICAL, "kubernetes",
+      K8S + ["shell", "dockerfile", "terraform"],
+      fix="Turn anonymous access off on the kubelet (authentication.anonymous.enabled: false, --anonymous-auth=false) and "
+          "use Webhook authorisation (Node,RBAC on the API server). With AlwaysAllow or anonymous kubelet access, anyone "
+          "who reaches port 10250 can list pods and run commands in them.",
+      references=["https://kubernetes.io/docs/reference/access-authn-authz/kubelet-authn-authz/",
+                  "https://kubernetes.io/docs/reference/access-authn-authz/authorization/#authorization-modules"])
+def component_open_access(path, text, lines):
+    """Flags and kubeadm extraArgs (anonymous-auth true, authorization-mode AlwaysAllow), and the same settings in a
+    KubeletConfiguration document."""
+    info = component_open_access.info
+    flags = re.compile(r"""--anonymous-auth[=\s]+['"]?true\b|--authorization-mode[=\s]+['"]?([\w,]*,)?AlwaysAllow\b"""
+                       r"""|^\s*-?\s*['"]?(anonymous-auth)['"]?\s*:\s*['"]?true\b"""
+                       r"""|^\s*-?\s*['"]?authorization-mode['"]?\s*:\s*['"]?([\w,]*,)?AlwaysAllow\b""")
+    for f in line_matches(info, path, lines, flags):
+        if not lines[f.line - 1].lstrip().startswith("#"):
+            yield f
+    # kubeadm v1beta4 writes extraArgs as name/value pairs, the value on the next line
+    for i, line in enumerate(lines[:-1], start=1):
+        name = re.match(r"""^\s*-?\s*name\s*:\s*['"]?(anonymous-auth|authorization-mode)['"]?\s*$""", line)
+        value = re.match(r"""^\s*value\s*:\s*['"]?([\w,]+)""", lines[i])
+        if name and value and (value.group(1) == "true" if name.group(1) == "anonymous-auth"
+                               else "AlwaysAllow" in value.group(1).split(",")):
+            yield make(info, path, i + 1)
+    for doc in _docs(text, {"KubeletConfiguration"}):
+        authn = (doc.get("authentication") or {}) if isinstance(doc.get("authentication"), dict) else {}
+        authz = (doc.get("authorization") or {}) if isinstance(doc.get("authorization"), dict) else {}
+        if isinstance(authn.get("anonymous"), dict) and authn["anonymous"].get("enabled") is True:
+            yield make(info, path, find_line(lines, re.compile(r"^\s*enabled\s*:\s*true"),
+                                             find_line(lines, re.compile(r"^\s*anonymous\s*:"))),
+                       "KubeletConfiguration enables anonymous requests.")
+        if authz.get("mode") == "AlwaysAllow":
+            yield make(info, path, find_line(lines, re.compile(r"^\s*mode\s*:\s*['\"]?AlwaysAllow")),
+                       "KubeletConfiguration authorises every request (AlwaysAllow).")

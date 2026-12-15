@@ -58,3 +58,27 @@ class LegacyTokenRule(unittest.TestCase):
         for t in ("Opaque", "kubernetes.io/tls", "kubernetes.io/dockerconfigjson"):
             src = f"apiVersion: v1\nkind: Secret\nmetadata:\n  name: x\ntype: {t}\n"
             self.assertNotIn("ACR-K8S-028", ids("s.yaml", src, K8S), t)
+
+
+class ComponentOpenAccess(unittest.TestCase):
+    def test_kubelet_configuration_and_flags(self):
+        src = ("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nauthentication:\n  anonymous:\n"
+               "    enabled: true\n  webhook:\n    enabled: true\nauthorization:\n  mode: AlwaysAllow\n")
+        found = [(f.line, f.detail) for f in run_rules("kubelet.yaml", src, K8S) if f.rule_id == "ACR-K8S-029"]
+        self.assertEqual(found, [(5, "KubeletConfiguration enables anonymous requests."),
+                                 (9, "KubeletConfiguration authorises every request (AlwaysAllow).")])
+        for line in ("kubelet --anonymous-auth=true --kubeconfig /etc/kubernetes/kubelet.conf\n",
+                     "kube-apiserver --authorization-mode=Node,AlwaysAllow \\\n"):
+            self.assertIn("ACR-K8S-029", ids("start.sh", line, {"shell"}), line)
+        kubeadm = ("apiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\napiServer:\n  extraArgs:\n"
+                   "    - name: authorization-mode\n      value: Node,AlwaysAllow\n"
+                   "    - name: anonymous-auth\n      value: \"false\"\n")
+        self.assertEqual([f.line for f in run_rules("kubeadm.yaml", kubeadm, K8S) if f.rule_id == "ACR-K8S-029"], [6])
+        self.assertIn("ACR-K8S-029", ids("kubeadm.yaml", "kubeletExtraArgs:\n  anonymous-auth: \"true\"\n", K8S))
+
+    def test_secure_settings_and_comments_are_quiet(self):
+        src = ("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nauthentication:\n  anonymous:\n"
+               "    enabled: false\nauthorization:\n  mode: Webhook\n")
+        self.assertNotIn("ACR-K8S-029", ids("kubelet.yaml", src, K8S))
+        self.assertNotIn("ACR-K8S-029", ids("start.sh", "kubelet --anonymous-auth=false --authorization-mode=Webhook\n"
+                                                        "# --authorization-mode=AlwaysAllow is for tests only\n", {"shell"}))

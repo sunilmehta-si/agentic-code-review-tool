@@ -279,7 +279,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Seccomp | ACR-K8S-012 |
 | Sysctls | ACR-K8S-022 |
 
-149 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
+150 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
 
 <!-- regenerate: acr rules --format markdown -->
 
@@ -369,6 +369,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Kubernetes | `ACR-K8S-026` | critical | RBAC binding grants a role to anonymous or every authenticated user |
 | Kubernetes | `ACR-K8S-027` | medium | Service claims external IPs (CVE-2020-8554 traffic interception) |
 | Kubernetes | `ACR-K8S-028` | medium | Long-lived service account token stored in a Secret |
+| Kubernetes | `ACR-K8S-029` | critical | Kubelet or API server accepts anonymous or unauthorised requests |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-001` | critical | Compose service runs privileged or shares a host namespace |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-002` | high | Compose service mounts the Docker socket or a sensitive host path |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-003` | medium | Compose image not pinned (latest or no tag) |
@@ -455,7 +456,7 @@ When two tools report the same issue on the same line, the report shows it once 
 
 | Part | State |
 |---|---|
-| Diff-aware engine, 149 built-in rules, 7 scanner adapters (run in parallel) | ✅ Done, unit-tested |
+| Diff-aware engine, 150 built-in rules, 7 scanner adapters (run in parallel) | ✅ Done, unit-tested |
 | Markdown / JSON / SARIF reports, CLI with severity gate | ✅ Done, unit-tested |
 | AI review agent (Claude + OpenAI-compatible) with read-only tools | ✅ Done, unit-tested with a fake model |
 | Inline PR comments and composite GitHub Action (single run) | ✅ Done, unit-tested; live on [PR #1](https://github.com/sunilmehta-si/agentic-code-review-tool/pull/1) |
