@@ -8,3 +8,11 @@ services:
     image: redis:7.4
     ports:
       - "6379:6379"
+  llm:
+    image: ollama/ollama:0.12.3
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      OLLAMA_ORIGINS: "*"

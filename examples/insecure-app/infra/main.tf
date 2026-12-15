@@ -60,3 +60,7 @@ resource "azurerm_key_vault" "app" {
   name                     = "acme-app"
   purge_protection_enabled = false
 }
+
+resource "aws_iam_access_key" "ci" {
+  user = "ci-deployer"
+}
