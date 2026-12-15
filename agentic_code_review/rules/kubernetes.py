@@ -423,3 +423,33 @@ def allow_all_ingress(path, text, lines):
             start = find_line(lines, re.compile(r"^\s*ingress\s*:"))
             yield make(info, path, find_line(lines, re.compile(r"^\s*-\s*\{\s*\}\s*(#.*)?$"), start),
                        f"NetworkPolicy '{(doc.get('metadata') or {}).get('name', '')}' admits traffic from every pod and namespace.")
+
+
+# The Pod Security baseline's "safe" sysctls: namespaced per pod and isolated from other pods on the node. Copied from
+# the Pod Security Standards page (Kubernetes 1.37); a newer one shows up as a finding the reviewer can dismiss.
+SAFE_SYSCTLS = frozenset({
+    "kernel.shm_rmid_forced", "net.ipv4.ip_local_port_range", "net.ipv4.ip_unprivileged_port_start",
+    "net.ipv4.tcp_syncookies", "net.ipv4.ping_group_range", "net.ipv4.ip_local_reserved_ports",
+    "net.ipv4.tcp_keepalive_time", "net.ipv4.tcp_fin_timeout", "net.ipv4.tcp_keepalive_intvl",
+    "net.ipv4.tcp_keepalive_probes", "net.ipv4.tcp_rmem", "net.ipv4.tcp_wmem", "net.ipv4.tcp_slow_start_after_idle",
+    "net.ipv4.tcp_notsent_lowat",
+})
+
+
+@rule("ACR-K8S-022", "Pod sets a sysctl outside the safe set", Severity.MEDIUM, "kubernetes", ["kubernetes"],
+      fix="Keep pod sysctls to the Pod Security baseline's safe set. A kernel setting that is not namespaced changes the "
+          "node for every pod on it; set it on the node pool (kubelet --allowed-unsafe-sysctls or a node tuning "
+          "operator) for the nodes that need it.",
+      references=[PSS + "#baseline", "https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/"])
+def unsafe_sysctls(path, text, lines):
+    if is_fixture(path):
+        return
+    info = unsafe_sysctls.info
+    for doc in _workloads(text):
+        sysctls = (_pod_spec(doc).get("securityContext") or {}).get("sysctls")
+        for s in sysctls if isinstance(sysctls, list) else []:
+            name = str((s or {}).get("name", "")) if isinstance(s, dict) else ""
+            # The kubelet accepts either separator: kernel/shm_rmid_forced is kernel.shm_rmid_forced.
+            if name and name.replace("/", ".") not in SAFE_SYSCTLS:
+                yield make(info, path, find_line(lines, re.compile(rf"^\s*-?\s*name\s*:\s*['\"]?{re.escape(name)}['\"]?")),
+                           f"{doc['kind']} '{(doc.get('metadata') or {}).get('name', '')}' sets {name}.")
