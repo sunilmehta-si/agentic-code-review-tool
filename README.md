@@ -279,7 +279,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Seccomp | ACR-K8S-012 |
 | Sysctls | ACR-K8S-022 |
 
-146 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
+147 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
 
 <!-- regenerate: acr rules --format markdown -->
 
@@ -430,6 +430,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Dependencies | `ACR-DEP-004` | low | npm lock installs a package from git with no integrity hash |
 | Dependencies | `ACR-DEP-005` | medium | pip requirement installed from a moving git ref |
 | Dependencies | `ACR-DEP-006` | low | Dependabot proposes a release the day it is published |
+| Dependencies | `ACR-DEP-007` | medium | uv told to pick packages from any index (unsafe index strategy) |
 | Dependencies | `ACR-GHA-016` | medium | Dependency installed from a moving git ref in a workflow |
 
 ## Optional scanners

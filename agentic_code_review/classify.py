@@ -37,6 +37,8 @@ def kinds(path: str, text: str) -> set[str]:
         out.add("shell")
     if _is_lockfile(p):
         out.add("lockfile")
+    if name in ("pyproject.toml", "uv.toml"):
+        out.add("python-project")
     if name in ("mcp.json", ".mcp.json", "claude_desktop_config.json") or fnmatch.fnmatch(lower, "*mcp*.json"):
         out.add("mcp-config")
     if _is_agent_settings(lower):
