@@ -21,3 +21,23 @@ class OllamaAnyOrigin(unittest.TestCase):
                     "# OLLAMA_ORIGINS=* would allow every site\n"):
             self.assertNotIn("ACR-AI-018", ids("Dockerfile", "FROM x:1\n" + src, {"dockerfile"}), src)
         self.assertNotIn("ACR-AI-018", ids("README.md", "Set OLLAMA_ORIGINS=* to allow all\n", {"docs"}))
+
+
+class JupyterNoAuth(unittest.TestCase):
+    def test_empty_token_or_password_in_each_place(self):
+        cases = [("Dockerfile", "FROM jupyter/base-notebook:2026-11-30\n"
+                                "CMD [\"start-notebook.py\", \"--ServerApp.token=''\", \"--ServerApp.password=''\"]\n",
+                  {"dockerfile"}),
+                 ("run.sh", "jupyter lab --ip=0.0.0.0 --NotebookApp.token='' --no-browser\n", {"shell"}),
+                 ("run.sh", 'jupyter lab --ip 0.0.0.0 --IdentityProvider.token="" &\n', {"shell"}),
+                 ("jupyter_server_config.py", "c.ServerApp.token = ''\nc.ServerApp.password = ''\n", {"app", "lang:python"}),
+                 ("d.yaml", "kind: Pod\nspec:\n  containers:\n    - name: nb\n      args: [\"--ServerApp.token=\"]\n",
+                  {"kubernetes"})]
+        for path, src, kinds in cases:
+            self.assertIn("ACR-AI-019", ids(path, src, kinds), src)
+
+    def test_set_tokens_hashed_passwords_and_comments_are_quiet(self):
+        for src in ("jupyter lab --ServerApp.token=\"$JUPYTER_TOKEN\"\n",
+                    "jupyter lab --ServerApp." + "password='argon2:" + "$argon2id$v=19$m=10240,t=10,p=8$abc'\n",
+                    "# --ServerApp.token='' turns auth off; never do that\n"):
+            self.assertNotIn("ACR-AI-019", ids("run.sh", src, {"shell"}), src)

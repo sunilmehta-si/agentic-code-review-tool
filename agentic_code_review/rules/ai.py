@@ -191,3 +191,22 @@ def ollama_any_origin(path, text, lines):
         if re.match(r"""^\s*-?\s*name\s*:\s*['"]?OLLAMA_ORIGINS['"]?\s*$""", line) and \
                 re.match(r"""^\s*value\s*:\s*['"]?\*['"]?\s*(#.*)?$""", lines[i]):
             yield make(ollama_any_origin.info, path, i + 1)
+
+
+SERVER_FILES = ["dockerfile", "compose", "kubernetes", "helm-template", "shell", "github-actions"]
+
+
+@rule("ACR-AI-019", "Jupyter server started with no token or password", Severity.HIGH, "ai-security", SERVER_FILES + ["lang:python"],
+      fix="Keep Jupyter's token (it is generated at start) or set a hashed password, and reach the server through a "
+          "tunnel or an authenticating proxy. An open notebook server is a shell on the machine, with its GPU, data "
+          "and cloud credentials; scanners look for them on the internet.",
+      references=["https://jupyter-server.readthedocs.io/en/latest/operators/security.html"])
+def jupyter_no_auth(path, text, lines):
+    """The token or password option of ServerApp, NotebookApp or IdentityProvider set to an empty string, on a command
+    line, in a manifest's args or in a jupyter_server_config.py. Jupyter's security guide gives empty values as the
+    way to turn authentication off."""
+    pat = re.compile(r"""\b(ServerApp|NotebookApp|IdentityProvider)\.(token|password)\s*=\s*"""
+                     r"""(''|""|\\['"]\\['"]|['"]?(\s|$|[,\]]))""")
+    for f in line_matches(jupyter_no_auth.info, path, lines, pat):
+        if not lines[f.line - 1].lstrip().startswith("#"):
+            yield f
