@@ -40,7 +40,7 @@ The order matters:
 | Module | Responsibility |
 |---|---|
 | `diff.py` | Turns git output or a patch into added line numbers per file; handles quoted paths and shallow clones |
-| `classify.py` | Decides a file's kinds (`app`, `ai-code`, `kubernetes`, `compose`, `agent-settings`, ...) |
+| `classify.py` | Decides a file's kinds (`app`, `ai-code`, `kubernetes`, `compose`, `agent-settings`, `lockfile`, `python-project`, ...) |
 | `rules/` | One module per area; each rule is a function registered with `@rule`, plus its fix text and references |
 | `scanners/tools.py` | Adapters that run gitleaks, semgrep, trivy, checkov, hadolint, actionlint and kube-linter and normalise their output |
 | `engine.py` | Runs the pipeline above and returns a `ReviewResult` |
