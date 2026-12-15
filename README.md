@@ -260,6 +260,24 @@ others, with `scripts/sweep.py`), and the false positives that turn up are fixed
 deployments, the name of a secret is not the secret, a pull request's base branch is not attacker input. The changelog
 says how each sweep moved the counts.
 
+The Kubernetes rules cover every control of the [Pod Security baseline
+profile](https://kubernetes.io/docs/concepts/security/pod-security-standards/#baseline) (Kubernetes 1.37), so a
+manifest that a namespace enforcing baseline would refuse is caught in review, before it is applied:
+
+| Baseline control | Rule |
+|---|---|
+| HostProcess | ACR-K8S-024 |
+| Host namespaces | ACR-K8S-002 |
+| Privileged containers | ACR-K8S-001 |
+| Capabilities | ACR-K8S-004 |
+| HostPath volumes | ACR-K8S-003 |
+| Host ports | ACR-K8S-013 |
+| Host probes and lifecycle hooks | ACR-K8S-025 |
+| AppArmor | ACR-K8S-012 |
+| SELinux | ACR-K8S-023 |
+| /proc mount type | ACR-K8S-014 |
+| Seccomp | ACR-K8S-012 |
+| Sysctls | ACR-K8S-022 |
 
 132 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
 

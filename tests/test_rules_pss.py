@@ -106,3 +106,32 @@ class CapabilityRule(unittest.TestCase):
         src = ("capabilities:\n  drop: [ALL]\n  add:\n    # SYS_ADMIN was needed before 2.0\n    - NET_BIND_SERVICE\n"
                "    - SETUID  # SYS_PTRACE is not\nports:\n  - containerPort: 80\n")
         self.assertEqual(self.found(src), [])
+
+
+class BaselineCoverage(unittest.TestCase):
+    """The README's claim: one rule per Pod Security baseline control, and each fires on that control's violation."""
+    VIOLATIONS = {
+        "HostProcess": pod("  securityContext:\n    windowsOptions:\n      hostProcess: true\n"),
+        "Host namespaces": pod("  hostPID: true\n"),
+        "Privileged containers": pod(container="      securityContext:\n        privileged: true\n"),
+        "Capabilities": pod(container="      securityContext:\n        capabilities:\n          add: [SYS_TIME]\n"),
+        "HostPath volumes": pod(container="  volumes:\n    - name: root\n      hostPath:\n        path: /\n"),
+        "Host ports": pod(container="      ports:\n        - containerPort: 80\n          hostPort: 80\n"),
+        "Host probes and lifecycle hooks": pod(container="      livenessProbe:\n        tcpSocket:\n"
+                                                         "          host: 10.0.0.1\n          port: 22\n"),
+        "AppArmor": pod("  securityContext:\n    appArmorProfile:\n      type: Unconfined\n"),
+        "SELinux": pod("  securityContext:\n    seLinuxOptions:\n      type: spc_t\n"),
+        "/proc mount type": pod(container="      securityContext:\n        procMount: Unmasked\n"),
+        "Seccomp": pod("  securityContext:\n    seccompProfile:\n      type: Unconfined\n"),
+        "Sysctls": pod("  securityContext:\n    sysctls:\n      - name: kernel.sem\n        value: '1'\n"),
+    }
+
+    def test_the_readme_table_names_every_control_and_its_rule_fires(self):
+        from pathlib import Path
+        readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+        table = readme.split("| Baseline control | Rule |", 1)[1].split("\n\n", 1)[0]
+        rows = dict(line.strip("|").split(" | ") for line in table.strip().splitlines()[1:])
+        rows = {k.strip(): v.strip() for k, v in rows.items()}
+        self.assertEqual(set(rows), set(self.VIOLATIONS))
+        for control, manifest in self.VIOLATIONS.items():
+            self.assertIn(rows[control], ids("pod.yaml", manifest, K8S), control)
