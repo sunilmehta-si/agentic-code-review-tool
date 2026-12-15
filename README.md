@@ -279,7 +279,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Seccomp | ACR-K8S-012 |
 | Sysctls | ACR-K8S-022 |
 
-150 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
+151 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
 
 <!-- regenerate: acr rules --format markdown -->
 
@@ -336,6 +336,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | AI / LLM / agent code | `ACR-AI-017` | critical | Agent plugin hook runs a remote script or reads credentials (LLM03 Supply Chain) |
 | AI / LLM / agent code | `ACR-AI-018` | medium | Ollama accepts requests from any website (OLLAMA_ORIGINS=*) |
 | AI / LLM / agent code | `ACR-AI-019` | high | Jupyter server started with no token or password |
+| AI / LLM / agent code | `ACR-AI-020` | high | Ray cluster token authentication turned off (RAY_AUTH_MODE=disabled) |
 | AI / LLM / agent code | `ACR-MCP-001` | high | MCP server installed from an unpinned package |
 | AI / LLM / agent code | `ACR-MCP-003` | high | MCP server over plain HTTP or with broad host access |
 | AI / LLM / agent code | `ACR-MCP-004` | medium | MCP tools run without asking the user |
@@ -456,7 +457,7 @@ When two tools report the same issue on the same line, the report shows it once 
 
 | Part | State |
 |---|---|
-| Diff-aware engine, 150 built-in rules, 7 scanner adapters (run in parallel) | ✅ Done, unit-tested |
+| Diff-aware engine, 151 built-in rules, 7 scanner adapters (run in parallel) | ✅ Done, unit-tested |
 | Markdown / JSON / SARIF reports, CLI with severity gate | ✅ Done, unit-tested |
 | AI review agent (Claude + OpenAI-compatible) with read-only tools | ✅ Done, unit-tested with a fake model |
 | Inline PR comments and composite GitHub Action (single run) | ✅ Done, unit-tested; live on [PR #1](https://github.com/sunilmehta-si/agentic-code-review-tool/pull/1) |

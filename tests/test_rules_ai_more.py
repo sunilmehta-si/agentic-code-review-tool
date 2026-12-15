@@ -41,3 +41,21 @@ class JupyterNoAuth(unittest.TestCase):
                     "jupyter lab --ServerApp." + "password='argon2:" + "$argon2id$v=19$m=10240,t=10,p=8$abc'\n",
                     "# --ServerApp.token='' turns auth off; never do that\n"):
             self.assertNotIn("ACR-AI-019", ids("run.sh", src, {"shell"}), src)
+
+
+class RayAuthDisabled(unittest.TestCase):
+    def test_each_way_of_turning_it_off(self):
+        cases = [("Dockerfile", "FROM rayproject/ray:2.62.0\nENV RAY_AUTH_MODE=disabled\n", {"dockerfile"}),
+                 ("start.sh", "RAY_AUTH_MODE=disabled ray start --head --dashboard-host=0.0.0.0\n", {"shell"}),
+                 ("job.py", "import os\nos.environ[\"RAY_AUTH_MODE\"] = \"disabled\"\n", {"app", "lang:python"}),
+                 ("compose.yaml", "services:\n  head:\n    environment:\n      RAY_AUTH_MODE: disabled\n", {"compose"})]
+        for path, src, kinds in cases:
+            self.assertIn("ACR-AI-020", ids(path, src, kinds), src)
+        rc = ("kind: RayCluster\nspec:\n  headGroupSpec:\n    template:\n      spec:\n        containers:\n"
+              "          - name: ray-head\n            env:\n              - name: RAY_AUTH_MODE\n"
+              "                value: disabled\n")
+        self.assertEqual([f.line for f in run_rules("rc.yaml", rc, {"kubernetes"}) if f.rule_id == "ACR-AI-020"], [10])
+
+    def test_token_mode_and_comments_are_quiet(self):
+        for src in ("ENV RAY_AUTH_MODE=token\n", "# RAY_AUTH_MODE=disabled only on a laptop\n"):
+            self.assertNotIn("ACR-AI-020", ids("Dockerfile", "FROM x:1\n" + src, {"dockerfile"}), src)

@@ -210,3 +210,21 @@ def jupyter_no_auth(path, text, lines):
     for f in line_matches(jupyter_no_auth.info, path, lines, pat):
         if not lines[f.line - 1].lstrip().startswith("#"):
             yield f
+
+
+@rule("ACR-AI-020", "Ray cluster token authentication turned off (RAY_AUTH_MODE=disabled)", Severity.HIGH,  # acr:ignore[ACR-AI-020]
+      "ai-security", SERVER_FILES + ["lang:python"],
+      fix="Leave RAY_AUTH_MODE unset (token authentication is on by default since Ray 2.61) and hand clients the token. "
+          "Without it, anyone who reaches the dashboard or the Jobs API can submit a job, which is code execution on "
+          "every node; attackers have scanned for open Ray clusters since 2023 (ShadowRay).",
+      references=["https://docs.ray.io/en/latest/ray-security/index.html",
+                  "https://nvd.nist.gov/vuln/detail/CVE-2023-48022"])
+def ray_auth_disabled(path, text, lines):
+    pat = re.compile(r"""RAY_AUTH_MODE['"\]]*\s*[:=,]?\s*['"]?disabled\b""")
+    for f in line_matches(ray_auth_disabled.info, path, lines, pat):
+        if not lines[f.line - 1].lstrip().startswith("#"):
+            yield f
+    for i, line in enumerate(lines[:-1], start=1):      # Kubernetes env: value on the next line
+        if re.match(r"""^\s*-?\s*name\s*:\s*['"]?RAY_AUTH_MODE['"]?\s*$""", line) and \
+                re.match(r"""^\s*value\s*:\s*['"]?disabled['"]?\s*(#.*)?$""", lines[i]):
+            yield make(ray_auth_disabled.info, path, i + 1)
