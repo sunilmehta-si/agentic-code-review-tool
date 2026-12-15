@@ -29,3 +29,32 @@ class PublicBindingRule(unittest.TestCase):
             self.assertEqual(self.found(binding("Group", "system:authenticated", role=role)), [], role)
         self.assertEqual(self.found(binding("Group", "system:serviceaccounts:ci")), [])
         self.assertEqual(self.found(binding("User", "system:anonymous").replace("subjects:\n", "subjects: oops\n#")), [])
+
+
+SERVICE = "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\nspec:\n  selector:\n    app: web\n  ports:\n    - port: 80\n"
+
+
+class ExternalIpsRule(unittest.TestCase):
+    def test_a_service_with_external_ips_is_reported_at_the_field(self):
+        src = SERVICE + "  externalIPs:\n    - 10.0.0.1\n    - 8.8.8.8\n    - 1.1.1.1\n    - 9.9.9.9\n"
+        found = [(f.line, f.detail) for f in run_rules("svc.yaml", src, K8S) if f.rule_id == "ACR-K8S-027"]
+        self.assertEqual(found, [(10, "Service 'web' claims 10.0.0.1, 8.8.8.8, 1.1.1.1 and more.")])
+
+    def test_empty_or_absent_external_ips_and_load_balancers_are_quiet(self):
+        self.assertNotIn("ACR-K8S-027", ids("svc.yaml", SERVICE, K8S))
+        self.assertNotIn("ACR-K8S-027", ids("svc.yaml", SERVICE + "  externalIPs: []\n", K8S))
+        self.assertNotIn("ACR-K8S-027", ids("svc.yaml", SERVICE + "  type: LoadBalancer\n  loadBalancerIP: 1.2.3.4\n", K8S))
+
+
+class LegacyTokenRule(unittest.TestCase):
+    def test_a_service_account_token_secret_is_reported(self):
+        src = ("apiVersion: v1\nkind: Secret\nmetadata:\n  name: ci-token\n  annotations:\n"
+               "    kubernetes.io/service-account.name: ci\ntype: kubernetes.io/service-account-token\n")
+        found = [(f.line, f.detail) for f in run_rules("s.yaml", src, K8S) if f.rule_id == "ACR-K8S-028"]
+        self.assertEqual(found, [(7, "Secret 'ci-token' asks for a non-expiring token for service account 'ci'.")])
+        self.assertNotIn("ACR-K8S-011", ids("s.yaml", src, K8S))      # no data: not a committed value
+
+    def test_other_secret_types_are_quiet(self):
+        for t in ("Opaque", "kubernetes.io/tls", "kubernetes.io/dockerconfigjson"):
+            src = f"apiVersion: v1\nkind: Secret\nmetadata:\n  name: x\ntype: {t}\n"
+            self.assertNotIn("ACR-K8S-028", ids("s.yaml", src, K8S), t)

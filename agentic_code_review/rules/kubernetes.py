@@ -598,3 +598,40 @@ def public_binding(path, text, lines):
                 yield make(info, path, find_line(lines, re.compile(rf"^\s*-?\s*name\s*:\s*['\"]?{re.escape(key[1])}['\"]?")),
                            f"{doc['kind']} '{name}' grants {doc.get('roleRef', {}).get('kind', 'role')} '{role}' to "
                            f"{key[1]}.", PUBLIC_SUBJECTS[key])
+
+
+@rule("ACR-K8S-027", "Service claims external IPs (CVE-2020-8554 traffic interception)", Severity.MEDIUM, "kubernetes",
+      ["kubernetes"],
+      fix="Use a LoadBalancer Service, or an Ingress or Gateway, for outside traffic. Any Service can claim any address in "
+          "externalIPs and the nodes route that address's traffic to it; turn on the DenyServiceExternalIPs admission "
+          "plugin, or a policy, so no Service can.",
+      references=["https://github.com/kubernetes/kubernetes/issues/97076",
+                  "https://kubernetes.io/docs/concepts/services-networking/service/#external-ips"])
+def external_ips(path, text, lines):
+    if is_fixture(path):
+        return
+    info = external_ips.info
+    for doc in _docs(text, {"Service"}):
+        ips = (doc.get("spec") or {}).get("externalIPs")
+        if isinstance(ips, list) and ips:
+            yield make(info, path, find_line(lines, re.compile(r"^\s*externalIPs\s*:")),
+                       f"Service '{(doc.get('metadata') or {}).get('name', '')}' claims {', '.join(map(str, ips[:3]))}"
+                       f"{' and more' if len(ips) > 3 else ''}.")
+
+
+@rule("ACR-K8S-028", "Long-lived service account token stored in a Secret", Severity.MEDIUM, "kubernetes", ["kubernetes"],
+      fix="Let pods use the short-lived projected token the kubelet mounts, and give anything outside the cluster a token "
+          "from `kubectl create token` (or the TokenRequest API) with an expiry. A kubernetes.io/service-account-token "
+          "Secret never expires and is valid until the Secret is deleted.",
+      references=["https://kubernetes.io/docs/concepts/security/service-accounts/#authenticating-credentials",
+                  "https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/#legacy-serviceaccount-token-cleaner"])
+def legacy_token_secret(path, text, lines):
+    if is_fixture(path):
+        return
+    info = legacy_token_secret.info
+    for doc in _docs(text, {"Secret"}):
+        if doc.get("type") == "kubernetes.io/service-account-token":
+            sa = ((doc.get("metadata") or {}).get("annotations") or {}).get("kubernetes.io/service-account.name", "?")
+            yield make(info, path, find_line(lines, re.compile(r"^\s*type\s*:\s*['\"]?kubernetes\.io/service-account-token")),
+                       f"Secret '{(doc.get('metadata') or {}).get('name', '')}' asks for a non-expiring token for "
+                       f"service account '{sa}'.")
