@@ -120,3 +120,35 @@ class WorkflowVerificationOff(unittest.TestCase):
                 "      - run: curl -fsSL --cacert ca.pem https://x/y -o y\n"
                 "      - env:\n          NODE_TLS_REJECT_UNAUTHORIZED: '1'\n        run: kubectl --insecure-skip-tls-verify=false get ns\n")
         self.assertNotIn("ACR-GHA-021", ids(WF, self.wf(body), GHA))
+
+
+class WorkflowRunArtifact(unittest.TestCase):
+    HEAD = ("on:\n  workflow_run:\n    workflows: [ci]\n    types: [completed]\njobs:\n  comment:\n"
+            "    runs-on: ubuntu-latest\n    permissions:\n      pull-requests: write\n    steps:\n"
+            "      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0\n")
+
+    def test_downloads_of_the_triggering_run_into_the_workspace(self):
+        src = self.HEAD + (
+            "      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0\n"
+            "        with:\n          run-id: ${{ github.event.workflow_run.id }}\n          github-token: ${{ github.token }}\n"
+            "      - uses: dawidd6/action-download-artifact@ac66b43f0e6a346234dd65d4d0c8fbb31cb316e5 # v11\n"
+            "        with:\n          path: ./\n"
+            "      - run: |\n          gh run download \"$RUN\" -n coverage\n          bash ./ci/post-comment.sh\n")
+        self.assertEqual([(line, detail) for line, _, detail in found(src, "ACR-GHA-022")], [
+            (12, "actions/download-artifact unpacks over the checkout."),
+            (16, "dawidd6/action-download-artifact unpacks over the checkout."),
+            (20, "gh run download unpacks over the checkout.")])
+
+    def test_downloads_into_runner_temp_same_run_downloads_and_other_triggers_are_quiet(self):
+        src = self.HEAD + (
+            "      - uses: actions/download-artifact@v4\n        with:\n          run-id: ${{ github.event.workflow_run.id }}\n"
+            "          path: ${{ runner.temp }}/artifact\n"
+            "      - uses: actions/download-artifact@v4\n        with:\n          name: built-here\n"
+            "      - uses: actions/download-artifact@v4\n        with:\n          run-id: ${{ github.event.workflow_run.id }}\n"
+            "          path: pr-comment\n"
+            "      - run: |\n          gh run download \"$RUN\" \\\n            -n coverage \\\n            -D \"$RUNNER_TEMP/cov\"\n")
+        self.assertEqual(found(src, "ACR-GHA-022"), [])
+        no_checkout = src.replace("      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0\n", "")
+        self.assertEqual(found(no_checkout.replace("path: pr-comment", "path: ."), "ACR-GHA-022"), [])
+        pushed = src.replace("  workflow_run:\n    workflows: [ci]\n    types: [completed]\n", "  push:\n")
+        self.assertEqual(found(pushed.replace("path: pr-comment", "path: ."), "ACR-GHA-022"), [])

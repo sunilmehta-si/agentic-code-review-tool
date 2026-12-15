@@ -550,3 +550,46 @@ def workflow_verification_off(path, text, lines):
     for f in line_matches(info, path, lines, WORKFLOW_VERIFICATION_OFF):
         if not lines[f.line - 1].lstrip().startswith("#"):
             yield f
+
+
+# Where an artifact lands on top of the checked-out repository: the workspace root, however it is written.
+WORKSPACE_ROOT = {"", ".", "./", "${{ github.workspace }}", "${{ github.workspace }}/", "$GITHUB_WORKSPACE",
+                  "${GITHUB_WORKSPACE}"}
+
+
+@rule("ACR-GHA-022", "workflow_run job unpacks the triggering run's artifact into its workspace", Severity.HIGH,
+      "ci-cd", GHA,
+      fix="Download into ${{ runner.temp }}/artifact (path: on actions/download-artifact, -D for gh run download) and read "
+          "it as data: parse the one file you expect, never run or source it. A pull request's build wrote that artifact, "
+          "and unpacked over the checkout it can replace a script or config this privileged job then runs.",
+      references=["https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/",
+                  "https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run"])
+def workflow_run_artifact(path, text, lines):
+    info = workflow_run_artifact.info
+    try:
+        flow = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return
+    if not isinstance(flow, dict) or "workflow_run" not in _triggers(flow) or not isinstance(flow.get("jobs"), dict):
+        return
+    downloads = iter(i for i, line in enumerate(lines, start=1)
+                     if re.search(r"uses\s*:\s*['\"]?(actions/download-artifact|dawidd6/action-download-artifact)@", line))
+    for job in flow["jobs"].values():
+        steps = [s for s in (job.get("steps") or []) if isinstance(s, dict)] if isinstance(job, dict) else []
+        # Only a job with the repository checked out has anything an artifact could overwrite and the job then run.
+        checked_out = any(str(s.get("uses", "")).startswith("actions/checkout@") for s in steps)
+        for step in steps:
+            uses, with_ = str(step.get("uses", "")), step.get("with") if isinstance(step.get("with"), dict) else {}
+            if uses.startswith(("actions/download-artifact@", "dawidd6/action-download-artifact@")):
+                line = next(downloads, 1)
+                # actions/download-artifact reads another run only with run-id; dawidd6's action always does.
+                other_run = uses.startswith("dawidd6/") or "run-id" in with_
+                if checked_out and other_run and str(with_.get("path", "")).strip() in WORKSPACE_ROOT:
+                    yield make(info, path, line, f"{uses.split('@')[0]} unpacks over the checkout.")
+            elif checked_out and isinstance(step.get("run"), str):
+                script = re.sub(r"\\\n\s*", " ", step["run"])          # join continued lines
+                for m in re.finditer(r"\bgh\s+run\s+download\b[^\n;&|]*", script):
+                    if not re.search(r"\s(-D|--dir)[\s=]", m.group(0)):
+                        first = m.group(0).split("\\")[0].strip()[:40]
+                        at = next((i for i, line in enumerate(lines, start=1) if first in line), 1)
+                        yield make(info, path, at, "gh run download unpacks over the checkout.")

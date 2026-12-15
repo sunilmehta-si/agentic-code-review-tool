@@ -279,7 +279,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Seccomp | ACR-K8S-012 |
 | Sysctls | ACR-K8S-022 |
 
-140 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
+141 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
 
 <!-- regenerate: acr rules --format markdown -->
 
@@ -404,6 +404,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | GitHub Actions | `ACR-GHA-019` | high | Privileged workflow trusts a bot by github.actor |
 | GitHub Actions | `ACR-GHA-020` | medium | Release workflow restores a cache other workflows can write |
 | GitHub Actions | `ACR-GHA-021` | medium | Workflow step turns off TLS or package signature checks |
+| GitHub Actions | `ACR-GHA-022` | high | workflow_run job unpacks the triggering run's artifact into its workspace |
 | Terraform | `ACR-TF-001` | critical | Sensitive port open to the whole internet |
 | Terraform | `ACR-TF-002` | high | Storage or data service exposed publicly |
 | Terraform | `ACR-TF-003` | high | Encryption or TLS weakened |
