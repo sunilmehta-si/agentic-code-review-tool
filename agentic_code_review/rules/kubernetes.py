@@ -565,3 +565,36 @@ def probe_host(path, text, lines):
                                               _container_line(lines, c.get("name")))
                             yield make(info, path, find_line(lines, re.compile(r"^\s*host\s*:"), start),
                                        f"Container '{c.get('name')}' {where} {kind} targets {host}.")
+
+
+# Groups every request falls into. A binding to system:unauthenticated (or the user system:anonymous) answers anyone who
+# can reach the API server; system:authenticated is every identity the cluster accepts, which on a managed cluster can
+# be any account of the cloud provider. Kubernetes binds them only to these discovery roles itself.
+PUBLIC_SUBJECTS = {("Group", "system:unauthenticated"): Severity.CRITICAL, ("User", "system:anonymous"): Severity.CRITICAL,
+                   ("Group", "system:authenticated"): Severity.HIGH}
+DISCOVERY_ROLES = {"system:discovery", "system:basic-user", "system:public-info-viewer"}
+
+
+@rule("ACR-K8S-026", "RBAC binding grants a role to anonymous or every authenticated user", Severity.CRITICAL,
+      "kubernetes", ["kubernetes"],
+      fix="Bind the role to the service accounts, users or groups that need it. Kubernetes binds the public groups only to "
+          "its discovery roles; anything more is open to anyone who reaches the API server, or to any identity it "
+          "accepts.",
+      references=["https://kubernetes.io/docs/reference/access-authn-authz/rbac/#user-facing-roles",
+                  "https://kubernetes.io/docs/concepts/security/rbac-good-practices/"])
+def public_binding(path, text, lines):
+    if is_fixture(path):
+        return
+    info = public_binding.info
+    for doc in _docs(text, {"RoleBinding", "ClusterRoleBinding"}):
+        role = str((doc.get("roleRef") or {}).get("name", ""))
+        if role in DISCOVERY_ROLES:
+            continue
+        subjects = doc.get("subjects") if isinstance(doc.get("subjects"), list) else []
+        for s in subjects:
+            key = (s.get("kind"), s.get("name")) if isinstance(s, dict) else None
+            if key in PUBLIC_SUBJECTS:
+                name = (doc.get("metadata") or {}).get("name", "")
+                yield make(info, path, find_line(lines, re.compile(rf"^\s*-?\s*name\s*:\s*['\"]?{re.escape(key[1])}['\"]?")),
+                           f"{doc['kind']} '{name}' grants {doc.get('roleRef', {}).get('kind', 'role')} '{role}' to "
+                           f"{key[1]}.", PUBLIC_SUBJECTS[key])

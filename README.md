@@ -279,7 +279,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Seccomp | ACR-K8S-012 |
 | Sysctls | ACR-K8S-022 |
 
-132 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
+133 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
 
 <!-- regenerate: acr rules --format markdown -->
 
@@ -363,6 +363,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Kubernetes | `ACR-K8S-023` | high | SELinux label lets the container out of its confinement |
 | Kubernetes | `ACR-K8S-024` | critical | Windows HostProcess container runs on the host |
 | Kubernetes | `ACR-K8S-025` | medium | Probe or lifecycle hook sends the kubelet to another host |
+| Kubernetes | `ACR-K8S-026` | critical | RBAC binding grants a role to anonymous or every authenticated user |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-001` | critical | Compose service runs privileged or shares a host namespace |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-002` | high | Compose service mounts the Docker socket or a sensitive host path |
 | Containers (Dockerfile, Compose) | `ACR-COMPOSE-003` | medium | Compose image not pinned (latest or no tag) |
