@@ -71,7 +71,8 @@ def mcp_secret(path, text, lines):
 
 
 @rule("ACR-MCP-003", "MCP server over plain HTTP or with broad host access", Severity.HIGH, "ai-security", MCP,
-      fix="Use HTTPS for remote servers, and scope filesystem/docker servers to a project directory, never / or $HOME.",
+      fix="Use HTTPS for remote servers, and scope filesystem/docker servers to a project directory, never / or $HOME; "
+          "never hand a containerised server the Docker socket or the host's PID or network namespace.",
       references=[MCP_SEC])
 def mcp_exposure(path, text, lines):
     info = mcp_exposure.info
@@ -83,9 +84,15 @@ def mcp_exposure(path, text, lines):
             yield make(info, path, find_line(lines, url), f"Server '{name}' talks to {url} without TLS.")
         args = [str(a) for a in (cfg.get("args") or [])]
         broad = [a for a in args if a in ("/", "~", "$HOME", "${HOME}", "/Users", "/home", "C:\\") or a.startswith("/:/")]
-        if broad or "--privileged" in args:
-            yield make(info, path, find_line(lines, f'"{name}"'),
-                       f"Server '{name}' is given {'privileged docker' if '--privileged' in args else broad[0]} access.")
+        # A container server given the host's Docker socket, or its PID or network namespace, is no longer contained:
+        # the socket alone lets it start a privileged container on the host.
+        host = [a for a in args if re.search(r"(^|[=,:])/(var/)?run/docker\.sock\b", a)
+                or re.fullmatch(r"--(pid|network|net|ipc)=host|--userns=host", a)]
+        host += [f"{a} host" for a, b in zip(args, args[1:]) if a in ("--pid", "--network", "--net", "--ipc") and b == "host"]
+        if broad or host or "--privileged" in args:
+            what = "privileged docker" if "--privileged" in args else (
+                "the host's Docker socket" if host and "docker.sock" in host[0] else host[0] if host else broad[0])
+            yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' is given {what} access.")
 
 
 @rule("ACR-MCP-004", "MCP tools run without asking the user", Severity.MEDIUM, "ai-security", MCP,
