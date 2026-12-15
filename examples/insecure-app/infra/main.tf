@@ -64,3 +64,25 @@ resource "azurerm_key_vault" "app" {
 resource "aws_iam_access_key" "ci" {
   user = "ci-deployer"
 }
+
+# A GPU box for batch jobs: no service account of its own, so it runs as the Compute Engine default account, which
+# holds Editor on the project, with every API in scope.
+resource "google_compute_instance" "batch" {
+  name         = "batch-gpu"
+  machine_type = "g2-standard-8"
+  zone         = "us-central1-a"
+
+  boot_disk {
+    initialize_params {
+      image = "debian-cloud/debian-13"
+    }
+  }
+
+  network_interface {
+    network = "default"
+  }
+
+  service_account {
+    scopes = ["cloud-platform"]
+  }
+}
