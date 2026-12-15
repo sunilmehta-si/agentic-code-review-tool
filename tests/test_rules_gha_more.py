@@ -65,3 +65,37 @@ class ActorBotCheck(unittest.TestCase):
                                "ACR-GHA-019"), [])
         self.assertEqual(found(self.wf("pull_request", "github.actor == 'dependabot[bot]'"), "ACR-GHA-019"), [])
         self.assertEqual(found(self.wf("pull_request_target", "github.actor != 'dependabot[bot]'"), "ACR-GHA-019"), [])
+
+
+class ReleaseCache(unittest.TestCase):
+    def wf(self, on, steps, perms="    permissions:\n      contents: write\n"):
+        return f"on:\n{on}jobs:\n  publish:\n    runs-on: ubuntu-latest\n{perms}    steps:\n" + steps
+
+    def test_caches_restored_by_a_release_or_tag_workflow(self):
+        steps = ("      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0\n"
+                 "      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0\n"
+                 "        with:\n          cache: npm\n"
+                 "      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n"
+                 "        with:\n          path: ~/.m2\n          key: m2\n")
+        got = found(self.wf("  push:\n    tags: ['v*']\n", steps), "ACR-GHA-020")
+        self.assertEqual([(line, detail) for line, _, detail in got], [
+            (10, "The workflow runs on a pushed tag and restores actions/setup-go (caches by default since v4)."),
+            (11, "The workflow runs on a pushed tag and restores actions/setup-node cache: npm."),
+            (14, "The workflow runs on a pushed tag and restores actions/cache.")])
+        secret = steps + "      - run: twine upload dist/*\n        env:\n          TWINE_PASSWORD: ${{ secrets.PYPI_TOKEN }}\n"
+        self.assertEqual(len(found(self.wf("  push:\n    tags: ['v*']\n", secret, perms=""), "ACR-GHA-020")), 3)
+        uv = "      - uses: astral-sh/setup-uv@v6\n        with:\n          enable-cache: true\n"
+        self.assertEqual(len(found(self.wf("  release:\n    types: [published]\n", uv), "ACR-GHA-020")), 1)
+
+    def test_builds_without_cache_and_non_release_workflows_are_quiet(self):
+        steps = ("      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0\n"
+                 "        with:\n          cache: false\n"
+                 "      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0\n"
+                 "      - uses: actions/setup-go@v3\n      - uses: actions/cache/save@v4\n")
+        self.assertEqual(found(self.wf("  push:\n    tags: ['v*']\n", steps), "ACR-GHA-020"), [])
+        cached = "      - uses: actions/cache@v4\n        with:\n          path: x\n          key: k\n"
+        self.assertEqual(found(self.wf("  push:\n    branches: [main]\n", cached), "ACR-GHA-020"), [])
+        self.assertEqual(found(self.wf("  pull_request:\n", cached), "ACR-GHA-020"), [])
+        # a tag-triggered check with a read-only token and no secrets publishes nothing
+        self.assertEqual(found(self.wf("  push:\n    tags: ['v*']\n", cached, perms="    permissions:\n      contents: read\n"),
+                               "ACR-GHA-020"), [])

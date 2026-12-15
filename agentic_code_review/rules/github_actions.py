@@ -453,3 +453,83 @@ def actor_bot_check(path, text, lines):
     if not PRIVILEGED_TRIGGER.search(text):
         return
     yield from line_matches(actor_bot_check.info, path, lines, ACTOR_BOT_CHECK)
+
+
+def _triggers(flow: dict) -> dict:
+    """The workflow's `on:` as a mapping of event to its settings (PyYAML reads the bare key `on` as True)."""
+    on = flow.get("on", flow.get(True))
+    if isinstance(on, str):
+        return {on: None}
+    if isinstance(on, list):
+        return {str(e): None for e in on}
+    return on if isinstance(on, dict) else {}
+
+
+def _publishes(flow: dict) -> str:
+    """Why the workflow counts as a release: a release event or a push of tags."""
+    on = _triggers(flow)
+    if "release" in on:
+        return "runs on release"
+    push = on.get("push")
+    if isinstance(push, dict) and (push.get("tags") or push.get("tags-ignore")):
+        return "runs on a pushed tag"
+    return ""
+
+
+def _restores_cache(uses: str, with_: dict) -> str:
+    """What cache the step restores, or ''."""
+    action, _, version = uses.partition("@")
+    flag = lambda key: str(with_.get(key, "")).strip().lower()   # noqa: E731
+    if action in ("actions/cache", "actions/cache/restore"):
+        return action
+    if action in ("actions/setup-node", "actions/setup-python", "actions/setup-java") and flag("cache"):
+        return f"{action} cache: {with_['cache']}"
+    major = re.match(r"v?(\d+)", version)
+    if action == "actions/setup-go" and flag("cache") != "false" and (flag("cache") == "true" or
+                                                                       (major and int(major.group(1)) >= 4)):
+        return "actions/setup-go (caches by default since v4)"
+    if action == "astral-sh/setup-uv" and flag("enable-cache") == "true":
+        return "astral-sh/setup-uv enable-cache"
+    if action.startswith("docker/build-push-action") and "type=gha" in flag("cache-from"):
+        return "docker/build-push-action cache-from type=gha"
+    return ""
+
+
+@rule("ACR-GHA-020", "Release workflow restores a cache other workflows can write", Severity.MEDIUM, "ci-cd", GHA,
+      fix="Build releases without a cache (cache: false, or drop actions/cache from the release job). The Actions cache "
+          "is shared by every workflow on the default branch, so code that runs in any of them, even a pull request "
+          "build's test step after merge, can plant an entry the release then restores into its build.",
+      references=["https://adnanthekhan.com/2024/05/06/the-monsters-in-your-build-cache-github-actions-cache-poisoning/",
+                  "https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache"])
+def release_cache(path, text, lines):
+    info = release_cache.info
+    try:
+        flow = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return
+    if not isinstance(flow, dict) or not isinstance(flow.get("jobs"), dict) or not (why := _publishes(flow)):
+        return
+    seen: dict[str, int] = {}
+    for job in flow["jobs"].values():
+        if not isinstance(job, dict):
+            continue
+        # A job that can publish: it holds a write permission or a secret. A tag-triggered license check holds neither,
+        # and what it restores goes nowhere.
+        perms = job.get("permissions", flow.get("permissions"))
+        writes = perms == "write-all" or (isinstance(perms, dict) and "write" in map(str, perms.values()))
+        if not writes and not re.search(r"secrets\.(?!GITHUB_TOKEN\b)", str(job)):
+            for step in job.get("steps") or []:
+                if isinstance(step, dict) and step.get("uses"):
+                    seen[str(step["uses"])] = seen.get(str(step["uses"]), -1) + 1
+            continue
+        for step in job.get("steps") or []:
+            if not isinstance(step, dict):
+                continue
+            uses = str(step.get("uses", ""))
+            cache = _restores_cache(uses, step.get("with") if isinstance(step.get("with"), dict) else {})
+            if cache:
+                # the n-th step using this action is on the n-th line that names it
+                at = [i for i, line in enumerate(lines, start=1) if re.search(rf"uses\s*:\s*['\"]?{re.escape(uses)}", line)]
+                seen[uses] = seen.get(uses, -1) + 1
+                yield make(info, path, at[min(seen[uses], len(at) - 1)] if at else 1,
+                           f"The workflow {why} and restores {cache}.")
