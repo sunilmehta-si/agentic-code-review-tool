@@ -49,15 +49,48 @@ def prt_checkout(path, text, lines):
     yield from line_matches(prt_checkout.info, path, lines, pat)
 
 
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _script_block_lines(lines: list[str]) -> set[int]:
+    """Line numbers of the `script:` input of actions/github-script steps: JavaScript, where an interpolated value is
+    code exactly as it is in a shell `run:` block."""
+    out: set[int] = set()
+    for i, line in enumerate(lines, start=1):
+        m = re.match(r"^(\s*)script\s*:", line)
+        if not m:
+            continue
+        block = [i]
+        for j in range(i + 1, len(lines) + 1):
+            if lines[j - 1].strip() and _indent(lines[j - 1]) <= len(m.group(1)):
+                break
+            block.append(j)
+        # The step this input belongs to: the nearest `- ` above it at a smaller indent, up to the next line at or
+        # left of that dash.
+        start = next((j for j in range(i - 1, 0, -1) if re.match(r"^\s*-\s", lines[j - 1])
+                      and _indent(lines[j - 1]) < len(m.group(1))), None)
+        if start is None:
+            continue
+        dash = _indent(lines[start - 1])
+        end = next((j for j in range(start + 1, len(lines) + 1)
+                    if lines[j - 1].strip() and _indent(lines[j - 1]) <= dash), len(lines) + 1)
+        if any(re.search(r"\buses\s*:\s*['\"]?actions/github-script@", lines[k - 1]) for k in range(start, end)):
+            out.update(block)
+    return out
+
+
 @rule("ACR-GHA-002", "Untrusted event data interpolated into a shell script", Severity.HIGH, "ci-cd", GHA,
       fix="Pass the value through an env: variable and quote it in the script, e.g. env: TITLE: ${{ github.event.issue.title }} "
-          "then run: echo \"$TITLE\".",
+          "then run: echo \"$TITLE\". In actions/github-script, read it from context.payload instead of interpolating it.",
       references=[HARDENING])
 def script_injection(path, text, lines):
     run_lines = _run_block_lines(lines)
+    js_lines = _script_block_lines(lines) if "github-script@" in text else set()
     for i, line in enumerate(lines, start=1):
-        if i in run_lines and UNTRUSTED.search(BASE_REF.sub("", line)):
-            yield make(script_injection.info, path, i)
+        if (i in run_lines or i in js_lines) and UNTRUSTED.search(BASE_REF.sub("", line)):
+            yield make(script_injection.info, path, i,
+                       "Interpolated into actions/github-script JavaScript." if i in js_lines else "")
 
 
 @rule("ACR-GHA-003", "Third-party action not pinned to a commit SHA", Severity.MEDIUM, "ci-cd", GHA,

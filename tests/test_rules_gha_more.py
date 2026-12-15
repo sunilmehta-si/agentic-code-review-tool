@@ -1,0 +1,35 @@
+"""GitHub Actions rules added in 0.12."""
+import unittest
+
+from agentic_code_review.rules.base import run_rules
+from tests.helpers import ids
+
+GHA = {"github-actions"}
+WF = ".github/workflows/w.yml"
+
+
+def found(src, rule_id):
+    return [(f.line, f.severity.name, f.detail) for f in run_rules(WF, src, GHA) if f.rule_id == rule_id]
+
+
+class GithubScriptInjection(unittest.TestCase):
+    SRC = ("on: issues\njobs:\n  triage:\n    runs-on: ubuntu-latest\n    steps:\n"
+           "      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1\n"
+           "        with:\n          script: |\n            const title = '${{ github.event.issue.title }}'\n"
+           "            core.info(title)\n"
+           "      - name: label\n        with:\n          script: console.log('${{ github.event.issue.body }}')\n"
+           "        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1\n")
+
+    def test_untrusted_data_in_a_github_script_is_reported_whatever_the_key_order(self):
+        self.assertEqual(found(self.SRC, "ACR-GHA-002"),
+                         [(9, "HIGH", "Interpolated into actions/github-script JavaScript."),
+                          (13, "HIGH", "Interpolated into actions/github-script JavaScript.")])
+
+    def test_payload_reads_and_script_inputs_of_other_actions_are_quiet(self):
+        safe = self.SRC.replace("'${{ github.event.issue.title }}'", "context.payload.issue.title")
+        self.assertEqual(found(safe, "ACR-GHA-002"), [(13, "HIGH", "Interpolated into actions/github-script JavaScript.")])
+        other = ("on: issues\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
+                 "      - uses: some/action@60a0d83039c74a4aee543508d2ffcb1c3799cdea\n        with:\n"
+                 "          script: echo '${{ github.event.issue.title }}'\n")
+        self.assertNotIn("ACR-GHA-002", ids(WF, other, GHA))
+
