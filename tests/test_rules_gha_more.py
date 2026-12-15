@@ -47,3 +47,21 @@ class RunMappingsAreNotScripts(unittest.TestCase):
             src = ("on: issues\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
                    f"      - {head}\n          echo ${{{{ github.event.issue.title }}}}\n")
             self.assertEqual([line for line, *_ in found(src, "ACR-GHA-002")], [7], head)
+
+
+class ActorBotCheck(unittest.TestCase):
+    def wf(self, trigger, cond):
+        return (f"on:\n  {trigger}:\n    types: [opened, synchronize]\njobs:\n  automerge:\n    runs-on: ubuntu-latest\n"
+                f"    if: {cond}\n    steps:\n      - run: gh pr merge --auto --squash \"$PR\"\n")
+
+    def test_actor_or_triggering_actor_compared_with_a_bot_in_a_privileged_workflow(self):
+        for trigger in ("pull_request_target", "workflow_run"):
+            for cond in ("github.actor == 'dependabot[bot]'", "${{ github.triggering_actor == \"renovate[bot]\" }}",
+                         "'dependabot[bot]' == github.actor && true"):
+                self.assertEqual([line for line, *_ in found(self.wf(trigger, cond), "ACR-GHA-019")], [7], (trigger, cond))
+
+    def test_the_pull_request_author_or_an_unprivileged_trigger_is_quiet(self):
+        self.assertEqual(found(self.wf("pull_request_target", "github.event.pull_request.user.login == 'dependabot[bot]'"),
+                               "ACR-GHA-019"), [])
+        self.assertEqual(found(self.wf("pull_request", "github.actor == 'dependabot[bot]'"), "ACR-GHA-019"), [])
+        self.assertEqual(found(self.wf("pull_request_target", "github.actor != 'dependabot[bot]'"), "ACR-GHA-019"), [])

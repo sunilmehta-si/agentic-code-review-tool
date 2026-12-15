@@ -434,3 +434,22 @@ def look_alike_action(path, text, lines):
         real = _look_alike(m.group(1))
         if real:
             yield make(info, path, i, f"'{m.group(1)}/{m.group(2)}' is one edit away from '{real}/'; is that the action you meant?")
+
+
+PRIVILEGED_TRIGGER = re.compile(r"^\s*(pull_request_target|workflow_run)\s*:|^on\s*:[^\n]*\b(pull_request_target|workflow_run)\b",
+                                re.M)
+ACTOR_BOT_CHECK = re.compile(r"github\.(actor|triggering_actor)\s*==\s*['\"][\w-]+\[bot\]['\"]"
+                             r"|['\"][\w-]+\[bot\]['\"]\s*==\s*github\.(actor|triggering_actor)")
+
+
+@rule("ACR-GHA-019", "Privileged workflow trusts a bot by github.actor", Severity.HIGH, "ci-cd", GHA,
+      fix="Check who opened the pull request, not who triggered this run: github.event.pull_request.user.login == "
+          "'dependabot[bot]' (or the workflow_run's actor). github.actor is whoever caused the latest event, so anyone "
+          "can make it Dependabot by getting Dependabot to rebase or update their branch, then reach the secrets.",
+      references=["https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/",
+                  "https://www.synacktiv.com/en/publications/github-actions-exploitation-dependabot"])
+def actor_bot_check(path, text, lines):
+    """In pull_request_target and workflow_run, a check that the actor is a bot gates a job that has secrets."""
+    if not PRIVILEGED_TRIGGER.search(text):
+        return
+    yield from line_matches(actor_bot_check.info, path, lines, ACTOR_BOT_CHECK)
