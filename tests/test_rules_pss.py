@@ -33,3 +33,20 @@ class SysctlRule(unittest.TestCase):
         self.assertIn("ACR-K8S-022", ids("dep.yaml", dep, K8S))
         self.assertNotIn("ACR-K8S-022", ids("pod.yaml", pod("  securityContext:\n    sysctls: oops\n"), K8S))
         self.assertNotIn("ACR-K8S-022", ids("testdata/pod.yaml", dep, K8S))
+
+
+class SelinuxRule(unittest.TestCase):
+    def test_an_unconfined_type_or_a_custom_user_or_role_is_reported(self):
+        spc = pod("  securityContext:\n    seLinuxOptions:\n      type: spc_t\n")
+        found = [f for f in run_rules("pod.yaml", spc, K8S) if f.rule_id == "ACR-K8S-023"]
+        self.assertEqual([(f.line, f.detail) for f in found], [(8, "Pod 'web' sets SELinux type spc_t for the pod.")])
+        user = pod(container="      securityContext:\n        seLinuxOptions:\n          user: system_u\n"
+                             "          role: system_r\n")
+        found = [f for f in run_rules("pod.yaml", user, K8S) if f.rule_id == "ACR-K8S-023"]
+        self.assertEqual([(f.line, f.detail) for f in found],
+                         [(11, "Pod 'web' sets SELinux user system_u, role system_r for container 'app'.")])
+
+    def test_the_container_types_and_a_level_alone_are_allowed(self):
+        for t in ("container_t", "container_init_t", "container_kvm_t", "container_engine_t", '""'):
+            src = pod(f"  securityContext:\n    seLinuxOptions:\n      type: {t}\n      level: s0:c123,c456\n")
+            self.assertNotIn("ACR-K8S-023", ids("pod.yaml", src, K8S), t)

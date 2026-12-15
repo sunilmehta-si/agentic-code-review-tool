@@ -453,3 +453,40 @@ def unsafe_sysctls(path, text, lines):
             if name and name.replace("/", ".") not in SAFE_SYSCTLS:
                 yield make(info, path, find_line(lines, re.compile(rf"^\s*-?\s*name\s*:\s*['\"]?{re.escape(name)}['\"]?")),
                            f"{doc['kind']} '{(doc.get('metadata') or {}).get('name', '')}' sets {name}.")
+
+
+def _security_contexts(doc: dict):
+    """(where, securityContext) for the pod and each of its containers, init and ephemeral ones included."""
+    spec = _pod_spec(doc)
+    if isinstance(spec.get("securityContext"), dict):
+        yield "the pod", spec["securityContext"]
+    for key in ("containers", "initContainers", "ephemeralContainers"):
+        for c in spec.get(key) if isinstance(spec.get(key), list) else []:
+            if isinstance(c, dict) and isinstance(c.get("securityContext"), dict):
+                yield f"container '{c.get('name')}'", c["securityContext"]
+
+
+SELINUX_TYPES = frozenset({"container_t", "container_init_t", "container_kvm_t", "container_engine_t"})
+
+
+@rule("ACR-K8S-023", "SELinux label lets the container out of its confinement", Severity.HIGH, "kubernetes",
+      ["kubernetes"],
+      fix="Leave seLinuxOptions.type unset (or container_t); never set seLinuxOptions.user or role. A type such as "
+          "spc_t (super-privileged container) or unconfined_t runs the process without SELinux confinement.",
+      references=[PSS + "#baseline"])
+def selinux_override(path, text, lines):
+    if is_fixture(path):
+        return
+    info = selinux_override.info
+    for doc in _workloads(text):
+        for where, sc in _security_contexts(doc):
+            opts = sc.get("seLinuxOptions")
+            if not isinstance(opts, dict):
+                continue
+            bad = [f"type {opts['type']}"] if opts.get("type") not in (None, "", *SELINUX_TYPES) else []
+            bad += [f"{k} {opts[k]}" for k in ("user", "role") if opts.get(k) not in (None, "")]
+            if bad:
+                key = "type" if bad[0].startswith("type") else bad[0].split()[0]
+                yield make(info, path, find_line(lines, re.compile(rf"^\s*{key}\s*:\s*['\"]?{re.escape(str(opts[key]))}")),
+                           f"{doc['kind']} '{(doc.get('metadata') or {}).get('name', '')}' sets SELinux "
+                           f"{', '.join(bad)} for {where}.")
