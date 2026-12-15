@@ -99,3 +99,24 @@ class ReleaseCache(unittest.TestCase):
         # a tag-triggered check with a read-only token and no secrets publishes nothing
         self.assertEqual(found(self.wf("  push:\n    tags: ['v*']\n", cached, perms="    permissions:\n      contents: read\n"),
                                "ACR-GHA-020"), [])
+
+
+class WorkflowVerificationOff(unittest.TestCase):
+    def wf(self, body):
+        return "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n" + body
+
+    def test_each_switch_is_reported(self):
+        for body in ("      - run: curl -fsSLk https://get.example.com/x.sh -o x.sh\n",
+                     "      - run: wget --no-check-certificate https://x/y.tgz\n",
+                     "      - run: pip install --trusted-host pypi.internal foo==1.0\n",
+                     "      - run: git -c http.sslVerify=false clone https://x/y\n",
+                     "      - env:\n          NODE_TLS_REJECT_UNAUTHORIZED: '0'\n        run: npm ci\n",
+                     "      - run: kubectl --insecure-skip-tls-verify apply -f k8s/\n",
+                     "      - run: npm config set strict-ssl false\n"):
+            self.assertIn("ACR-GHA-021", ids(WF, self.wf(body), GHA), body)
+
+    def test_verified_downloads_comments_and_explicit_true_settings_are_quiet(self):
+        body = ("      # curl -k was needed before the CA was added\n"
+                "      - run: curl -fsSL --cacert ca.pem https://x/y -o y\n"
+                "      - env:\n          NODE_TLS_REJECT_UNAUTHORIZED: '1'\n        run: kubectl --insecure-skip-tls-verify=false get ns\n")
+        self.assertNotIn("ACR-GHA-021", ids(WF, self.wf(body), GHA))

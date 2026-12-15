@@ -7,6 +7,7 @@ import yaml
 
 from ..models import Severity
 from .base import ignored, line_matches, make, rule
+from .dockerfile import VERIFICATION_OFF
 
 GHA = ["github-actions"]
 HARDENING = "https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions"
@@ -533,3 +534,19 @@ def release_cache(path, text, lines):
                 seen[uses] = seen.get(uses, -1) + 1
                 yield make(info, path, at[min(seen[uses], len(at) - 1)] if at else 1,
                            f"The workflow {why} and restores {cache}.")
+
+
+# Node's switch for every HTTPS request a JavaScript tool makes (npm, actions run on node), and kubectl's.
+WORKFLOW_VERIFICATION_OFF = re.compile(VERIFICATION_OFF.pattern + r"|NODE_TLS_REJECT_UNAUTHORIZED\W+0\b"
+                                       r"|--insecure-skip-tls-verify(?!=false)\b", re.I)
+
+
+@rule("ACR-GHA-021", "Workflow step turns off TLS or package signature checks", Severity.MEDIUM, "ci-cd", GHA,
+      fix="Keep verification on. Trust a private CA explicitly (curl --cacert, NODE_EXTRA_CA_CERTS, pip --cert) rather "
+          "than skipping checks; on a runner that holds release credentials, a swapped download runs with them.",
+      references=[HARDENING])
+def workflow_verification_off(path, text, lines):
+    info = workflow_verification_off.info
+    for f in line_matches(info, path, lines, WORKFLOW_VERIFICATION_OFF):
+        if not lines[f.line - 1].lstrip().startswith("#"):
+            yield f
