@@ -279,7 +279,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Seccomp | ACR-K8S-012 |
 | Sysctls | ACR-K8S-022 |
 
-143 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
+145 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
 
 <!-- regenerate: acr rules --format markdown -->
 
@@ -421,6 +421,8 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Terraform | `ACR-TF-012` | low | Bucket uses per-object ACLs instead of uniform access |
 | Terraform | `ACR-TF-013` | high | Serverless function exposed on a public URL without authentication |
 | Terraform | `ACR-TF-014` | medium | Secrets and keys can be permanently deleted at once |
+| Terraform | `ACR-TF-015` | medium | Long-lived IAM user access key created in Terraform |
+| Terraform | `ACR-TF-016` | high | VM runs as the default service account with the cloud-platform scope |
 | Dependencies | `ACR-DEP-001` | high | certifi pinned before 2026.10.18, which still trusts the compromised emSign ECC root |
 | Dependencies | `ACR-DEP-002` | high | Packages fetched over plain HTTP or from a host exempted from TLS checks |
 | Dependencies | `ACR-DEP-003` | medium | Extra package index next to PyPI, open to dependency confusion |
