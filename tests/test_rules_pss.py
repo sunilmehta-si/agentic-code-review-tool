@@ -84,3 +84,25 @@ class ProbeHostRule(unittest.TestCase):
                             "      startupProbe:\n        exec:\n          command: [cat, /tmp/ready]\n"
                             "      livenessProbe:\n        tcpSocket:\n          port: 8080\n          host: ''\n")
         self.assertNotIn("ACR-K8S-025", ids("pod.yaml", src, K8S))
+
+
+class CapabilityRule(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.severity.name, f.detail) for f in run_rules("p.yaml", src, K8S) if f.rule_id == "ACR-K8S-004"]
+
+    def test_escape_capabilities_are_high_and_other_non_baseline_ones_medium(self):
+        self.assertEqual(self.found('capabilities:\n  add: ["SYS_ADMIN", "CHOWN"]\n'),
+                         [(2, "HIGH", "Adds SYS_ADMIN, outside the Pod Security baseline set.")])
+        self.assertEqual(self.found("capabilities:\n  add:\n    - SYS_TIME\n    - NET_BIND_SERVICE\n    - CAP_BPF\n"),
+                         [(3, "MEDIUM", "Adds SYS_TIME, outside the Pod Security baseline set."),
+                          (5, "HIGH", "Adds BPF, outside the Pod Security baseline set.")])
+
+    def test_the_rdma_pair_is_low_and_says_why(self):
+        self.assertEqual(self.found("capabilities:\n  add: [IPC_LOCK, SYS_RAWIO]\n"),
+                         [(2, "LOW", "Adds IPC_LOCK, SYS_RAWIO, outside the Pod Security baseline set; expected only for "
+                                     "RDMA (InfiniBand, GPUDirect).")])
+
+    def test_baseline_capabilities_drops_and_comments_are_quiet(self):
+        src = ("capabilities:\n  drop: [ALL]\n  add:\n    # SYS_ADMIN was needed before 2.0\n    - NET_BIND_SERVICE\n"
+               "    - SETUID  # SYS_PTRACE is not\nports:\n  - containerPort: 80\n")
+        self.assertEqual(self.found(src), [])

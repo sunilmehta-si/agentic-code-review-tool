@@ -66,22 +66,54 @@ def host_path(path, text, lines):
         yield f
 
 
+# Pod Security baseline: the only capabilities a container may add (the container runtime's defaults).
+BASELINE_CAPS = frozenset({"AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD", "NET_BIND_SERVICE",
+                           "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT"})
+# Each of these alone is a well-trodden way out of the container or onto other pods' traffic.
+ESCAPE_CAPS = frozenset({"ALL", "SYS_ADMIN", "NET_ADMIN", "SYS_PTRACE", "SYS_MODULE", "NET_RAW", "DAC_READ_SEARCH",
+                         "BPF", "SYS_BOOT"})
+# What RDMA (InfiniBand, RoCE, GPUDirect) needs to pin memory and drive the NIC. Inference charts add them to every
+# multi-node runtime (KServe's LLMInferenceService configs: 274 lines), so they are low: still outside baseline, and
+# the namespace still needs Pod Security privileged, but expected on a GPU node with an RDMA NIC.
+RDMA_CAPS = frozenset({"IPC_LOCK", "SYS_RAWIO"})
+
+
 @rule("ACR-K8S-004", "Dangerous Linux capability added", Severity.HIGH, "kubernetes", K8S,
-      fix="Drop ALL capabilities and add back only what the process needs (rarely more than NET_BIND_SERVICE).",
-      references=[PSS])
+      fix="Drop ALL capabilities and add back only what the process needs (rarely more than NET_BIND_SERVICE). The Pod "
+          "Security baseline profile allows only the runtime's default set; anything else needs the privileged profile.",
+      references=[PSS + "#baseline"])
 def capabilities(path, text, lines):
-    pat = re.compile(r"\b(SYS_ADMIN|NET_ADMIN|SYS_PTRACE|SYS_MODULE|NET_RAW|DAC_READ_SEARCH|\"?ALL\"?)\b")
+    def added(item: str) -> list[str]:
+        names = [n.strip().strip("'\"").upper() for n in item.strip().strip("[]").split(",")]
+        names = [n.removeprefix("CAP_") for n in names if n and not n.startswith("#")]
+        return [n for n in names if re.fullmatch(r"[A-Z_]+", n) and n not in BASELINE_CAPS]
+
+    def finding(i: int, names: list[str]):
+        if set(names) & ESCAPE_CAPS:
+            worst = Severity.HIGH
+        elif set(names) <= RDMA_CAPS:
+            return make(capabilities.info, path, i, f"Adds {', '.join(names)}, outside the Pod Security baseline set; "
+                        "expected only for RDMA (InfiniBand, GPUDirect).", Severity.LOW)
+        else:
+            worst = Severity.MEDIUM
+        return make(capabilities.info, path, i, f"Adds {', '.join(names)}, outside the Pod Security baseline set.", worst)
+
     in_add = False
     for i, line in enumerate(lines, start=1):
-        if re.match(r"^\s*add\s*:", line):
+        code = line.split("#", 1)[0]
+        if re.match(r"^\s*add\s*:", code):
             in_add = True
-            if pat.search(line.split(":", 1)[1]):
-                yield make(capabilities.info, path, i)
+            names = added(code.split(":", 1)[1])
+            if names:
+                yield finding(i, names)
             continue
         if in_add:
-            if re.match(r"^\s*-\s*", line) and pat.search(line):
-                yield make(capabilities.info, path, i)
-            elif not re.match(r"^\s*-", line):
+            item = re.match(r"^\s*-\s*(.*)$", code)
+            if item:
+                names = added(item.group(1))
+                if names:
+                    yield finding(i, names)
+            elif code.strip():
                 in_add = False
 
 
