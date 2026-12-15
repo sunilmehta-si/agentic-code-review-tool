@@ -172,3 +172,22 @@ def public_demo(path, text, lines):
         if "auth=" in lines[f.line - 1]:
             f.severity, f.detail = Severity.LOW, "The link is public but protected by auth=; check the credentials are not hardcoded."
         yield f
+
+
+@rule("ACR-AI-018", "Ollama accepts requests from any website (OLLAMA_ORIGINS=*)", Severity.MEDIUM, "ai-security",
+      ["dockerfile", "compose", "kubernetes", "helm-template", "shell", "github-actions"],
+      fix="List the origins that need the API (OLLAMA_ORIGINS=https://app.example.com), or leave it unset: Ollama has no "
+          "authentication, so with * any page the user opens can call it from their browser, read its models and run "
+          "prompts on its GPU.",
+      references=["https://docs.ollama.com/faq#how-can-i-allow-additional-web-origins-to-access-ollama"])
+def ollama_any_origin(path, text, lines):
+    """The environment variable set to a bare *, or a list holding one, in an image, Compose file, manifest, script or
+    workflow."""
+    pat = re.compile(r"""OLLAMA_ORIGINS['"]?\s*[:=]\s*['"]?([^'"\s#]*,)?\*(['"\s,]|$)"""
+                     r"""|name\s*:\s*['"]?OLLAMA_ORIGINS['"]?\s*,?\s*value\s*:\s*['"]?\*['"]?""")
+    yield from line_matches(ollama_any_origin.info, path, lines, pat)
+    # Kubernetes env entries put the value on the next line
+    for i, line in enumerate(lines[:-1], start=1):
+        if re.match(r"""^\s*-?\s*name\s*:\s*['"]?OLLAMA_ORIGINS['"]?\s*$""", line) and \
+                re.match(r"""^\s*value\s*:\s*['"]?\*['"]?\s*(#.*)?$""", lines[i]):
+            yield make(ollama_any_origin.info, path, i + 1)

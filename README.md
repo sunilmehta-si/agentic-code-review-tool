@@ -279,7 +279,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | Seccomp | ACR-K8S-012 |
 | Sysctls | ACR-K8S-022 |
 
-145 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
+146 rules, generated from the code (`acr rules`; `acr explain <id>` for details):
 
 <!-- regenerate: acr rules --format markdown -->
 
@@ -334,6 +334,7 @@ manifest that a namespace enforcing baseline would refuse is caught in review, b
 | AI / LLM / agent code | `ACR-AI-015` | high | Agent settings open the whole disk or home directory to the agent |
 | AI / LLM / agent code | `ACR-AI-016` | high | Agent plugin marketplace entry not pinned to a commit (LLM03 Supply Chain) |
 | AI / LLM / agent code | `ACR-AI-017` | critical | Agent plugin hook runs a remote script or reads credentials (LLM03 Supply Chain) |
+| AI / LLM / agent code | `ACR-AI-018` | medium | Ollama accepts requests from any website (OLLAMA_ORIGINS=*) |
 | AI / LLM / agent code | `ACR-MCP-001` | high | MCP server installed from an unpinned package |
 | AI / LLM / agent code | `ACR-MCP-003` | high | MCP server over plain HTTP or with broad host access |
 | AI / LLM / agent code | `ACR-MCP-004` | medium | MCP tools run without asking the user |
