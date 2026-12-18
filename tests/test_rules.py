@@ -221,6 +221,13 @@ class InfraRules(unittest.TestCase):
         self.assertEqual(ids("Dockerfile", "FROM python:3.12-slim AS a\nUSER 1\nFROM a AS b\nUSER root\n",
                              {"dockerfile"}), ["ACR-DOCKER-002"])
 
+    def test_distroless_nonroot_images_already_run_as_a_user(self):
+        for ref in ("gcr.io/distroless/static:nonroot", "gcr.io/distroless/cc-debian12:debug-nonroot",
+                    "gcr.io/distroless/static-debian12:nonroot@sha256:" + "a" * 64):
+            with self.subTest(ref=ref):
+                self.assertNotIn("ACR-DOCKER-002", ids("Dockerfile", f"FROM golang:1.27 AS b\nFROM {ref}\n", {"dockerfile"}))
+        self.assertIn("ACR-DOCKER-002", ids("Dockerfile", "FROM gcr.io/distroless/static:latest\n", {"dockerfile"}))
+
     def test_world_writable(self):
         for line in ("RUN chmod -R 777 /app\n", "RUN chmod o+w /data\n", "COPY --chmod=777 run.sh /run.sh\n"):
             self.assertIn("ACR-DOCKER-007", ids("Dockerfile", "FROM a:1\nUSER 1\n" + line, {"dockerfile"}), line)
