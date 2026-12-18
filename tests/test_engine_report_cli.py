@@ -2,7 +2,7 @@ import io
 import subprocess
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 from agentic_code_review import report
@@ -463,3 +463,23 @@ class ReadmeStatusTable(unittest.TestCase):
         readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
         row = next(line for line in readme.splitlines() if line.startswith("| Diff-aware engine"))
         self.assertIn(f"{len(base.REGISTRY)} built-in rules, {len(ALL_SCANNERS)} scanner adapters", row)
+
+
+class CountOptionTests(unittest.TestCase):
+    def test_counts_below_one_are_refused_before_anything_runs(self):
+        # --ai-max-findings -1 sliced off the last finding and reported one more unverified than there were;
+        # --max-steps 0 ended every AI review with "did not finish within 0 steps".
+        for option in ("--max-steps", "--ai-max-findings"):
+            for value in ("0", "-1"):
+                with self.subTest(option=option, value=value), redirect_stderr(io.StringIO()) as err:
+                    with self.assertRaises(SystemExit) as stop:
+                        main(["review", option, value])
+                    self.assertEqual(stop.exception.code, 2)
+                    self.assertIn("must be 1 or more", err.getvalue())
+
+
+class HeadWithoutBaseTests(unittest.TestCase):
+    def test_head_alone_is_refused_rather_than_ignored(self):
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(["review", "--head", "feature", "--no-scanners"]), 2)
+        self.assertIn("--head needs --base", err.getvalue())

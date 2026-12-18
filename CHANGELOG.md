@@ -4,6 +4,24 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- `ACR-SEC-001` recognises GitLab (`glpat-`), npm (`npm_`) and PyPI (`pypi-`) tokens, which publish packages under
+  their owner's name. The formats are the ones gitleaks uses.
+
+### Fixed
+
+- `ACR-DOCKER-002` judges the final stage: a `USER` set in a build stage no longer hides a final stage that runs as
+  root, unless the final stage starts `FROM` that build stage. distroless `nonroot` images count as non-root.
+- `ACR-K8S-009` checks init containers too, as Pod Security's restricted profile does.
+- `ACR-K8S-008` reports the container that lacks the GPU limit, on its own line, rather than the first GPU line in the
+  file.
+- `ACR-K8S-001` and `ACR-K8S-002` read flow-style YAML (`securityContext: {privileged: true}`).
+- Diff parsing: a form feed or Unicode line separator inside a changed line no longer ends it and drops the rest of
+  the hunk; `--diff-file` accepts patches from `diff -u`, whose file names are followed by a timestamp.
+- `acr review --head` without `--base` is refused instead of quietly reviewing the working tree, and `--max-steps` and
+  `--ai-max-findings` must be at least 1 (`--ai-max-findings -1` dropped the last finding from the AI request).
+
 ## [0.12.0] - 2026-12-15
 
 23 new rules and five widened ones, 128 to 151. The Kubernetes rules now cover every control of the Pod Security

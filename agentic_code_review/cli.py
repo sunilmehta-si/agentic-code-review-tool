@@ -18,6 +18,13 @@ RULE_AREAS = {"secrets": "Secrets", "app-security": "Application code", "ai-secu
               "dependency": "Dependencies"}
 
 
+def _at_least_one(value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be 1 or more, not {n}")
+    return n
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="acr", description="Agentic, scanner-grounded code review for the whole pull request.")
     p.add_argument("--version", action="version", version=f"agentic-code-review-tool {__version__}")
@@ -50,10 +57,10 @@ def _parser() -> argparse.ArgumentParser:
                    # falls back to `ai:` in .acr.yml
                    help="Have an LLM agent verify findings and explain fixes (claude needs the [claude] extra).")
     r.add_argument("--model", help="Model override (default: claude-opus-5-5 for claude; ACR_MODEL for openai).")
-    r.add_argument("--max-steps", type=int, default=12, help="Maximum agent tool-use steps (default: 12).")
+    r.add_argument("--max-steps", type=_at_least_one, default=12, help="Maximum agent tool-use steps (default: 12).")
     r.add_argument("--ai-dry-run", action="store_true",
                    help="Print the redacted request the AI reviewer would receive, then exit without calling a model.")
-    r.add_argument("--ai-max-findings", type=int, default=50,
+    r.add_argument("--ai-max-findings", type=_at_least_one, default=50,
                    help="Send at most this many findings (most severe first) to the AI reviewer (default: 50).")
     r.add_argument("--github-review", action="store_true",
                    help="Post a summary and inline comments to the current pull request (needs GITHUB_TOKEN).")
@@ -190,6 +197,10 @@ def _cmd_review(args: argparse.Namespace) -> int:
         cfg = load(Path(args.root))
     except ConfigError as exc:
         print(f"acr: config error: {exc}", file=sys.stderr)
+        return 2
+    if args.head and not args.base:
+        # Without --base there is no range: the working tree would be reviewed and --head quietly ignored.
+        print("acr: --head needs --base (review base...head), e.g. --base origin/main --head HEAD.", file=sys.stderr)
         return 2
     if args.staged and (args.full or args.base):
         print("acr: --staged cannot be combined with --all or --base.", file=sys.stderr)

@@ -8,6 +8,11 @@ PY = {"app", "lang:python"}
 PY_AI = PY | {"ai-code"}
 
 
+def base_run(path, text, kinds=frozenset()):
+    from agentic_code_review.rules import base
+    return base.run_rules(path, text, set(kinds))
+
+
 class SecretRules(unittest.TestCase):
     def test_provider_key_is_critical_and_value_not_echoed(self):
         from agentic_code_review.rules import base
@@ -15,6 +20,16 @@ class SecretRules(unittest.TestCase):
         found = base.run_rules("a.py", f'k = "{key}"\n', PY)
         self.assertEqual([f.rule_id for f in found], ["ACR-SEC-001"])
         self.assertNotIn(key, found[0].detail)
+
+    def test_registry_publishing_tokens_are_provider_credentials(self):
+        # Built from parts so the repository's own pre-commit secret scan doesn't flag the fixtures.
+        for token in ("gl" + "pat-" + "x7Kq2mN9pL4rT8vW1yZ3", "np" + "m_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+                      "py" + "pi-AgEIcHlwaS5vcmc" + "CJGI4NjRiYjhjLWE4OGQtNDYxYi05ZTc0LTk0YTQ4NjZhYjA2NAACKlsz"):
+            with self.subTest(token=token[:6]):
+                found = base_run("ci.sh", f'export PUBLISH="{token}"\n')
+                self.assertEqual([f.rule_id for f in found], ["ACR-SEC-001"])
+                self.assertNotIn(token, found[0].detail)
+        self.assertEqual(ids("p.json", '{"name": "npm_and_yarn_lockfile_maintenance"}\n', set()), [])
 
     def test_placeholders_and_ignore_marker_are_skipped(self):
         self.assertEqual(ids("a.py", 'password = "changeme-please"\n', PY), [])
@@ -195,6 +210,23 @@ class InfraRules(unittest.TestCase):
         found = ids("Dockerfile", "FROM python:latest\nRUN curl -s https://x.sh | sh\n", {"dockerfile"})
         self.assertEqual(found, ["ACR-DOCKER-001", "ACR-DOCKER-002", "ACR-DOCKER-003"])
         self.assertEqual(ids("Dockerfile", "FROM python:3.12-slim\nUSER 10001\n", {"dockerfile"}), [])
+
+    def test_a_user_set_in_a_build_stage_does_not_cover_the_final_stage(self):
+        build = "FROM python:3.12 AS build\nUSER app\nRUN make\n"
+        found = base_run("Dockerfile", build + "FROM python:3.12-slim\nCOPY --from=build /app /app\n", {"dockerfile"})
+        self.assertEqual([(f.rule_id, f.line) for f in found], [("ACR-DOCKER-002", 4)])
+        # A final stage that starts from the build stage keeps its user; one that sets its own is fine.
+        self.assertEqual(ids("Dockerfile", build + "FROM build AS run\nCMD [\"app\"]\n", {"dockerfile"}), [])
+        self.assertEqual(ids("Dockerfile", build + "FROM python:3.12-slim\nUSER 10001\n", {"dockerfile"}), [])
+        self.assertEqual(ids("Dockerfile", "FROM python:3.12-slim AS a\nUSER 1\nFROM a AS b\nUSER root\n",
+                             {"dockerfile"}), ["ACR-DOCKER-002"])
+
+    def test_distroless_nonroot_images_already_run_as_a_user(self):
+        for ref in ("gcr.io/distroless/static:nonroot", "gcr.io/distroless/cc-debian12:debug-nonroot",
+                    "gcr.io/distroless/static-debian12:nonroot@sha256:" + "a" * 64):
+            with self.subTest(ref=ref):
+                self.assertNotIn("ACR-DOCKER-002", ids("Dockerfile", f"FROM golang:1.27 AS b\nFROM {ref}\n", {"dockerfile"}))
+        self.assertIn("ACR-DOCKER-002", ids("Dockerfile", "FROM gcr.io/distroless/static:latest\n", {"dockerfile"}))
 
     def test_world_writable(self):
         for line in ("RUN chmod -R 777 /app\n", "RUN chmod o+w /data\n", "COPY --chmod=777 run.sh /run.sh\n"):

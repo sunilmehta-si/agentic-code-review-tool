@@ -33,12 +33,32 @@ def base_pin(path, text, lines):
       fix="Create an unprivileged user and switch to it before CMD/ENTRYPOINT: USER 10001.", references=[CIS])
 def root_user(path, text, lines):
     info = root_user.info
-    users = [(i, l) for i, l in enumerate(lines, start=1) if re.match(r"^\s*USER\s+", l, re.I)]
-    if not users:
-        last_from = max((i for i, l in enumerate(lines, start=1) if re.match(r"^\s*FROM\s", l, re.I)), default=1)
-        yield make(info, path, last_from, "The final stage never switches away from root.")
+    # The user that counts is the final stage's: a USER in a build stage does not carry into a later FROM, unless that
+    # FROM starts from the build stage itself.
+    stages: list[dict] = []
+    for i, line in enumerate(lines, start=1):
+        m = re.match(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
+        if m:
+            stages.append({"line": i, "ref": m.group(1).lower(), "alias": (m.group(2) or "").lower(), "user": None})
+        elif re.match(r"^\s*USER\s+", line, re.I):
+            if not stages:
+                stages.append({"line": 1, "ref": "", "alias": "", "user": None})
+            stages[-1]["user"] = (i, line)
+    if not stages:
+        stages.append({"line": 1, "ref": "", "alias": "", "user": None})
+    by_alias = {s["alias"]: s for s in stages if s["alias"]}
+    final, seen = stages[-1], set()
+    user = final["user"]
+    parent = final
+    while user is None and parent["ref"] in by_alias and parent["ref"] not in seen:
+        seen.add(parent["ref"])
+        parent = by_alias[parent["ref"]]
+        user = parent["user"]
+    # distroless's nonroot tags (static:nonroot, cc-debian12:debug-nonroot) are built with USER 65532.
+    if user is None and not re.search(r"[:-]nonroot(@|$)", parent["ref"]):
+        yield make(info, path, final["line"], "The final stage never switches away from root.")
         return
-    i, l = users[-1]
+    i, l = user
     if re.match(r"^\s*USER\s+(root|0)(:|\s|$)", l, re.I):
         yield make(info, path, i, "The last USER instruction is root.")
 

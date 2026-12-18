@@ -55,9 +55,14 @@ def parse_unified_diff(text: str) -> dict[str, ChangedFile]:
     files: dict[str, ChangedFile] = {}
     current: ChangedFile | None = None
     new_line, remaining = 0, 0          # position in the new file and lines left in the current hunk
-    for raw in text.splitlines():
+    # Lines end at "\n" only. str.splitlines() also breaks at form feeds, vertical tabs and Unicode line separators,
+    # which can sit inside a source line (a ^L page break), and the count of the hunk's lines then goes wrong.
+    for raw in text.split("\n"):
         if remaining <= 0 and raw.startswith("+++ "):
-            target = unquote(raw[4:].strip())
+            # diff -u and other tools write "+++ name<TAB>timestamp"; git quotes a name that holds a tab, so an
+            # unquoted name ends at the first tab.
+            name = raw[4:].rstrip("\r\n")
+            target = unquote(name.strip() if name.startswith('"') else name.split("\t", 1)[0].strip())
             if target == "/dev/null":
                 current = None
                 continue

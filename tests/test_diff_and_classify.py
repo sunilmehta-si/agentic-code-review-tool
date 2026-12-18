@@ -210,6 +210,23 @@ class ContextLineTests(unittest.TestCase):
         self.assertEqual(sorted(files["x.py"].added_lines), [2, 4, 22])
         self.assertEqual(sorted(files["new.py"].added_lines), [1, 2])
 
+    def test_the_timestamp_after_a_name_from_diff_u_is_not_part_of_it(self):
+        d = ("--- o.py\t2026-12-18 11:02:42.000000000 +0530\n+++ o.py\t2026-12-18 11:03:10.000000000 +0530\n"
+             "@@ -1 +1,2 @@\n x\n+import pickle\n")
+        self.assertEqual({k: sorted(v.added_lines) for k, v in parse_unified_diff(d).items()}, {"o.py": [2]})
+
+    def test_a_quoted_name_with_a_tab_keeps_it(self):
+        d = '--- "a/t\\tx.py"\n+++ "b/t\\tx.py"\n@@ -0,0 +1 @@\n+x\n'
+        self.assertEqual(list(parse_unified_diff(d)), ["t\tx.py"])
+
+    def test_a_form_feed_inside_a_line_does_not_end_it(self):
+        d = "--- a/o.py\n+++ b/o.py\n@@ -1,0 +2,2 @@\n+\x0cy = 1\n+z = 2\n"
+        self.assertEqual(sorted(parse_unified_diff(d)["o.py"].added_lines), [2, 3])
+
+    def test_a_unicode_line_separator_inside_a_line_does_not_end_it(self):
+        d = "--- a/o.py\n+++ b/o.py\n@@ -1,0 +2,2 @@\n+s = 'a\u2028b'\n+z = 2\n"
+        self.assertEqual(sorted(parse_unified_diff(d)["o.py"].added_lines), [2, 3])
+
     def test_a_plus_plus_plus_line_inside_a_hunk_is_content(self):
         from agentic_code_review.diff import parse_unified_diff
         d = "--- a/n.md\n+++ b/n.md\n@@ -1,0 +1,1 @@\n+++ b/heading-looking-text\n"

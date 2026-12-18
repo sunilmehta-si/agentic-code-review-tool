@@ -42,14 +42,15 @@ LINE_FILTERS["kubernetes"] = LINE_FILTERS["helm-template"] = crd_lines
       fix="Set privileged: false and allowPrivilegeEscalation: false; add only the specific capability you need.",
       references=[PSS])
 def privileged(path, text, lines):
-    pat = re.compile(r"^\s*(privileged|allowPrivilegeEscalation)\s*:\s*true\b")
+    # Block style or flow style ({privileged: true}), as ACR-K8S-003 already reads hostPath.
+    pat = re.compile(r"(^\s*|[{,]\s*)(privileged|allowPrivilegeEscalation)\s*:\s*true\b")
     yield from line_matches(privileged.info, path, lines, pat)
 
 
 @rule("ACR-K8S-002", "Pod shares the host's network, PID or IPC namespace", Severity.HIGH, "kubernetes", K8S,
       fix="Remove hostNetwork/hostPID/hostIPC; expose the workload through a Service instead.", references=[PSS])
 def host_namespaces(path, text, lines):
-    pat = re.compile(r"^\s*(hostNetwork|hostPID|hostIPC)\s*:\s*true\b")
+    pat = re.compile(r"(^\s*|[{,]\s*)(hostNetwork|hostPID|hostIPC)\s*:\s*true\b")
     yield from line_matches(host_namespaces.info, path, lines, pat)
 
 
@@ -268,7 +269,8 @@ def gpu(path, text, lines):
             req = {k for k in (res.get("requests") or {}) if k.endswith("/gpu")}
             lim = {k for k in (res.get("limits") or {}) if k.endswith("/gpu")}
             if req - lim:
-                yield make(gpu.info, path, find_line(lines, re.compile(r"/gpu\s*:")),
+                # The container's own request line, not the first GPU line in the file (another container's limit).
+                yield make(gpu.info, path, find_line(lines, re.compile(r"/gpu\s*:"), _container_line(lines, c.get("name"))),
                            f"Container '{c.get('name')}' requests {', '.join(sorted(req - lim))} only under requests.")
 
 
@@ -280,7 +282,8 @@ def non_root_missing(path, text, lines):
     for doc in _workloads(text):
         spec = _pod_spec(doc)
         pod_ok = (spec.get("securityContext") or {}).get("runAsNonRoot") is True
-        for c in _containers(spec):
+        # Init containers run on the same node with the same rights; Pod Security's restricted profile checks them too.
+        for c in _containers(spec, init=True):
             if not pod_ok and (c.get("securityContext") or {}).get("runAsNonRoot") is not True:
                 yield make(non_root_missing.info, path, _container_line(lines, c.get('name')),
                            f"Container '{c.get('name')}' may run as root.")

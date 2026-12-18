@@ -135,3 +135,14 @@ class BaselineCoverage(unittest.TestCase):
         self.assertEqual(set(rows), set(self.VIOLATIONS))
         for control, manifest in self.VIOLATIONS.items():
             self.assertIn(rows[control], ids("pod.yaml", manifest, K8S), control)
+
+
+class InitContainerNonRootTests(unittest.TestCase):
+    def test_an_init_container_that_may_run_as_root_is_reported(self):
+        pod = ("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  initContainers:\n  - name: setup\n"
+               "    image: busybox:1.37\n  containers:\n  - name: app\n    image: app:1\n"
+               "    securityContext:\n      runAsNonRoot: true\n")
+        found = [f for f in run_rules("pod.yaml", pod, K8S) if f.rule_id == "ACR-K8S-009"]
+        self.assertEqual([(f.line, f.detail) for f in found], [(7, "Container 'setup' may run as root.")])
+        pod_level = pod.replace("spec:\n  initContainers", "spec:\n  securityContext:\n    runAsNonRoot: true\n  initContainers")
+        self.assertNotIn("ACR-K8S-009", ids("pod.yaml", pod_level, {"kubernetes"}))
