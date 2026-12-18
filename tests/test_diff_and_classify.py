@@ -210,6 +210,14 @@ class ContextLineTests(unittest.TestCase):
         self.assertEqual(sorted(files["x.py"].added_lines), [2, 4, 22])
         self.assertEqual(sorted(files["new.py"].added_lines), [1, 2])
 
+    def test_a_form_feed_inside_a_line_does_not_end_it(self):
+        d = "--- a/o.py\n+++ b/o.py\n@@ -1,0 +2,2 @@\n+\x0cy = 1\n+z = 2\n"
+        self.assertEqual(sorted(parse_unified_diff(d)["o.py"].added_lines), [2, 3])
+
+    def test_a_unicode_line_separator_inside_a_line_does_not_end_it(self):
+        d = "--- a/o.py\n+++ b/o.py\n@@ -1,0 +2,2 @@\n+s = 'a\u2028b'\n+z = 2\n"
+        self.assertEqual(sorted(parse_unified_diff(d)["o.py"].added_lines), [2, 3])
+
     def test_a_plus_plus_plus_line_inside_a_hunk_is_content(self):
         from agentic_code_review.diff import parse_unified_diff
         d = "--- a/n.md\n+++ b/n.md\n@@ -1,0 +1,1 @@\n+++ b/heading-looking-text\n"

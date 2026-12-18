@@ -55,7 +55,9 @@ def parse_unified_diff(text: str) -> dict[str, ChangedFile]:
     files: dict[str, ChangedFile] = {}
     current: ChangedFile | None = None
     new_line, remaining = 0, 0          # position in the new file and lines left in the current hunk
-    for raw in text.splitlines():
+    # Lines end at "\n" only. str.splitlines() also breaks at form feeds, vertical tabs and Unicode line separators,
+    # which can sit inside a source line (a ^L page break), and the count of the hunk's lines then goes wrong.
+    for raw in text.split("\n"):
         if remaining <= 0 and raw.startswith("+++ "):
             target = unquote(raw[4:].strip())
             if target == "/dev/null":
