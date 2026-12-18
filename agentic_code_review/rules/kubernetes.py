@@ -280,7 +280,8 @@ def non_root_missing(path, text, lines):
     for doc in _workloads(text):
         spec = _pod_spec(doc)
         pod_ok = (spec.get("securityContext") or {}).get("runAsNonRoot") is True
-        for c in _containers(spec):
+        # Init containers run on the same node with the same rights; Pod Security's restricted profile checks them too.
+        for c in _containers(spec, init=True):
             if not pod_ok and (c.get("securityContext") or {}).get("runAsNonRoot") is not True:
                 yield make(non_root_missing.info, path, _container_line(lines, c.get('name')),
                            f"Container '{c.get('name')}' may run as root.")
