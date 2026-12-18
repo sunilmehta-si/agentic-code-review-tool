@@ -211,6 +211,16 @@ class InfraRules(unittest.TestCase):
         self.assertEqual(found, ["ACR-DOCKER-001", "ACR-DOCKER-002", "ACR-DOCKER-003"])
         self.assertEqual(ids("Dockerfile", "FROM python:3.12-slim\nUSER 10001\n", {"dockerfile"}), [])
 
+    def test_a_user_set_in_a_build_stage_does_not_cover_the_final_stage(self):
+        build = "FROM python:3.12 AS build\nUSER app\nRUN make\n"
+        found = base_run("Dockerfile", build + "FROM python:3.12-slim\nCOPY --from=build /app /app\n", {"dockerfile"})
+        self.assertEqual([(f.rule_id, f.line) for f in found], [("ACR-DOCKER-002", 4)])
+        # A final stage that starts from the build stage keeps its user; one that sets its own is fine.
+        self.assertEqual(ids("Dockerfile", build + "FROM build AS run\nCMD [\"app\"]\n", {"dockerfile"}), [])
+        self.assertEqual(ids("Dockerfile", build + "FROM python:3.12-slim\nUSER 10001\n", {"dockerfile"}), [])
+        self.assertEqual(ids("Dockerfile", "FROM python:3.12-slim AS a\nUSER 1\nFROM a AS b\nUSER root\n",
+                             {"dockerfile"}), ["ACR-DOCKER-002"])
+
     def test_world_writable(self):
         for line in ("RUN chmod -R 777 /app\n", "RUN chmod o+w /data\n", "COPY --chmod=777 run.sh /run.sh\n"):
             self.assertIn("ACR-DOCKER-007", ids("Dockerfile", "FROM a:1\nUSER 1\n" + line, {"dockerfile"}), line)
