@@ -268,7 +268,8 @@ def gpu(path, text, lines):
             req = {k for k in (res.get("requests") or {}) if k.endswith("/gpu")}
             lim = {k for k in (res.get("limits") or {}) if k.endswith("/gpu")}
             if req - lim:
-                yield make(gpu.info, path, find_line(lines, re.compile(r"/gpu\s*:")),
+                # The container's own request line, not the first GPU line in the file (another container's limit).
+                yield make(gpu.info, path, find_line(lines, re.compile(r"/gpu\s*:"), _container_line(lines, c.get("name"))),
                            f"Container '{c.get('name')}' requests {', '.join(sorted(req - lim))} only under requests.")
 
 

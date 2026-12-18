@@ -82,3 +82,16 @@ class ComponentOpenAccess(unittest.TestCase):
         self.assertNotIn("ACR-K8S-029", ids("kubelet.yaml", src, K8S))
         self.assertNotIn("ACR-K8S-029", ids("start.sh", "kubelet --anonymous-auth=false --authorization-mode=Webhook\n"
                                                         "# --authorization-mode=AlwaysAllow is for tests only\n", {"shell"}))
+
+
+class GpuLineTests(unittest.TestCase):
+    def test_the_finding_is_on_the_container_that_lacks_the_limit(self):
+        from agentic_code_review.rules.base import run_rules
+        pod = ("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n  - name: ok\n    image: a:1\n"
+               "    resources:\n      limits:\n        nvidia.com/gpu: 1\n  - name: bad\n    image: b:1\n"
+               "    resources:\n      requests:\n        nvidia.com/gpu: 1\n")
+        found = [f for f in run_rules("pod.yaml", pod, {"kubernetes"}) if f.rule_id == "ACR-K8S-008"]
+        self.assertEqual([f.line for f in found], [16])
+        # so an acr:ignore on that line is what silences it
+        ignored = pod.replace("requests:\n        nvidia.com/gpu: 1", "requests:\n        nvidia.com/gpu: 1  # acr:ignore[ACR-K8S-008]")
+        self.assertEqual([f for f in run_rules("pod.yaml", ignored, {"kubernetes"}) if f.rule_id == "ACR-K8S-008"], [])
