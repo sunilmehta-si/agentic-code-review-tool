@@ -8,6 +8,11 @@ PY = {"app", "lang:python"}
 PY_AI = PY | {"ai-code"}
 
 
+def base_run(path, text, kinds=frozenset()):
+    from agentic_code_review.rules import base
+    return base.run_rules(path, text, set(kinds))
+
+
 class SecretRules(unittest.TestCase):
     def test_provider_key_is_critical_and_value_not_echoed(self):
         from agentic_code_review.rules import base
@@ -15,6 +20,16 @@ class SecretRules(unittest.TestCase):
         found = base.run_rules("a.py", f'k = "{key}"\n', PY)
         self.assertEqual([f.rule_id for f in found], ["ACR-SEC-001"])
         self.assertNotIn(key, found[0].detail)
+
+    def test_registry_publishing_tokens_are_provider_credentials(self):
+        # Built from parts so the repository's own pre-commit secret scan doesn't flag the fixtures.
+        for token in ("gl" + "pat-" + "x7Kq2mN9pL4rT8vW1yZ3", "np" + "m_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+                      "py" + "pi-AgEIcHlwaS5vcmc" + "CJGI4NjRiYjhjLWE4OGQtNDYxYi05ZTc0LTk0YTQ4NjZhYjA2NAACKlsz"):
+            with self.subTest(token=token[:6]):
+                found = base_run("ci.sh", f'export PUBLISH="{token}"\n')
+                self.assertEqual([f.rule_id for f in found], ["ACR-SEC-001"])
+                self.assertNotIn(token, found[0].detail)
+        self.assertEqual(ids("p.json", '{"name": "npm_and_yarn_lockfile_maintenance"}\n', set()), [])
 
     def test_placeholders_and_ignore_marker_are_skipped(self):
         self.assertEqual(ids("a.py", 'password = "changeme-please"\n', PY), [])
