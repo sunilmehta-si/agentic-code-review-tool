@@ -95,3 +95,15 @@ class GpuLineTests(unittest.TestCase):
         # so an acr:ignore on that line is what silences it
         ignored = pod.replace("requests:\n        nvidia.com/gpu: 1", "requests:\n        nvidia.com/gpu: 1  # acr:ignore[ACR-K8S-008]")
         self.assertEqual([f for f in run_rules("pod.yaml", ignored, {"kubernetes"}) if f.rule_id == "ACR-K8S-008"], [])
+
+
+class FlowStyleTests(unittest.TestCase):
+    def test_privileged_and_host_namespaces_in_flow_style(self):
+        head = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: x\n"
+        for body, rule in (("      securityContext: {privileged: true}\n", "ACR-K8S-001"),
+                           ("      securityContext: {runAsUser: 1000, allowPrivilegeEscalation: true}\n", "ACR-K8S-001"),
+                           ("spec: {hostNetwork: true}\n", "ACR-K8S-002")):
+            with self.subTest(body=body):
+                self.assertIn(rule, ids("p.yaml", head + body, {"kubernetes"}))
+        self.assertNotIn("ACR-K8S-001", ids("p.yaml", head + "      securityContext: {privileged: false}\n", {"kubernetes"}))
+        self.assertNotIn("ACR-K8S-002", ids("p.yaml", head + "  labels: {notHostNetwork: true}\n", {"kubernetes"}))

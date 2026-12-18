@@ -42,14 +42,15 @@ LINE_FILTERS["kubernetes"] = LINE_FILTERS["helm-template"] = crd_lines
       fix="Set privileged: false and allowPrivilegeEscalation: false; add only the specific capability you need.",
       references=[PSS])
 def privileged(path, text, lines):
-    pat = re.compile(r"^\s*(privileged|allowPrivilegeEscalation)\s*:\s*true\b")
+    # Block style or flow style ({privileged: true}), as ACR-K8S-003 already reads hostPath.
+    pat = re.compile(r"(^\s*|[{,]\s*)(privileged|allowPrivilegeEscalation)\s*:\s*true\b")
     yield from line_matches(privileged.info, path, lines, pat)
 
 
 @rule("ACR-K8S-002", "Pod shares the host's network, PID or IPC namespace", Severity.HIGH, "kubernetes", K8S,
       fix="Remove hostNetwork/hostPID/hostIPC; expose the workload through a Service instead.", references=[PSS])
 def host_namespaces(path, text, lines):
-    pat = re.compile(r"^\s*(hostNetwork|hostPID|hostIPC)\s*:\s*true\b")
+    pat = re.compile(r"(^\s*|[{,]\s*)(hostNetwork|hostPID|hostIPC)\s*:\s*true\b")
     yield from line_matches(host_namespaces.info, path, lines, pat)
 
 
