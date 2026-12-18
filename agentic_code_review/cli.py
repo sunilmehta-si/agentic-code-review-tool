@@ -198,6 +198,10 @@ def _cmd_review(args: argparse.Namespace) -> int:
     except ConfigError as exc:
         print(f"acr: config error: {exc}", file=sys.stderr)
         return 2
+    if args.head and not args.base:
+        # Without --base there is no range: the working tree would be reviewed and --head quietly ignored.
+        print("acr: --head needs --base (review base...head), e.g. --base origin/main --head HEAD.", file=sys.stderr)
+        return 2
     if args.staged and (args.full or args.base):
         print("acr: --staged cannot be combined with --all or --base.", file=sys.stderr)
         return 2

@@ -476,3 +476,10 @@ class CountOptionTests(unittest.TestCase):
                         main(["review", option, value])
                     self.assertEqual(stop.exception.code, 2)
                     self.assertIn("must be 1 or more", err.getvalue())
+
+
+class HeadWithoutBaseTests(unittest.TestCase):
+    def test_head_alone_is_refused_rather_than_ignored(self):
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(["review", "--head", "feature", "--no-scanners"]), 2)
+        self.assertIn("--head needs --base", err.getvalue())
