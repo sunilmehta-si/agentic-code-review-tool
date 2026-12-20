@@ -11,8 +11,13 @@ from .dockerfile import REMOTE_SCRIPT, VERIFICATION_OFF
 
 GHA = ["github-actions"]
 HARDENING = "https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions"
-UNTRUSTED = re.compile(r"\$\{\{\s*(github\.event\.(issue|pull_request|comment|review|review_comment|discussion|head_commit|commits|pages)"
-                       r"[^}]*\.(title|body|message|name|label|ref|email|head_ref)|github\.head_ref)[^}]*\}\}")
+# A workflow_run started by a fork's pull request carries the fork's branch name and commit message (head_branch,
+# head_commit.message, display_title), and a fork chooses its own default branch's name. GitHub's list of endings:
+# docs/content/actions/concepts/security/script-injections.md (body, default_branch, email, head_ref, label, message,
+# name, page_name, ref, title).
+UNTRUSTED = re.compile(r"\$\{\{\s*(github\.event\.(issue|pull_request|comment|review|review_comment|discussion|head_commit|commits|pages"
+                       r"|workflow_run)[^}]*\.(title|body|message|name|label|ref|email|head_ref|head_branch|display_title"
+                       r"|default_branch|page_name)|github\.head_ref)[^}]*\}\}")
 # The base branch of a pull request is one of the repository's own branches, chosen from a list, not typed by the
 # author; KServe's workflows merge it in a run step, and that is not an injection.
 BASE_REF = re.compile(r"\$\{\{\s*github\.event\.pull_request\.base\.(ref|sha)\s*\}\}")

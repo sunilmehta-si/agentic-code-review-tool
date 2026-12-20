@@ -174,3 +174,19 @@ class PrivilegedCheckoutForms(unittest.TestCase):
         with_ = ("          repository: ${{ github.event.pull_request.head.repo.full_name }}\n"
                  "          ref: ${{ github.event.pull_request.head.sha }}\n")
         self.assertEqual([line for line, *_ in found(self.wf(with_), "ACR-GHA-001")], [10])
+
+
+class WorkflowRunInjection(unittest.TestCase):
+    def wf(self, expr):
+        return ("on:\n  workflow_run:\n    workflows: [ci]\n    types: [completed]\njobs:\n  report:\n    runs-on: ubuntu-24.04\n"
+                f"    steps:\n      - run: echo \"${{{{ {expr} }}}}\"\n")
+
+    def test_what_a_fork_chooses_is_untrusted(self):
+        for expr in ("github.event.workflow_run.head_branch", "github.event.workflow_run.head_commit.message",
+                     "github.event.workflow_run.display_title", "github.event.pull_request.head.repo.default_branch",
+                     "github.event.pages[0].page_name"):
+            self.assertIn("ACR-GHA-002", ids(".github/workflows/r.yml", self.wf(expr), {"github-actions"}), expr)
+
+    def test_ids_and_shas_are_not(self):
+        for expr in ("github.event.workflow_run.head_sha", "github.event.workflow_run.id", "github.event.workflow_run.conclusion"):
+            self.assertNotIn("ACR-GHA-002", ids(".github/workflows/r.yml", self.wf(expr), {"github-actions"}), expr)
