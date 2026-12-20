@@ -57,3 +57,39 @@ class RemoteScript(unittest.TestCase):
             self.assertIn("ACR-GHA-012", ids(".github/workflows/x.yml", wf(cmd.replace('"', "'")), {"github-actions"}), cmd)
         for cmd in self.DATA:
             self.assertNotIn("ACR-GHA-012", ids(".github/workflows/x.yml", wf(cmd.replace('"', "'")), {"github-actions"}), cmd)
+
+
+class RunInstructionsOverSeveralLines(unittest.TestCase):
+    def test_an_unpinned_install_in_a_heredoc_is_reported(self):
+        df = "FROM python:3.13-slim\nRUN <<EOF\nset -e\npip install requests\nEOF\nUSER 10001\n"
+        self.assertIn("ACR-DOCKER-012", ids("Dockerfile", df, DF))
+        quoted = "FROM python:3.13-slim\nRUN --mount=type=cache,target=/root/.cache <<'SH'\n  pip install requests==2.32.5\nSH\nUSER 10001\n"
+        self.assertNotIn("ACR-DOCKER-012", ids("Dockerfile", quoted, DF))
+
+    def test_the_heredoc_ends_at_its_delimiter(self):
+        df = "FROM python:3.13-slim\nRUN <<EOF\necho hi\nEOF\nCOPY requirements.txt .\nRUN pip install -r requirements.txt\nUSER 10001\n"
+        self.assertEqual(ids("Dockerfile", df, DF), [])
+
+    def test_a_comment_line_does_not_end_a_continued_run(self):
+        df = ("FROM python:3.13-slim\nRUN apt-get update && \\\n    # tools for the build\n"
+              "    pip install poetry && \\\n    rm -rf /var/lib/apt/lists/*\nUSER 10001\n")
+        self.assertIn("ACR-DOCKER-012", ids("Dockerfile", df, DF))
+
+    def test_a_script_piped_to_a_shell_on_the_next_line_is_reported(self):
+        for df in ("FROM debian:13\nRUN curl -fsSL https://get.example.com/install.sh \\\n    | bash\nUSER 10001\n",
+                   "FROM debian:13\nRUN <<EOF\ncurl -fsSL https://get.example.com/install.sh | bash\nEOF\nUSER 10001\n"):
+            self.assertIn("ACR-DOCKER-003", ids("Dockerfile", df, DF), df)
+        once = "FROM debian:13\nRUN apt-get update && \\\n    curl -fsSL https://x | bash\nUSER 10001\n"
+        self.assertEqual(ids("Dockerfile", once, DF), ["ACR-DOCKER-003"])
+
+    def test_a_change_on_a_continuation_line_is_reported_in_a_diff(self):
+        import subprocess
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        before = "FROM python:3.13-slim\nRUN pip install --no-cache-dir \\\n    flask==3.1.2\nUSER 10001\n"
+        root = git_repo({"Dockerfile": before})
+        (root / "Dockerfile").write_text(before.replace("flask==3.1.2", "flask==3.1.2 \\\n    gunicorn"))
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        found = review(root, staged=True, use_scanners=False).findings
+        self.assertEqual([(f.rule_id, f.line) for f in found], [("ACR-DOCKER-012", 2)])

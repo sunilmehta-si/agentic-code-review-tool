@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
-from .base import line_matches, make, rule
+from .base import ignored, line_matches, make, rule
 
 DF = ["dockerfile"]
 CIS = "https://docs.docker.com/build/building/best-practices/"
@@ -78,7 +78,17 @@ REMOTE_SCRIPT = re.compile(
 @rule("ACR-DOCKER-003", "Remote script piped straight into a shell", Severity.HIGH, "container", DF,
       fix="Download to a file, verify its checksum or signature, then run it, or install from a package manager.")
 def curl_pipe(path, text, lines):
-    yield from line_matches(curl_pipe.info, path, lines, REMOTE_SCRIPT)
+    info = curl_pipe.info
+    found = list(line_matches(info, path, lines, REMOTE_SCRIPT))
+    yield from found
+    on = {f.line for f in found}
+    # The download and the shell on different lines of one RUN (curl ... \ then | bash), or in a heredoc.
+    for start, end, cmd in _run_blocks(lines):
+        if end > start and not on & set(range(start, end + 1)) and REMOTE_SCRIPT.search(cmd) \
+                and not any(ignored(l, info.rule_id) for l in lines[start - 1:end]):
+            f = make(info, path, start)
+            f.end_line = end
+            yield f
 
 
 @rule("ACR-DOCKER-004", "ADD fetches a remote URL", Severity.LOW, "container", DF,
@@ -167,18 +177,42 @@ def copy_from_pin(path, text, lines):
             yield make(info, path, i, f"'{ref}' can change between builds.")
 
 
-# A RUN line may span several physical lines with backslashes; join them so one install command is one string.
-def _run_commands(lines: list[str]):
-    """(first line number, joined text) for every RUN instruction."""
+HEREDOC = re.compile(r"<<-?\s*([\"']?)([A-Za-z_]\w*)\1")
+
+
+# A RUN instruction may span several physical lines, with backslashes or as a heredoc (RUN <<EOF ... EOF); join them so
+# one install command is one string.
+def _run_blocks(lines: list[str]):
+    """(first line, last line, joined text) for every RUN instruction, 1-based."""
     i = 0
     while i < len(lines):
         if re.match(r"^\s*RUN\b", lines[i], re.I):
             start, parts = i, [lines[i]]
-            while parts[-1].rstrip().endswith("\\") and i + 1 < len(lines):
+            # Comment lines inside the instruction are dropped by Docker before lines are joined, so one does not end
+            # it even without a backslash, and it is not part of the command.
+            more = lines[i].rstrip().endswith("\\")
+            while more and i + 1 < len(lines):
                 i += 1
                 parts.append(lines[i])
-            yield start + 1, " ".join(x.rstrip("\\").strip() for x in parts)
+                if not lines[i].lstrip().startswith("#"):
+                    more = lines[i].rstrip().endswith("\\")
+            text = " ".join(x.rstrip("\\").strip() for x in parts if not x.lstrip().startswith("#"))
+            m = HEREDOC.search(parts[0])
+            if m:
+                body = []
+                while i + 1 < len(lines) and lines[i + 1].strip() != m.group(2):
+                    i += 1
+                    body.append(lines[i].strip())
+                i = min(i + 1, len(lines) - 1)        # the closing delimiter
+                text = HEREDOC.sub("", text) + " ; " + " ; ".join(b for b in body if b and not b.startswith("#"))
+            yield start + 1, i + 1, text
         i += 1
+
+
+def _run_commands(lines: list[str]):
+    """(first line number, joined text) for every RUN instruction."""
+    for start, _end, text in _run_blocks(lines):
+        yield start, text
 
 
 UNPINNED_INSTALL = re.compile(
@@ -192,7 +226,7 @@ UNPINNED_INSTALL = re.compile(
       references=["https://docs.docker.com/build/building/best-practices/#pin-base-image-versions"])
 def unpinned_install(path, text, lines):
     info = unpinned_install.info
-    for line_no, cmd in _run_commands(lines):
+    for line_no, end, cmd in _run_blocks(lines):
         loose_all = []
         for m in UNPINNED_INSTALL.finditer(cmd):
             if m.group("go"):
@@ -207,8 +241,12 @@ def unpinned_install(path, text, lines):
             loose = [p for p in pkgs if not re.search(r"==|@\d|@v\d|@\^|@~|@[0-9a-f]{7,}", p) and not p.endswith((".whl", ".tar.gz", ".tgz"))]
             loose_all += [f"'{p}' has a range, not an exact version" if re.search(r"[<>~!]=?", p) else f"'{p}' has no version"
                           for p in loose]
-        if loose_all:                                      # one finding per RUN, naming everything loose in it
-            yield make(info, path, line_no, "; ".join(loose_all) + ".")
+        if loose_all and not any(ignored(l, info.rule_id) for l in lines[line_no - 1:end]):
+            # One finding per RUN, naming everything loose in it. It spans the instruction, so a package added on a
+            # continuation line is reported in a diff that changes only that line.
+            f = make(info, path, line_no, "; ".join(loose_all) + ".")
+            f.end_line = end if end > line_no else None
+            yield f
 
 
 @rule("ACR-DOCKER-013", "Account password set during the image build", Severity.HIGH, "container", DF,
