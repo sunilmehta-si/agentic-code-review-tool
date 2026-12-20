@@ -190,3 +190,16 @@ class WorkflowRunInjection(unittest.TestCase):
     def test_ids_and_shas_are_not(self):
         for expr in ("github.event.workflow_run.head_sha", "github.event.workflow_run.id", "github.event.workflow_run.conclusion"):
             self.assertNotIn("ACR-GHA-002", ids(".github/workflows/r.yml", self.wf(expr), {"github-actions"}), expr)
+
+
+class PinnedActions(unittest.TestCase):
+    def test_a_digest_pinned_container_step_and_a_commented_out_step_are_quiet(self):
+        wf = ("permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n"
+              "      # - uses: org/old@v1  (replaced below)\n"
+              "      - uses: docker://alpine:3.20@sha256:" + "a" * 64 + "\n"
+              "      - uses: org/act@" + "b" * 40 + " # v1\n")
+        self.assertEqual(ids(".github/workflows/x.yml", wf, {"github-actions"}), [])
+
+    def test_a_tag_is_still_reported(self):
+        wf = "permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: org/act@v1\n"
+        self.assertEqual(ids(".github/workflows/x.yml", wf, {"github-actions"}), ["ACR-GHA-003"])

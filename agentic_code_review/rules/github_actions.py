@@ -119,11 +119,14 @@ def script_injection(path, text, lines):
 def unpinned_action(path, text, lines):
     info = unpinned_action.info
     for i, line in enumerate(lines, start=1):
+        if line.lstrip().startswith("#"):
+            continue                                   # a commented-out step runs nothing
         m = re.search(r"uses\s*:\s*['\"]?([^'\"\s#]+)@([^'\"\s#]+)", line)
         if not m:
             continue
         action, ref = m.group(1), m.group(2)
-        if action.startswith(FIRST_PARTY) or action.startswith("./") or re.fullmatch(r"[0-9a-f]{40}", ref):
+        # docker:// steps are ACR-GHA-013's: image@sha256:... is pinned, and is not a git ref
+        if action.startswith(FIRST_PARTY + ("./", "docker://")) or re.fullmatch(r"[0-9a-f]{40}", ref):
             continue
         yield make(info, path, i, f"'{action}@{ref}' follows a mutable ref.")
 
