@@ -220,3 +220,17 @@ class SecretPrinted(unittest.TestCase):
                     "echo ${{ secrets.REGISTRY_TOKEN }} | docker login ghcr.io -u bot --password-stdin",
                     "echo \"::add-mask::${{ secrets.DERIVED }}\""):
             self.assertNotIn("ACR-GHA-005", ids(".github/workflows/x.yml", self.wf(cmd), {"github-actions"}), cmd)
+
+
+class RemoteScriptOverLines(unittest.TestCase):
+    def test_a_download_piped_to_a_shell_on_the_next_line_is_reported_once(self):
+        wf = ("permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
+              "          curl -fsSL https://get.example.com/install.sh \\\n            | bash -s -- --yes\n          make\n")
+        found = [(f.rule_id, f.line, f.end_line) for f in run_rules(".github/workflows/x.yml", wf, {"github-actions"})]
+        self.assertEqual(found, [("ACR-GHA-012", 8, 9)])
+
+    def test_a_download_saved_to_a_file_over_two_lines_is_quiet(self):
+        wf = ("permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
+              "          curl -fsSL https://get.example.com/install.sh \\\n            -o install.sh\n"
+              "          sha256sum -c install.sh.sha256 && bash install.sh\n")
+        self.assertEqual(ids(".github/workflows/x.yml", wf, {"github-actions"}), [])
