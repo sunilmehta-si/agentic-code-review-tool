@@ -123,3 +123,20 @@ class SecretInEnv(unittest.TestCase):
                      "ENV VAULT_SECRET_NAME=db-creds API_KEY_HEADER=X-Api-Key", 'ENV DB_PASSWORD=""', "ARG GITHUB_TOKEN",
                      "ENV PORT=8080 LANG=C.UTF-8"):
             self.assertFalse(self.found(line), line)
+
+
+class AptLists(unittest.TestCase):
+    def found(self, run):
+        return "ACR-DOCKER-006" in ids("Dockerfile", f"FROM debian:13\n{run}\nUSER 10001\n", DF)
+
+    def test_lists_removed_another_way_or_kept_in_a_cache_mount_are_clean(self):
+        for run in ("RUN apt-get update && apt-get install -y curl && rm -fr /var/lib/apt/lists/*",
+                    "RUN apt-get update && apt-get install -y curl && apt-get clean && rm -r /var/lib/apt/lists",
+                    "RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\\n"
+                    "    --mount=type=cache,target=/var/lib/apt,sharing=locked \\\n    apt-get update && apt-get install -y curl",
+                    "# RUN apt-get install -y curl  (kept for reference)"):
+            self.assertFalse(self.found(run), run)
+
+    def test_apt_install_and_options_before_install_are_read(self):
+        for run in ("RUN apt update && apt install -y curl", "RUN apt-get -qq update && apt-get -y --no-install-recommends install curl"):
+            self.assertTrue(self.found(run), run)

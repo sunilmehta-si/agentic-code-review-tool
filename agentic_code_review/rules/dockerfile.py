@@ -127,8 +127,14 @@ def secret_env(path, text, lines):
       fix="Use apt-get install --no-install-recommends ... && rm -rf /var/lib/apt/lists/*, and don't install sudo.")
 def apt_hygiene(path, text, lines):
     info = apt_hygiene.info
+    # The lists are gone if they are removed (rm -rf, rm -fr, rm -r ... /var/lib/apt/lists), or never in a layer when the
+    # directory is a BuildKit cache mount (RUN --mount=type=cache,target=/var/lib/apt).
+    cleaned = re.search(r"\brm\s+(-\w+\s+)*[^\n&|;]*/var/lib/apt/lists\b"
+                        r"|--mount=[^\s]*type=cache[^\s]*(target|dst|destination)=/var/lib/apt\b", text)
     for i, line in enumerate(lines, start=1):
-        if re.search(r"\bapt-get\s+install\b", line) and "rm -rf /var/lib/apt/lists" not in text:
+        if line.lstrip().startswith("#"):
+            continue
+        if re.search(r"\bapt(-get)?\s+(-\S+\s+)*install\b", line) and not cleaned:
             yield make(info, path, i, "apt lists are never cleaned, which bloats the image and widens the attack surface.")
         elif re.search(r"\b(apt-get|apk|yum|dnf)\s+(install|add)\b.*\bsudo\b", line):
             yield make(info, path, i, "sudo inside a container is almost never needed.")
