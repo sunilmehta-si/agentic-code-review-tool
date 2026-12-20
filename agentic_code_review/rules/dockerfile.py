@@ -63,11 +63,22 @@ def root_user(path, text, lines):
         yield make(info, path, i, "The last USER instruction is root.")
 
 
+# A downloaded script run without being saved and checked first; shared with the workflow rule ACR-GHA-012:
+# - piped into a shell, also through sudo with options (sudo -E bash, sudo -H sh) or env VAR=x;
+# - piped into an interpreter that reads its program from stdin (python3 -, bare perl), but not `| python -m json.tool`
+#   or `| python3 -c '...'`, which only read the download as data;
+# - a shell given the download as a file or a -c string: bash <(curl ...), sh -c "$(curl ...)".
+REMOTE_SCRIPT = re.compile(
+    r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+(-[ugCDhpTr]\s+\S+\s+|-\S+\s+)*)?(env\s+(\w+=\S*\s+)*)?"
+    r"((ba|z|da|k)?sh\b|(python[\d.]*|perl|ruby|node)(\s+-(\s|$)|\s*($|[;&|)])))"
+    r"|\b(ba|z|da|k)?sh\s+(-\w+\s+)*<\(\s*(curl|wget)\b"
+    r"|\b(ba|z|da|k)?sh\s+(-\w+\s+)*-c\s+[\"']?\$\(\s*(curl|wget)\b")
+
+
 @rule("ACR-DOCKER-003", "Remote script piped straight into a shell", Severity.HIGH, "container", DF,
       fix="Download to a file, verify its checksum or signature, then run it, or install from a package manager.")
 def curl_pipe(path, text, lines):
-    pat = re.compile(r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b")
-    yield from line_matches(curl_pipe.info, path, lines, pat)
+    yield from line_matches(curl_pipe.info, path, lines, REMOTE_SCRIPT)
 
 
 @rule("ACR-DOCKER-004", "ADD fetches a remote URL", Severity.LOW, "container", DF,

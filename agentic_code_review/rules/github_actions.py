@@ -7,7 +7,7 @@ import yaml
 
 from ..models import Severity
 from .base import ignored, line_matches, make, rule
-from .dockerfile import VERIFICATION_OFF
+from .dockerfile import REMOTE_SCRIPT, VERIFICATION_OFF
 
 GHA = ["github-actions"]
 HARDENING = "https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions"
@@ -239,7 +239,7 @@ def all_secrets(path, text, lines):
 def workflow_curl_pipe(path, text, lines):
     info = workflow_curl_pipe.info
     run_lines = _run_block_lines(lines)
-    pat = re.compile(r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(-E\s+)?(ba|z|da)?sh\b|\b(ba)?sh\s+<\(\s*(curl|wget)\b")
+    pat = REMOTE_SCRIPT
     for i, line in enumerate(lines, start=1):
         if i in run_lines and pat.search(line) and not line.lstrip().startswith("#"):
             yield make(info, path, i)
