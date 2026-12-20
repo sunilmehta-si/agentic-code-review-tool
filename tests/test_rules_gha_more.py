@@ -203,3 +203,20 @@ class PinnedActions(unittest.TestCase):
     def test_a_tag_is_still_reported(self):
         wf = "permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: org/act@v1\n"
         self.assertEqual(ids(".github/workflows/x.yml", wf, {"github-actions"}), ["ACR-GHA-003"])
+
+
+class SecretPrinted(unittest.TestCase):
+    def wf(self, cmd):
+        return f"permissions: {{}}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: {cmd}\n"
+
+    def test_a_secret_that_reaches_the_log_is_reported(self):
+        for cmd in ("echo ${{ secrets.DEPLOY_KEY }}", "echo \"key=${{ secrets.KEY }}\" | tee key.txt",
+                    "printf '%s' \"${{ secrets.KEY }}\" >&2", "echo ${{ secrets.KEY }} || true"):
+            self.assertIn("ACR-GHA-005", ids(".github/workflows/x.yml", self.wf(cmd), {"github-actions"}), cmd)
+
+    def test_a_secret_written_to_a_file_or_piped_into_a_command_is_not(self):
+        for cmd in ("echo \"${{ secrets.KUBECONFIG }}\" | base64 -d > ~/.kube/config",
+                    "printf '%s' \"${{ secrets.SSH_KEY }}\" > ~/.ssh/id_ed25519",
+                    "echo ${{ secrets.REGISTRY_TOKEN }} | docker login ghcr.io -u bot --password-stdin",
+                    "echo \"::add-mask::${{ secrets.DERIVED }}\""):
+            self.assertNotIn("ACR-GHA-005", ids(".github/workflows/x.yml", self.wf(cmd), {"github-actions"}), cmd)

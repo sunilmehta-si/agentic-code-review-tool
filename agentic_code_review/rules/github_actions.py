@@ -146,8 +146,16 @@ def permissions(path, text, lines):
 @rule("ACR-GHA-005", "Secret printed to the workflow log", Severity.HIGH, "ci-cd", GHA,
       fix="Never echo secrets. Pass them via env: to the single step that needs them.", references=[HARDENING])
 def secret_echo(path, text, lines):
-    yield from line_matches(secret_echo.info, path, lines,
-                            re.compile(r"\b(echo|printf|cat)\b[^\n]*\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)"))
+    pat = re.compile(r"\b(echo|printf|cat)\b[^\n]*\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)")
+    for f in line_matches(secret_echo.info, path, lines, pat):
+        line = lines[f.line - 1]
+        after = line[pat.search(line).end():]
+        # Written to a file (> key.pem, >> "$GITHUB_ENV") or piped into a command (| base64 -d > kubeconfig,
+        # | docker login --password-stdin) it never reaches the log; through tee, or to stderr (>&2), it does.
+        # ::add-mask:: is how a value is hidden from the log, not printed to it.
+        if "::add-mask::" in line or (re.search(r"(?<![>&])>(?!&)|(?<!\|)\|(?!\|)", after) and not re.search(r"\|\s*tee\b", after)):
+            continue
+        yield f
 
 
 @rule("ACR-GHA-006", "Deprecated workflow command", Severity.LOW, "ci-cd", GHA,
