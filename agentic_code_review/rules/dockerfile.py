@@ -215,6 +215,15 @@ def _run_commands(lines: list[str]):
         yield start, text
 
 
+# pip and npm options whose value is the next word (pip install --help, npm help install).
+OPTIONS_WITH_VALUES = {"-t", "--target", "--platform", "--python-version", "--implementation", "--abi", "--root", "--prefix",
+                       "--only-binary", "--no-binary", "--progress-bar", "--cache-dir", "--src", "--log", "--trusted-host",
+                       "-i", "--index-url", "--extra-index-url", "-f", "--find-links", "--upgrade-strategy", "--python",
+                       "--root-user-action", "--report", "--config-settings", "-C", "--global-option", "--timeout",
+                       "--retries", "--proxy", "--cert", "--client-cert", "--exists-action", "--use-feature",
+                       "--registry", "--cache", "--loglevel", "--omit", "--include"}
+
+
 UNPINNED_INSTALL = re.compile(
     r"\bpip3?\s+install\b(?P<pip>[^&|;]*)|\bnpm\s+(install|i|add)\s+(-g|--global)\b(?P<npm>[^&|;]*)|\bgo\s+install\s+(?P<go>\S+@(latest|main|master))")
 
@@ -233,8 +242,12 @@ def unpinned_install(path, text, lines):
                 loose_all.append(f"'{m.group('go')}' moves with the branch")
                 continue
             args = (m.group("pip") or m.group("npm") or "").split()
+            # The word after an option that takes a value is that value, not a package: --only-binary :all:,
+            # --target vendor, --platform manylinux2014_x86_64, npm's --prefix.
+            values = {i + 1 for i, a in enumerate(args) if a in OPTIONS_WITH_VALUES}
             # a local path (".", "..", ".[claude]", "./pkg") is the image's own code, pinned by the build context
-            pkgs = [a for a in args if not a.strip("\"'").startswith(("-", ".")) and a not in ("install",) and "/" not in a]
+            pkgs = [a for i, a in enumerate(args) if i not in values and not a.strip("\"'").startswith(("-", "."))
+                    and a not in ("install",) and "/" not in a]
             # -r/-c files, -e ., URLs and local paths are pinned elsewhere or deliberate; a bare name is the problem
             if any(a in ("-r", "--requirement", "-c", "--constraint", "-e", "--editable") for a in args) or not pkgs:
                 continue

@@ -93,3 +93,17 @@ class RunInstructionsOverSeveralLines(unittest.TestCase):
         subprocess.run(["git", "-C", str(root), "add", "."], check=True)
         found = review(root, staged=True, use_scanners=False).findings
         self.assertEqual([(f.rule_id, f.line) for f in found], [("ACR-DOCKER-012", 2)])
+
+
+class InstallOptionValues(unittest.TestCase):
+    def test_the_value_of_an_option_is_not_read_as_a_package(self):
+        for cmd in ("pip install --only-binary :all: numpy==2.3.4",
+                    "pip install --no-cache-dir --target vendor requests==2.32.5",
+                    "pip3 install --platform manylinux2014_x86_64 --only-binary=:all: --target deps orjson==3.11.3",
+                    "pip install --progress-bar off --root-user-action ignore uv==0.9.5",
+                    "npm install -g --prefix tools typescript@5.9.3"):
+            self.assertNotIn("ACR-DOCKER-012", ids("Dockerfile", f"FROM python:3.13-slim\nRUN {cmd}\nUSER 10001\n", DF), cmd)
+
+    def test_a_loose_package_after_an_option_value_is_still_reported(self):
+        f = ids("Dockerfile", "FROM python:3.13-slim\nRUN pip install --target vendor requests\nUSER 10001\n", DF)
+        self.assertIn("ACR-DOCKER-012", f)
