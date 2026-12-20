@@ -107,3 +107,19 @@ class InstallOptionValues(unittest.TestCase):
     def test_a_loose_package_after_an_option_value_is_still_reported(self):
         f = ids("Dockerfile", "FROM python:3.13-slim\nRUN pip install --target vendor requests\nUSER 10001\n", DF)
         self.assertIn("ACR-DOCKER-012", f)
+
+
+class SecretInEnv(unittest.TestCase):
+    def found(self, line):
+        return "ACR-DOCKER-005" in ids("Dockerfile", f"FROM python:3.13-slim\n{line}\nUSER 10001\n", DF)
+
+    def test_a_secret_after_another_variable_on_the_line_is_reported(self):
+        for line in ("ENV LANG=C.UTF-8 API_KEY=sk-abc123", 'ENV APP_ENV=prod DB_PASSWORD="hunter2"', "ENV GITHUB_TOKEN ghp_abc",
+                     "ARG NPM_TOKEN=xyz"):
+            self.assertTrue(self.found(line), line)
+
+    def test_where_a_secret_is_and_what_it_is_called_are_not_secrets(self):
+        for line in ("ENV POSTGRES_PASSWORD_FILE=/run/secrets/pg", "ENV TOKEN_URL=https://auth.example.com/token",
+                     "ENV VAULT_SECRET_NAME=db-creds API_KEY_HEADER=X-Api-Key", 'ENV DB_PASSWORD=""', "ARG GITHUB_TOKEN",
+                     "ENV PORT=8080 LANG=C.UTF-8"):
+            self.assertFalse(self.found(line), line)

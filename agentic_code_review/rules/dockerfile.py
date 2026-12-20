@@ -98,12 +98,29 @@ def add_url(path, text, lines):
     yield from line_matches(add_url.info, path, lines, re.compile(r"^\s*ADD\s+(--\S+\s+)*https?://", re.I))
 
 
+SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)
+# Names that hold where a secret is or what it is called, not the secret: POSTGRES_PASSWORD_FILE=/run/secrets/pg,
+# TOKEN_URL, SECRET_NAME, API_KEY_HEADER.
+NOT_A_SECRET = re.compile(r"_(FILE|PATH|DIR|URL|URI|ENDPOINT|NAME|HEADER|LENGTH|TTL|EXPIRY|ENABLED|REQUIRED|TYPE|ENV|VAR)$", re.I)
+
+
 @rule("ACR-DOCKER-005", "Secret baked into the image via ENV or ARG", Severity.HIGH, "container", DF,
       fix="Use BuildKit secrets (RUN --mount=type=secret) at build time and inject runtime secrets from the platform.",
       references=["https://docs.docker.com/build/building/secrets/"])
 def secret_env(path, text, lines):
-    pat = re.compile(r"^\s*(ENV|ARG)\s+\w*(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY)\w*(\s*=\s*|\s+)\S+", re.I)
-    yield from line_matches(secret_env.info, path, lines, pat)
+    info = secret_env.info
+    for i, line in enumerate(lines, start=1):
+        m = re.match(r"^\s*(ENV|ARG)\s+(.*)$", line, re.I)
+        if not m or ignored(line, info.rule_id):
+            continue
+        body = m.group(2).split(" #")[0].strip()
+        # ENV KEY=value KEY2="a b" ... or the legacy ENV KEY value (one pair, the rest of the line is the value)
+        pairs = re.findall(r"""([\w.-]+)=("[^"]*"|'[^']*'|\S*)""", body) or \
+            ([tuple(body.split(None, 1))] if m.group(1).upper() == "ENV" and len(body.split(None, 1)) == 2 else [])
+        for key, value in pairs:
+            if SECRET_NAME.search(key) and not NOT_A_SECRET.search(key) and value.strip("\"'"):
+                yield make(info, path, i, f"{key} is stored in the image's configuration.")
+                break
 
 
 @rule("ACR-DOCKER-006", "Package manager cache or sudo left in the image", Severity.LOW, "container", DF,
