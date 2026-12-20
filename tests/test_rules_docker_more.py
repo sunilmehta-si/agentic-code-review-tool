@@ -140,3 +140,19 @@ class AptLists(unittest.TestCase):
     def test_apt_install_and_options_before_install_are_read(self):
         for run in ("RUN apt update && apt install -y curl", "RUN apt-get -qq update && apt-get -y --no-install-recommends install curl"):
             self.assertTrue(self.found(run), run)
+
+
+class WorldWritable(unittest.TestCase):
+    def found(self, line):
+        return "ACR-DOCKER-007" in ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF)
+
+    def test_every_mode_that_lets_others_write_is_reported(self):
+        for line in ("RUN chmod -R a+rwx /app", "RUN chmod 666 /app/config.yaml", "RUN chmod 0776 /data",
+                     "RUN chmod -R go+w /srv", "RUN chmod u+x,o+w run.sh", "RUN chmod a=rwx /cache", "RUN chmod 2777 /shared",
+                     "RUN chmod --recursive 777 /app", "COPY --chmod=666 app.conf /etc/app.conf"):
+            self.assertTrue(self.found(line), line)
+
+    def test_modes_that_do_not_and_sticky_directories_are_quiet(self):
+        for line in ("RUN chmod 755 /app", "RUN chmod 1777 /tmp/cache", "RUN chmod -R a+rX /srv", "RUN chmod 644 a.txt",
+                     "RUN chmod g+w /data", "COPY --chmod=755 run.sh /run.sh", "RUN chmod 775 /data"):
+            self.assertFalse(self.found(line), line)

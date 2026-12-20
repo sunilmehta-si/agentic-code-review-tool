@@ -143,7 +143,10 @@ def apt_hygiene(path, text, lines):
 @rule("ACR-DOCKER-007", "World-writable permissions set in the image", Severity.MEDIUM, "container", DF,
       fix="Give ownership to the runtime user (COPY --chown / chown) and use 755 for directories and 644 for files.")
 def world_writable(path, text, lines):
-    pat = re.compile(r"\bchmod\s+(-R\s+)?(0?777|a\+w|o\+w|ugo\+w)\b|--chmod=0?777\b")
+    # An octal mode whose last digit grants others write (2, 3, 6, 7), unless it sets the sticky bit as /tmp does
+    # (1777): there only a file's owner can delete it. Or a symbolic mode giving a (all) or o (others) w.
+    mode = r"([0246]?[0-7]{2}[2367]|(\S*,)?[ugoa]*[ao][ugoa]*[+=][rwxXst]*w[rwxXst]*(,\S*)?)"
+    pat = re.compile(r"\bchmod\s+(-\w+\s+|--\S+\s+)*" + mode + r"(\s|$)|--chmod=" + mode + r"(\s|$)")
     yield from line_matches(world_writable.info, path, lines, pat)
 
 
