@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
-from .base import line_matches, make, rule
+from .base import ignored, line_matches, make, rule
 
 DF = ["dockerfile"]
 CIS = "https://docs.docker.com/build/building/best-practices/"
@@ -63,11 +63,32 @@ def root_user(path, text, lines):
         yield make(info, path, i, "The last USER instruction is root.")
 
 
+# A downloaded script run without being saved and checked first; shared with the workflow rule ACR-GHA-012:
+# - piped into a shell, also through sudo with options (sudo -E bash, sudo -H sh) or env VAR=x;
+# - piped into an interpreter that reads its program from stdin (python3 -, bare perl), but not `| python -m json.tool`
+#   or `| python3 -c '...'`, which only read the download as data;
+# - a shell given the download as a file or a -c string: bash <(curl ...), sh -c "$(curl ...)".
+REMOTE_SCRIPT = re.compile(
+    r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+(-[ugCDhpTr]\s+\S+\s+|-\S+\s+)*)?(env\s+(\w+=\S*\s+)*)?"
+    r"((ba|z|da|k)?sh\b|(python[\d.]*|perl|ruby|node)(\s+-(\s|$)|\s*($|[;&|)])))"
+    r"|\b(ba|z|da|k)?sh\s+(-\w+\s+)*<\(\s*(curl|wget)\b"
+    r"|\b(ba|z|da|k)?sh\s+(-\w+\s+)*-c\s+[\"']?\$\(\s*(curl|wget)\b")
+
+
 @rule("ACR-DOCKER-003", "Remote script piped straight into a shell", Severity.HIGH, "container", DF,
       fix="Download to a file, verify its checksum or signature, then run it, or install from a package manager.")
 def curl_pipe(path, text, lines):
-    pat = re.compile(r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b")
-    yield from line_matches(curl_pipe.info, path, lines, pat)
+    info = curl_pipe.info
+    found = list(line_matches(info, path, lines, REMOTE_SCRIPT))
+    yield from found
+    on = {f.line for f in found}
+    # The download and the shell on different lines of one RUN (curl ... \ then | bash), or in a heredoc.
+    for start, end, cmd in _run_blocks(lines):
+        if end > start and not on & set(range(start, end + 1)) and REMOTE_SCRIPT.search(cmd) \
+                and not any(ignored(l, info.rule_id) for l in lines[start - 1:end]):
+            f = make(info, path, start)
+            f.end_line = end
+            yield f
 
 
 @rule("ACR-DOCKER-004", "ADD fetches a remote URL", Severity.LOW, "container", DF,
@@ -77,20 +98,43 @@ def add_url(path, text, lines):
     yield from line_matches(add_url.info, path, lines, re.compile(r"^\s*ADD\s+(--\S+\s+)*https?://", re.I))
 
 
+SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)
+# Names that hold where a secret is or what it is called, not the secret: POSTGRES_PASSWORD_FILE=/run/secrets/pg,
+# TOKEN_URL, SECRET_NAME, API_KEY_HEADER.
+NOT_A_SECRET = re.compile(r"_(FILE|PATH|DIR|URL|URI|ENDPOINT|NAME|HEADER|LENGTH|TTL|EXPIRY|ENABLED|REQUIRED|TYPE|ENV|VAR)$", re.I)
+
+
 @rule("ACR-DOCKER-005", "Secret baked into the image via ENV or ARG", Severity.HIGH, "container", DF,
       fix="Use BuildKit secrets (RUN --mount=type=secret) at build time and inject runtime secrets from the platform.",
       references=["https://docs.docker.com/build/building/secrets/"])
 def secret_env(path, text, lines):
-    pat = re.compile(r"^\s*(ENV|ARG)\s+\w*(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY)\w*(\s*=\s*|\s+)\S+", re.I)
-    yield from line_matches(secret_env.info, path, lines, pat)
+    info = secret_env.info
+    for i, line in enumerate(lines, start=1):
+        m = re.match(r"^\s*(ENV|ARG)\s+(.*)$", line, re.I)
+        if not m or ignored(line, info.rule_id):
+            continue
+        body = m.group(2).split(" #")[0].strip()
+        # ENV KEY=value KEY2="a b" ... or the legacy ENV KEY value (one pair, the rest of the line is the value)
+        pairs = re.findall(r"""([\w.-]+)=("[^"]*"|'[^']*'|\S*)""", body) or \
+            ([tuple(body.split(None, 1))] if m.group(1).upper() == "ENV" and len(body.split(None, 1)) == 2 else [])
+        for key, value in pairs:
+            if SECRET_NAME.search(key) and not NOT_A_SECRET.search(key) and value.strip("\"'"):
+                yield make(info, path, i, f"{key} is stored in the image's configuration.")
+                break
 
 
 @rule("ACR-DOCKER-006", "Package manager cache or sudo left in the image", Severity.LOW, "container", DF,
       fix="Use apt-get install --no-install-recommends ... && rm -rf /var/lib/apt/lists/*, and don't install sudo.")
 def apt_hygiene(path, text, lines):
     info = apt_hygiene.info
+    # The lists are gone if they are removed (rm -rf, rm -fr, rm -r ... /var/lib/apt/lists), or never in a layer when the
+    # directory is a BuildKit cache mount (RUN --mount=type=cache,target=/var/lib/apt).
+    cleaned = re.search(r"\brm\s+(-\w+\s+)*[^\n&|;]*/var/lib/apt/lists\b"
+                        r"|--mount=[^\s]*type=cache[^\s]*(target|dst|destination)=/var/lib/apt\b", text)
     for i, line in enumerate(lines, start=1):
-        if re.search(r"\bapt-get\s+install\b", line) and "rm -rf /var/lib/apt/lists" not in text:
+        if line.lstrip().startswith("#"):
+            continue
+        if re.search(r"\bapt(-get)?\s+(-\S+\s+)*install\b", line) and not cleaned:
             yield make(info, path, i, "apt lists are never cleaned, which bloats the image and widens the attack surface.")
         elif re.search(r"\b(apt-get|apk|yum|dnf)\s+(install|add)\b.*\bsudo\b", line):
             yield make(info, path, i, "sudo inside a container is almost never needed.")
@@ -99,7 +143,10 @@ def apt_hygiene(path, text, lines):
 @rule("ACR-DOCKER-007", "World-writable permissions set in the image", Severity.MEDIUM, "container", DF,
       fix="Give ownership to the runtime user (COPY --chown / chown) and use 755 for directories and 644 for files.")
 def world_writable(path, text, lines):
-    pat = re.compile(r"\bchmod\s+(-R\s+)?(0?777|a\+w|o\+w|ugo\+w)\b|--chmod=0?777\b")
+    # An octal mode whose last digit grants others write (2, 3, 6, 7), unless it sets the sticky bit as /tmp does
+    # (1777): there only a file's owner can delete it. Or a symbolic mode giving a (all) or o (others) w.
+    mode = r"([0246]?[0-7]{2}[2367]|(\S*,)?[ugoa]*[ao][ugoa]*[+=][rwxXst]*w[rwxXst]*(,\S*)?)"
+    pat = re.compile(r"\bchmod\s+(-\w+\s+|--\S+\s+)*" + mode + r"(\s|$)|--chmod=" + mode + r"(\s|$)")
     yield from line_matches(world_writable.info, path, lines, pat)
 
 
@@ -121,8 +168,9 @@ def build_verification_off(path, text, lines):
           "for build-time credentials and inject runtime secrets from the platform; add the files to .dockerignore.",
       references=["https://docs.docker.com/build/building/secrets/"])
 def copied_credentials(path, text, lines):
-    pat = re.compile(r"^\s*(COPY|ADD)\s+(--\S+\s+)*[^\n]*?(?<=[\s/])(\.env(?![\w.-]*(example|sample|template))[\w.-]*|id_rsa|id_ecdsa|id_ed25519"
-                     r"|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.aws/?|\.ssh/?|[\w.-]*\.key|credentials\.json|[\w.-]*\.tfstate)(\s|$)",
+    # Also the JSON form, COPY [".env", "/app/"].
+    pat = re.compile(r"^\s*(COPY|ADD)\s+(--\S+\s+)*[^\n]*?(?<=[\s/\"\[,])(\.env(?![\w.-]*(example|sample|template))[\w.-]*|id_rsa|id_ecdsa|id_ed25519"
+                     r"|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.aws/?|\.ssh/?|[\w.-]*\.key|credentials\.json|[\w.-]*\.tfstate)([\"\s,\]]|$)",
                      re.I)
     yield from line_matches(copied_credentials.info, path, lines, pat)
 
@@ -156,18 +204,51 @@ def copy_from_pin(path, text, lines):
             yield make(info, path, i, f"'{ref}' can change between builds.")
 
 
-# A RUN line may span several physical lines with backslashes; join them so one install command is one string.
-def _run_commands(lines: list[str]):
-    """(first line number, joined text) for every RUN instruction."""
+HEREDOC = re.compile(r"<<-?\s*([\"']?)([A-Za-z_]\w*)\1")
+
+
+# A RUN instruction may span several physical lines, with backslashes or as a heredoc (RUN <<EOF ... EOF); join them so
+# one install command is one string.
+def _run_blocks(lines: list[str]):
+    """(first line, last line, joined text) for every RUN instruction, 1-based."""
     i = 0
     while i < len(lines):
         if re.match(r"^\s*RUN\b", lines[i], re.I):
             start, parts = i, [lines[i]]
-            while parts[-1].rstrip().endswith("\\") and i + 1 < len(lines):
+            # Comment lines inside the instruction are dropped by Docker before lines are joined, so one does not end
+            # it even without a backslash, and it is not part of the command.
+            more = lines[i].rstrip().endswith("\\")
+            while more and i + 1 < len(lines):
                 i += 1
                 parts.append(lines[i])
-            yield start + 1, " ".join(x.rstrip("\\").strip() for x in parts)
+                if not lines[i].lstrip().startswith("#"):
+                    more = lines[i].rstrip().endswith("\\")
+            text = " ".join(x.rstrip("\\").strip() for x in parts if not x.lstrip().startswith("#"))
+            m = HEREDOC.search(parts[0])
+            if m:
+                body = []
+                while i + 1 < len(lines) and lines[i + 1].strip() != m.group(2):
+                    i += 1
+                    body.append(lines[i].strip())
+                i = min(i + 1, len(lines) - 1)        # the closing delimiter
+                text = HEREDOC.sub("", text) + " ; " + " ; ".join(b for b in body if b and not b.startswith("#"))
+            yield start + 1, i + 1, text
         i += 1
+
+
+def _run_commands(lines: list[str]):
+    """(first line number, joined text) for every RUN instruction."""
+    for start, _end, text in _run_blocks(lines):
+        yield start, text
+
+
+# pip and npm options whose value is the next word (pip install --help, npm help install).
+OPTIONS_WITH_VALUES = {"-t", "--target", "--platform", "--python-version", "--implementation", "--abi", "--root", "--prefix",
+                       "--only-binary", "--no-binary", "--progress-bar", "--cache-dir", "--src", "--log", "--trusted-host",
+                       "-i", "--index-url", "--extra-index-url", "-f", "--find-links", "--upgrade-strategy", "--python",
+                       "--root-user-action", "--report", "--config-settings", "-C", "--global-option", "--timeout",
+                       "--retries", "--proxy", "--cert", "--client-cert", "--exists-action", "--use-feature",
+                       "--registry", "--cache", "--loglevel", "--omit", "--include"}
 
 
 UNPINNED_INSTALL = re.compile(
@@ -181,23 +262,31 @@ UNPINNED_INSTALL = re.compile(
       references=["https://docs.docker.com/build/building/best-practices/#pin-base-image-versions"])
 def unpinned_install(path, text, lines):
     info = unpinned_install.info
-    for line_no, cmd in _run_commands(lines):
+    for line_no, end, cmd in _run_blocks(lines):
         loose_all = []
         for m in UNPINNED_INSTALL.finditer(cmd):
             if m.group("go"):
                 loose_all.append(f"'{m.group('go')}' moves with the branch")
                 continue
             args = (m.group("pip") or m.group("npm") or "").split()
+            # The word after an option that takes a value is that value, not a package: --only-binary :all:,
+            # --target vendor, --platform manylinux2014_x86_64, npm's --prefix.
+            values = {i + 1 for i, a in enumerate(args) if a in OPTIONS_WITH_VALUES}
             # a local path (".", "..", ".[claude]", "./pkg") is the image's own code, pinned by the build context
-            pkgs = [a for a in args if not a.strip("\"'").startswith(("-", ".")) and a not in ("install",) and "/" not in a]
+            pkgs = [a for i, a in enumerate(args) if i not in values and not a.strip("\"'").startswith(("-", "."))
+                    and a not in ("install",) and "/" not in a]
             # -r/-c files, -e ., URLs and local paths are pinned elsewhere or deliberate; a bare name is the problem
             if any(a in ("-r", "--requirement", "-c", "--constraint", "-e", "--editable") for a in args) or not pkgs:
                 continue
             loose = [p for p in pkgs if not re.search(r"==|@\d|@v\d|@\^|@~|@[0-9a-f]{7,}", p) and not p.endswith((".whl", ".tar.gz", ".tgz"))]
             loose_all += [f"'{p}' has a range, not an exact version" if re.search(r"[<>~!]=?", p) else f"'{p}' has no version"
                           for p in loose]
-        if loose_all:                                      # one finding per RUN, naming everything loose in it
-            yield make(info, path, line_no, "; ".join(loose_all) + ".")
+        if loose_all and not any(ignored(l, info.rule_id) for l in lines[line_no - 1:end]):
+            # One finding per RUN, naming everything loose in it. It spans the instruction, so a package added on a
+            # continuation line is reported in a diff that changes only that line.
+            f = make(info, path, line_no, "; ".join(loose_all) + ".")
+            f.end_line = end if end > line_no else None
+            yield f
 
 
 @rule("ACR-DOCKER-013", "Account password set during the image build", Severity.HIGH, "container", DF,

@@ -7,12 +7,17 @@ import yaml
 
 from ..models import Severity
 from .base import ignored, line_matches, make, rule
-from .dockerfile import VERIFICATION_OFF
+from .dockerfile import REMOTE_SCRIPT, VERIFICATION_OFF
 
 GHA = ["github-actions"]
 HARDENING = "https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions"
-UNTRUSTED = re.compile(r"\$\{\{\s*(github\.event\.(issue|pull_request|comment|review|review_comment|discussion|head_commit|commits|pages)"
-                       r"[^}]*\.(title|body|message|name|label|ref|email|head_ref)|github\.head_ref)[^}]*\}\}")
+# A workflow_run started by a fork's pull request carries the fork's branch name and commit message (head_branch,
+# head_commit.message, display_title), and a fork chooses its own default branch's name. GitHub's list of endings:
+# docs/content/actions/concepts/security/script-injections.md (body, default_branch, email, head_ref, label, message,
+# name, page_name, ref, title).
+UNTRUSTED = re.compile(r"\$\{\{\s*(github\.event\.(issue|pull_request|comment|review|review_comment|discussion|head_commit|commits|pages"
+                       r"|workflow_run)[^}]*\.(title|body|message|name|label|ref|email|head_ref|head_branch|display_title"
+                       r"|default_branch|page_name)|github\.head_ref)[^}]*\}\}")
 # The base branch of a pull request is one of the repository's own branches, chosen from a list, not typed by the
 # author; KServe's workflows merge it in a run step, and that is not an injection.
 BASE_REF = re.compile(r"\$\{\{\s*github\.event\.pull_request\.base\.(ref|sha)\s*\}\}")
@@ -114,11 +119,14 @@ def script_injection(path, text, lines):
 def unpinned_action(path, text, lines):
     info = unpinned_action.info
     for i, line in enumerate(lines, start=1):
+        if line.lstrip().startswith("#"):
+            continue                                   # a commented-out step runs nothing
         m = re.search(r"uses\s*:\s*['\"]?([^'\"\s#]+)@([^'\"\s#]+)", line)
         if not m:
             continue
         action, ref = m.group(1), m.group(2)
-        if action.startswith(FIRST_PARTY) or action.startswith("./") or re.fullmatch(r"[0-9a-f]{40}", ref):
+        # docker:// steps are ACR-GHA-013's: image@sha256:... is pinned, and is not a git ref
+        if action.startswith(FIRST_PARTY + ("./", "docker://")) or re.fullmatch(r"[0-9a-f]{40}", ref):
             continue
         yield make(info, path, i, f"'{action}@{ref}' follows a mutable ref.")
 
@@ -138,8 +146,16 @@ def permissions(path, text, lines):
 @rule("ACR-GHA-005", "Secret printed to the workflow log", Severity.HIGH, "ci-cd", GHA,
       fix="Never echo secrets. Pass them via env: to the single step that needs them.", references=[HARDENING])
 def secret_echo(path, text, lines):
-    yield from line_matches(secret_echo.info, path, lines,
-                            re.compile(r"\b(echo|printf|cat)\b[^\n]*\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)"))
+    pat = re.compile(r"\b(echo|printf|cat)\b[^\n]*\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)")
+    for f in line_matches(secret_echo.info, path, lines, pat):
+        line = lines[f.line - 1]
+        after = line[pat.search(line).end():]
+        # Written to a file (> key.pem, >> "$GITHUB_ENV") or piped into a command (| base64 -d > kubeconfig,
+        # | docker login --password-stdin) it never reaches the log; through tee, or to stderr (>&2), it does.
+        # ::add-mask:: is how a value is hidden from the log, not printed to it.
+        if "::add-mask::" in line or (re.search(r"(?<![>&])>(?!&)|(?<!\|)\|(?!\|)", after) and not re.search(r"\|\s*tee\b", after)):
+            continue
+        yield f
 
 
 @rule("ACR-GHA-006", "Deprecated workflow command", Severity.LOW, "ci-cd", GHA,
@@ -239,10 +255,27 @@ def all_secrets(path, text, lines):
 def workflow_curl_pipe(path, text, lines):
     info = workflow_curl_pipe.info
     run_lines = _run_block_lines(lines)
-    pat = re.compile(r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(-E\s+)?(ba|z|da)?sh\b|\b(ba)?sh\s+<\(\s*(curl|wget)\b")
-    for i, line in enumerate(lines, start=1):
-        if i in run_lines and pat.search(line) and not line.lstrip().startswith("#"):
+    pat = REMOTE_SCRIPT
+    i = 1
+    while i <= len(lines):
+        line = lines[i - 1]
+        if i not in run_lines or line.lstrip().startswith("#"):
+            i += 1
+            continue
+        if pat.search(line):
             yield make(info, path, i)
+            i += 1
+            continue
+        # A shell command continued with backslashes: curl -fsSL https://x/install.sh \ then | bash on the next line.
+        end, joined = i, line
+        while lines[end - 1].rstrip().endswith("\\") and end + 1 in run_lines and end < len(lines):
+            end += 1
+            joined = joined.rstrip()[:-1] + " " + lines[end - 1].strip()
+        if end > i and pat.search(joined) and not any(pat.search(lines[k - 1]) for k in range(i + 1, end + 1)):
+            f = make(info, path, i)
+            f.end_line = end
+            yield f
+        i = end + 1 if end > i else i + 1
 
 
 @rule("ACR-GHA-013", "Container action not pinned to an image digest", Severity.MEDIUM, "ci-cd", GHA,

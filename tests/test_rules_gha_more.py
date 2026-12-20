@@ -174,3 +174,63 @@ class PrivilegedCheckoutForms(unittest.TestCase):
         with_ = ("          repository: ${{ github.event.pull_request.head.repo.full_name }}\n"
                  "          ref: ${{ github.event.pull_request.head.sha }}\n")
         self.assertEqual([line for line, *_ in found(self.wf(with_), "ACR-GHA-001")], [10])
+
+
+class WorkflowRunInjection(unittest.TestCase):
+    def wf(self, expr):
+        return ("on:\n  workflow_run:\n    workflows: [ci]\n    types: [completed]\njobs:\n  report:\n    runs-on: ubuntu-24.04\n"
+                f"    steps:\n      - run: echo \"${{{{ {expr} }}}}\"\n")
+
+    def test_what_a_fork_chooses_is_untrusted(self):
+        for expr in ("github.event.workflow_run.head_branch", "github.event.workflow_run.head_commit.message",
+                     "github.event.workflow_run.display_title", "github.event.pull_request.head.repo.default_branch",
+                     "github.event.pages[0].page_name"):
+            self.assertIn("ACR-GHA-002", ids(".github/workflows/r.yml", self.wf(expr), {"github-actions"}), expr)
+
+    def test_ids_and_shas_are_not(self):
+        for expr in ("github.event.workflow_run.head_sha", "github.event.workflow_run.id", "github.event.workflow_run.conclusion"):
+            self.assertNotIn("ACR-GHA-002", ids(".github/workflows/r.yml", self.wf(expr), {"github-actions"}), expr)
+
+
+class PinnedActions(unittest.TestCase):
+    def test_a_digest_pinned_container_step_and_a_commented_out_step_are_quiet(self):
+        wf = ("permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n"
+              "      # - uses: org/old@v1  (replaced below)\n"
+              "      - uses: docker://alpine:3.20@sha256:" + "a" * 64 + "\n"
+              "      - uses: org/act@" + "b" * 40 + " # v1\n")
+        self.assertEqual(ids(".github/workflows/x.yml", wf, {"github-actions"}), [])
+
+    def test_a_tag_is_still_reported(self):
+        wf = "permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: org/act@v1\n"
+        self.assertEqual(ids(".github/workflows/x.yml", wf, {"github-actions"}), ["ACR-GHA-003"])
+
+
+class SecretPrinted(unittest.TestCase):
+    def wf(self, cmd):
+        return f"permissions: {{}}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: {cmd}\n"
+
+    def test_a_secret_that_reaches_the_log_is_reported(self):
+        for cmd in ("echo ${{ secrets.DEPLOY_KEY }}", "echo \"key=${{ secrets.KEY }}\" | tee key.txt",
+                    "printf '%s' \"${{ secrets.KEY }}\" >&2", "echo ${{ secrets.KEY }} || true"):
+            self.assertIn("ACR-GHA-005", ids(".github/workflows/x.yml", self.wf(cmd), {"github-actions"}), cmd)
+
+    def test_a_secret_written_to_a_file_or_piped_into_a_command_is_not(self):
+        for cmd in ("echo \"${{ secrets.KUBECONFIG }}\" | base64 -d > ~/.kube/config",
+                    "printf '%s' \"${{ secrets.SSH_KEY }}\" > ~/.ssh/id_ed25519",
+                    "echo ${{ secrets.REGISTRY_TOKEN }} | docker login ghcr.io -u bot --password-stdin",
+                    "echo \"::add-mask::${{ secrets.DERIVED }}\""):
+            self.assertNotIn("ACR-GHA-005", ids(".github/workflows/x.yml", self.wf(cmd), {"github-actions"}), cmd)
+
+
+class RemoteScriptOverLines(unittest.TestCase):
+    def test_a_download_piped_to_a_shell_on_the_next_line_is_reported_once(self):
+        wf = ("permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
+              "          curl -fsSL https://get.example.com/install.sh \\\n            | bash -s -- --yes\n          make\n")
+        found = [(f.rule_id, f.line, f.end_line) for f in run_rules(".github/workflows/x.yml", wf, {"github-actions"})]
+        self.assertEqual(found, [("ACR-GHA-012", 8, 9)])
+
+    def test_a_download_saved_to_a_file_over_two_lines_is_quiet(self):
+        wf = ("permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
+              "          curl -fsSL https://get.example.com/install.sh \\\n            -o install.sh\n"
+              "          sha256sum -c install.sh.sha256 && bash install.sh\n")
+        self.assertEqual(ids(".github/workflows/x.yml", wf, {"github-actions"}), [])

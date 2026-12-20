@@ -26,6 +26,8 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
 
 
 def _git(root: Path, *args: str) -> str:
+    # Every `git diff` here passes --relative: its paths are otherwise relative to the top of the repository, so with
+    # --root a subdirectory (one service of a monorepo) no changed file was found under --root and none was reviewed.
     # quotepath=off prints non-ASCII names as-is; names with quotes, backslashes or control characters stay C-quoted.
     return subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=off", *args], check=True, capture_output=True,
                           text=True, encoding="utf-8", errors="surrogateescape").stdout
@@ -88,13 +90,13 @@ def _range_diff(root: Path, base: str, head: str | None, context: str) -> str:
     """base...head (what the PR adds since it branched). Shallow CI clones often lack the merge base; then fall back
     to base..head, which can also show changes made on the base branch, and say so."""
     try:
-        return _git(root, "diff", context, "--no-color", "--diff-filter=ACMR", f"{base}...{head or 'HEAD'}")
+        return _git(root, "diff", "--relative", context, "--no-color", "--diff-filter=ACMR", f"{base}...{head or 'HEAD'}")
     except subprocess.CalledProcessError as exc:
         if "merge base" not in (exc.stderr or ""):
             raise
     print(f"acr: no merge base between {base} and {head or 'HEAD'} (shallow clone?); comparing the two commits directly. "
           "Fetch more history (fetch-depth: 0) for an exact PR diff.", file=sys.stderr)
-    return _git(root, "diff", context, "--no-color", "--diff-filter=ACMR", base, head or "HEAD")
+    return _git(root, "diff", "--relative", context, "--no-color", "--diff-filter=ACMR", base, head or "HEAD")
 
 
 def changed_files(root: Path, base: str | None, head: str | None, staged: bool = False) -> dict[str, ChangedFile]:
@@ -106,10 +108,10 @@ def changed_files(root: Path, base: str | None, head: str | None, staged: bool =
 
 def _changed_files(root: Path, base: str | None, head: str | None, staged: bool) -> dict[str, ChangedFile]:
     if staged:
-        return parse_unified_diff(_git(root, "diff", "--cached", "-U0", "--no-color", "--diff-filter=ACMR"))
+        return parse_unified_diff(_git(root, "diff", "--relative", "--cached", "-U0", "--no-color", "--diff-filter=ACMR"))
     if base:
         return parse_unified_diff(_range_diff(root, base, head, "-U0"))
-    files = parse_unified_diff(_git(root, "diff", "-U0", "--no-color", "--diff-filter=ACMR", "HEAD"))
+    files = parse_unified_diff(_git(root, "diff", "--relative", "-U0", "--no-color", "--diff-filter=ACMR", "HEAD"))
     # Untracked files count as fully added in workspace mode.
     for path in map(unquote, _git(root, "ls-files", "--others", "--exclude-standard").splitlines()):
         p = root / path
@@ -120,7 +122,8 @@ def _changed_files(root: Path, base: str | None, head: str | None, staged: bool)
 
 def staged_text(root: Path, path: str, max_bytes: int) -> str | None:
     """A file's content as it will be committed (the index), which can differ from the working tree."""
-    proc = subprocess.run(["git", "-C", str(root), "show", f":{path}"], capture_output=True)
+    # ":./path" is relative to --root; a bare ":path" is relative to the top of the repository.
+    proc = subprocess.run(["git", "-C", str(root), "show", f":./{path}"], capture_output=True)
     data = proc.stdout
     if proc.returncode != 0 or len(data) > max_bytes or b"\x00" in data[:4096]:
         return None
@@ -163,10 +166,10 @@ def _line_count(p: Path) -> int:
 def unified_text(root: Path, base: str | None, head: str | None, staged: bool = False) -> str:
     """The human-readable diff (3 lines of context) that the AI reviewer reads."""
     if staged:
-        return _git(root, "diff", "--cached", "-U3", "--no-color", "--diff-filter=ACMR")
+        return _git(root, "diff", "--relative", "--cached", "-U3", "--no-color", "--diff-filter=ACMR")
     if base:
         return _range_diff(root, base, head, "-U3")
-    text = _git(root, "diff", "-U3", "--no-color", "--diff-filter=ACMR", "HEAD")
+    text = _git(root, "diff", "--relative", "-U3", "--no-color", "--diff-filter=ACMR", "HEAD")
     for path in map(unquote, _git(root, "ls-files", "--others", "--exclude-standard").splitlines()):
         p = root / path
         try:

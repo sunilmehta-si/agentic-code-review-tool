@@ -19,6 +19,29 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 - `ACR-K8S-001` and `ACR-K8S-002` read flow-style YAML (`securityContext: {privileged: true}`).
 - Diff parsing: a form feed or Unicode line separator inside a changed line no longer ends it and drops the rest of
   the hunk; `--diff-file` accepts patches from `diff -u`, whose file names are followed by a timestamp.
+- Swept over the same 55 repositories on disk as before (`scripts/sweep.py`), these fixes changed six findings each
+  way: four `ACR-GHA-005` reports of a secret piped into `base64 -d > ~/.kube/config` or `gpg --import`, a commented-out
+  step under `ACR-GHA-003`, and `"$PIP_INDEX"` read as a package under `ACR-DOCKER-012` are gone; five Dockerfiles that
+  `apt install` and never remove the lists (`ACR-DOCKER-006`) and `get-pip.py | python3` (`ACR-DOCKER-003`) are new.
+- `acr review --root` a subdirectory of the repository (one service of a monorepo) reviews the changes under it, with
+  paths relative to it; it found no changed file there before, in every mode but `--all`.
+- `ACR-DOCKER-003` and `ACR-GHA-012` also report a download piped into an interpreter that reads its program from
+  stdin (`| python3 -`, `| perl`), through `sudo` with options or `env VAR=x`, and `sh -c "$(curl ...)"`; `| python -m
+  json.tool` stays quiet. Both read `curl ... \` with `| bash` on the next line, and the Dockerfile rule heredocs.
+- Dockerfile `RUN` instructions: heredoc bodies are read, a comment line no longer ends a continued `RUN`, and
+  `ACR-DOCKER-012` reports a package added on a continuation line in a diff.
+- `ACR-DOCKER-012`: the value of an option (`--only-binary :all:`, `--target vendor`) is not read as a package.
+- `ACR-DOCKER-005` reads every variable on an `ENV` line, and leaves names that say where a secret is
+  (`POSTGRES_PASSWORD_FILE`, `TOKEN_URL`) and empty values alone.
+- `ACR-DOCKER-006` accepts `rm -fr` and `rm -r` of the apt lists and BuildKit cache mounts of `/var/lib/apt`, and reads
+  `apt install`.
+- `ACR-DOCKER-007` reports every mode that lets others write (`a+rwx`, `666`, `go+w`, `u+x,o+w`), not only `777`;
+  sticky directories (`1777`) stay quiet.
+- `ACR-DOCKER-009` reads the JSON form, `COPY [".env", "/app/"]`.
+- `ACR-GHA-002` treats `workflow_run`'s branch, commit message and title, `default_branch` and `page_name` as untrusted.
+- `ACR-GHA-003` no longer reports a digest-pinned `docker://` step or a commented-out step.
+- `ACR-GHA-005` no longer reports a secret written to a file or piped into a command (`| base64 -d > kubeconfig`,
+  `| docker login --password-stdin`) or `::add-mask::`.
 - `acr review --head` without `--base` is refused instead of quietly reviewing the working tree, and `--max-steps` and
   `--ai-max-findings` must be at least 1 (`--ai-max-findings -1` dropped the last finding from the AI request).
 

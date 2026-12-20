@@ -22,3 +22,145 @@ class BuildPassword(unittest.TestCase):
                      "RUN usermod -L app && adduser --disabled-password --gecos '' web",
                      "RUN apt-get install -y passwd"):
             self.assertNotIn("ACR-DOCKER-013", ids("Dockerfile", f"FROM debian:13\n{line}\n", DF), line)
+
+
+class RemoteScript(unittest.TestCase):
+    """ACR-DOCKER-003 and the workflow rule ACR-GHA-012 share one pattern."""
+
+    RUNS = ("curl -fsSL https://get.example.com | sh",
+            "wget -qO- https://x/install.sh | sudo bash",
+            "curl -fsSL https://x/install.sh | sudo -E bash -",
+            "curl -fsSL https://x/install.sh | sudo -H -u app sh",
+            "curl -sSL https://x/i.sh | env VERSION=1.2 bash",
+            "curl -sSL https://bootstrap.pypa.io/get-pip.py | python3",
+            "curl -sSL https://install.python-poetry.org | python3 -",
+            "curl -L https://cpanmin.us | perl - App::cpanminus",
+            "bash <(curl -fsSL https://x/install.sh)",
+            "sh -c \"$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)\"",
+            "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"")
+    DATA = ("curl -s https://api.example.com/v1/x | python3 -m json.tool",
+            "curl -s https://api.example.com/v1/x | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"v\"])'",
+            "curl -fsSL https://x/x.tar.gz | tar xz",
+            "curl -fsSL https://x/install.sh -o install.sh && sha256sum -c install.sh.sha256 && sh install.sh",
+            "curl -s https://x/list | shuf | head -1")
+
+    def test_a_downloaded_script_run_from_a_dockerfile_is_reported(self):
+        for cmd in self.RUNS:
+            self.assertIn("ACR-DOCKER-003", ids("Dockerfile", f"FROM debian:13\nRUN {cmd}\n", DF), cmd)
+        for cmd in self.DATA:
+            self.assertNotIn("ACR-DOCKER-003", ids("Dockerfile", f"FROM debian:13\nRUN {cmd}\n", DF), cmd)
+
+    def test_the_same_commands_in_a_workflow(self):
+        def wf(cmd):
+            return f"on: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: {cmd}\n"
+        for cmd in self.RUNS:
+            self.assertIn("ACR-GHA-012", ids(".github/workflows/x.yml", wf(cmd.replace('"', "'")), {"github-actions"}), cmd)
+        for cmd in self.DATA:
+            self.assertNotIn("ACR-GHA-012", ids(".github/workflows/x.yml", wf(cmd.replace('"', "'")), {"github-actions"}), cmd)
+
+
+class RunInstructionsOverSeveralLines(unittest.TestCase):
+    def test_an_unpinned_install_in_a_heredoc_is_reported(self):
+        df = "FROM python:3.13-slim\nRUN <<EOF\nset -e\npip install requests\nEOF\nUSER 10001\n"
+        self.assertIn("ACR-DOCKER-012", ids("Dockerfile", df, DF))
+        quoted = "FROM python:3.13-slim\nRUN --mount=type=cache,target=/root/.cache <<'SH'\n  pip install requests==2.32.5\nSH\nUSER 10001\n"
+        self.assertNotIn("ACR-DOCKER-012", ids("Dockerfile", quoted, DF))
+
+    def test_the_heredoc_ends_at_its_delimiter(self):
+        df = "FROM python:3.13-slim\nRUN <<EOF\necho hi\nEOF\nCOPY requirements.txt .\nRUN pip install -r requirements.txt\nUSER 10001\n"
+        self.assertEqual(ids("Dockerfile", df, DF), [])
+
+    def test_a_comment_line_does_not_end_a_continued_run(self):
+        df = ("FROM python:3.13-slim\nRUN apt-get update && \\\n    # tools for the build\n"
+              "    pip install poetry && \\\n    rm -rf /var/lib/apt/lists/*\nUSER 10001\n")
+        self.assertIn("ACR-DOCKER-012", ids("Dockerfile", df, DF))
+
+    def test_a_script_piped_to_a_shell_on_the_next_line_is_reported(self):
+        for df in ("FROM debian:13\nRUN curl -fsSL https://get.example.com/install.sh \\\n    | bash\nUSER 10001\n",
+                   "FROM debian:13\nRUN <<EOF\ncurl -fsSL https://get.example.com/install.sh | bash\nEOF\nUSER 10001\n"):
+            self.assertIn("ACR-DOCKER-003", ids("Dockerfile", df, DF), df)
+        once = "FROM debian:13\nRUN apt-get update && \\\n    curl -fsSL https://x | bash\nUSER 10001\n"
+        self.assertEqual(ids("Dockerfile", once, DF), ["ACR-DOCKER-003"])
+
+    def test_a_change_on_a_continuation_line_is_reported_in_a_diff(self):
+        import subprocess
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        before = "FROM python:3.13-slim\nRUN pip install --no-cache-dir \\\n    flask==3.1.2\nUSER 10001\n"
+        root = git_repo({"Dockerfile": before})
+        (root / "Dockerfile").write_text(before.replace("flask==3.1.2", "flask==3.1.2 \\\n    gunicorn"))
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        found = review(root, staged=True, use_scanners=False).findings
+        self.assertEqual([(f.rule_id, f.line) for f in found], [("ACR-DOCKER-012", 2)])
+
+
+class InstallOptionValues(unittest.TestCase):
+    def test_the_value_of_an_option_is_not_read_as_a_package(self):
+        for cmd in ("pip install --only-binary :all: numpy==2.3.4",
+                    "pip install --no-cache-dir --target vendor requests==2.32.5",
+                    "pip3 install --platform manylinux2014_x86_64 --only-binary=:all: --target deps orjson==3.11.3",
+                    "pip install --progress-bar off --root-user-action ignore uv==0.9.5",
+                    "npm install -g --prefix tools typescript@5.9.3"):
+            self.assertNotIn("ACR-DOCKER-012", ids("Dockerfile", f"FROM python:3.13-slim\nRUN {cmd}\nUSER 10001\n", DF), cmd)
+
+    def test_a_loose_package_after_an_option_value_is_still_reported(self):
+        f = ids("Dockerfile", "FROM python:3.13-slim\nRUN pip install --target vendor requests\nUSER 10001\n", DF)
+        self.assertIn("ACR-DOCKER-012", f)
+
+
+class SecretInEnv(unittest.TestCase):
+    def found(self, line):
+        return "ACR-DOCKER-005" in ids("Dockerfile", f"FROM python:3.13-slim\n{line}\nUSER 10001\n", DF)
+
+    def test_a_secret_after_another_variable_on_the_line_is_reported(self):
+        for line in ("ENV LANG=C.UTF-8 API_KEY=sk-abc123", 'ENV APP_ENV=prod DB_PASSWORD="hunter2"', "ENV GITHUB_TOKEN ghp_abc",
+                     "ARG NPM_TOKEN=xyz"):
+            self.assertTrue(self.found(line), line)
+
+    def test_where_a_secret_is_and_what_it_is_called_are_not_secrets(self):
+        for line in ("ENV POSTGRES_PASSWORD_FILE=/run/secrets/pg", "ENV TOKEN_URL=https://auth.example.com/token",
+                     "ENV VAULT_SECRET_NAME=db-creds API_KEY_HEADER=X-Api-Key", 'ENV DB_PASSWORD=""', "ARG GITHUB_TOKEN",
+                     "ENV PORT=8080 LANG=C.UTF-8"):
+            self.assertFalse(self.found(line), line)
+
+
+class AptLists(unittest.TestCase):
+    def found(self, run):
+        return "ACR-DOCKER-006" in ids("Dockerfile", f"FROM debian:13\n{run}\nUSER 10001\n", DF)
+
+    def test_lists_removed_another_way_or_kept_in_a_cache_mount_are_clean(self):
+        for run in ("RUN apt-get update && apt-get install -y curl && rm -fr /var/lib/apt/lists/*",
+                    "RUN apt-get update && apt-get install -y curl && apt-get clean && rm -r /var/lib/apt/lists",
+                    "RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\\n"
+                    "    --mount=type=cache,target=/var/lib/apt,sharing=locked \\\n    apt-get update && apt-get install -y curl",
+                    "# RUN apt-get install -y curl  (kept for reference)"):
+            self.assertFalse(self.found(run), run)
+
+    def test_apt_install_and_options_before_install_are_read(self):
+        for run in ("RUN apt update && apt install -y curl", "RUN apt-get -qq update && apt-get -y --no-install-recommends install curl"):
+            self.assertTrue(self.found(run), run)
+
+
+class WorldWritable(unittest.TestCase):
+    def found(self, line):
+        return "ACR-DOCKER-007" in ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF)
+
+    def test_every_mode_that_lets_others_write_is_reported(self):
+        for line in ("RUN chmod -R a+rwx /app", "RUN chmod 666 /app/config.yaml", "RUN chmod 0776 /data",
+                     "RUN chmod -R go+w /srv", "RUN chmod u+x,o+w run.sh", "RUN chmod a=rwx /cache", "RUN chmod 2777 /shared",
+                     "RUN chmod --recursive 777 /app", "COPY --chmod=666 app.conf /etc/app.conf"):
+            self.assertTrue(self.found(line), line)
+
+    def test_modes_that_do_not_and_sticky_directories_are_quiet(self):
+        for line in ("RUN chmod 755 /app", "RUN chmod 1777 /tmp/cache", "RUN chmod -R a+rX /srv", "RUN chmod 644 a.txt",
+                     "RUN chmod g+w /data", "COPY --chmod=755 run.sh /run.sh", "RUN chmod 775 /data"):
+            self.assertFalse(self.found(line), line)
+
+
+class CopiedCredentials(unittest.TestCase):
+    def test_the_json_form_of_copy_is_read(self):
+        for line in ('COPY [".env", "/app/"]', 'COPY ["config/id_rsa", "/root/.ssh/id_rsa"]', 'ADD ["certs/server.key","/etc/ssl/"]'):
+            self.assertIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
+        for line in ('COPY [".env.example", "/app/"]', 'COPY ["app.py", "/app/"]'):
+            self.assertNotIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
