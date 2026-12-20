@@ -309,3 +309,40 @@ class NotAGitRepositoryTests(unittest.TestCase):
                 mock.patch.object(diff.subprocess, "run", side_effect=boom):
             with self.assertRaises(subprocess.CalledProcessError):
                 diff.all_files(self.root)
+
+
+class SubdirectoryRootTests(unittest.TestCase):
+    """--root a subdirectory of the repository, as for one service of a monorepo."""
+
+    def setUp(self):
+        import subprocess
+
+        from tests.helpers import git_repo
+        self.repo = git_repo({"svc/app.py": "x = 1\n", "other/app.py": "x = 1\n"})
+        self.run_git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
+        for d in ("svc", "other"):
+            (self.repo / d / "app.py").write_text("x = 1\nos.system(cmd)\n")
+
+    def found(self, **kw):
+        from agentic_code_review.engine import review
+        return [(f.path, f.line) for f in review(self.repo / "svc", use_scanners=False, **kw).findings]
+
+    def test_workspace_changes_under_the_root_are_reviewed_with_paths_relative_to_it(self):
+        self.assertEqual(self.found(), [("app.py", 2)])
+
+    def test_staged_changes_under_the_root_are_reviewed(self):
+        self.run_git("add", ".")
+        (self.repo / "svc" / "app.py").write_text("x = 1\n")  # the unstaged undo is not what will be committed
+        self.assertEqual(self.found(staged=True), [("app.py", 2)])
+
+    def test_a_branch_diff_under_the_root_is_reviewed(self):
+        self.run_git("branch", "-m", "main")
+        self.run_git("checkout", "-qb", "feature")
+        self.run_git("commit", "-qam", "feature")
+        self.assertEqual(self.found(base="main"), [("app.py", 2)])
+
+    def test_the_ai_reviewer_reads_the_same_paths(self):
+        from agentic_code_review.diff import unified_text
+        text = unified_text(self.repo / "svc", None, None)
+        self.assertIn("+++ b/app.py", text)
+        self.assertNotIn("other/app.py", text)
