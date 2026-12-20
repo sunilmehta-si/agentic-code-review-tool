@@ -168,8 +168,9 @@ def build_verification_off(path, text, lines):
           "for build-time credentials and inject runtime secrets from the platform; add the files to .dockerignore.",
       references=["https://docs.docker.com/build/building/secrets/"])
 def copied_credentials(path, text, lines):
-    pat = re.compile(r"^\s*(COPY|ADD)\s+(--\S+\s+)*[^\n]*?(?<=[\s/])(\.env(?![\w.-]*(example|sample|template))[\w.-]*|id_rsa|id_ecdsa|id_ed25519"
-                     r"|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.aws/?|\.ssh/?|[\w.-]*\.key|credentials\.json|[\w.-]*\.tfstate)(\s|$)",
+    # Also the JSON form, COPY [".env", "/app/"].
+    pat = re.compile(r"^\s*(COPY|ADD)\s+(--\S+\s+)*[^\n]*?(?<=[\s/\"\[,])(\.env(?![\w.-]*(example|sample|template))[\w.-]*|id_rsa|id_ecdsa|id_ed25519"
+                     r"|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.aws/?|\.ssh/?|[\w.-]*\.key|credentials\.json|[\w.-]*\.tfstate)([\"\s,\]]|$)",
                      re.I)
     yield from line_matches(copied_credentials.info, path, lines, pat)
 

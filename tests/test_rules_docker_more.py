@@ -156,3 +156,11 @@ class WorldWritable(unittest.TestCase):
         for line in ("RUN chmod 755 /app", "RUN chmod 1777 /tmp/cache", "RUN chmod -R a+rX /srv", "RUN chmod 644 a.txt",
                      "RUN chmod g+w /data", "COPY --chmod=755 run.sh /run.sh", "RUN chmod 775 /data"):
             self.assertFalse(self.found(line), line)
+
+
+class CopiedCredentials(unittest.TestCase):
+    def test_the_json_form_of_copy_is_read(self):
+        for line in ('COPY [".env", "/app/"]', 'COPY ["config/id_rsa", "/root/.ssh/id_rsa"]', 'ADD ["certs/server.key","/etc/ssl/"]'):
+            self.assertIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
+        for line in ('COPY [".env.example", "/app/"]', 'COPY ["app.py", "/app/"]'):
+            self.assertNotIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
