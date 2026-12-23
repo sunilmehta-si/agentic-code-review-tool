@@ -36,6 +36,11 @@ def crd_lines(lines: list[str]) -> set[int]:
     return out
 
 
+# Before a field's name: the start of the line, or the inside of a flow mapping ({runAsUser: 0, ...}). Names and values
+# may be quoted as in JSON, which is YAML too, and a boolean is also written True or TRUE.
+FIELD = r"(^\s*(-\s+)?|[{,]\s*)['\"]?"
+TRUE = r"(true|True|TRUE)\b"
+
 LINE_FILTERS["kubernetes"] = LINE_FILTERS["helm-template"] = crd_lines
 
 
@@ -43,15 +48,14 @@ LINE_FILTERS["kubernetes"] = LINE_FILTERS["helm-template"] = crd_lines
       fix="Set privileged: false and allowPrivilegeEscalation: false; add only the specific capability you need.",
       references=[PSS])
 def privileged(path, text, lines):
-    # Block style or flow style ({privileged: true}), as ACR-K8S-003 already reads hostPath.
-    pat = re.compile(r"(^\s*|[{,]\s*)(privileged|allowPrivilegeEscalation)\s*:\s*true\b")
+    pat = re.compile(FIELD + r"(privileged|allowPrivilegeEscalation)['\"]?\s*:\s*" + TRUE)
     yield from line_matches(privileged.info, path, lines, pat)
 
 
 @rule("ACR-K8S-002", "Pod shares the host's network, PID or IPC namespace", Severity.HIGH, "kubernetes", K8S,
       fix="Remove hostNetwork/hostPID/hostIPC; expose the workload through a Service instead.", references=[PSS])
 def host_namespaces(path, text, lines):
-    pat = re.compile(r"(^\s*|[{,]\s*)(hostNetwork|hostPID|hostIPC)\s*:\s*true\b")
+    pat = re.compile(FIELD + r"(hostNetwork|hostPID|hostIPC)['\"]?\s*:\s*" + TRUE)
     yield from line_matches(host_namespaces.info, path, lines, pat)
 
 
@@ -110,16 +114,18 @@ def capabilities(path, text, lines):
             worst = Severity.MEDIUM
         return make(capabilities.info, path, i, f"Adds {', '.join(names)}, outside the Pod Security baseline set.", worst)
 
-    in_add = False
+    in_add = in_flow = False
+    start = re.compile(FIELD + r"add['\"]?\s*:\s*(?P<value>.*)$")
     for i, line in enumerate(lines, start=1):
         code = line.split("#", 1)[0]
-        if re.match(r"^\s*add\s*:", code):
-            in_add = True
-            names = added(code.split(":", 1)[1])
+        m = start.search(code)
+        if m or in_flow:              # add: [A, B], on one line or closed on a later one, also inside {drop: ..., add: ...}
+            value = m.group("value") if m else code
+            in_add, in_flow = not value.strip(), "]" not in value and (in_flow or value.startswith("["))
+            names = added(value.split("]", 1)[0])
             if names:
                 yield finding(i, names)
-            continue
-        if in_add:
+        elif in_add:
             item = re.match(r"^\s*-\s*(.*)$", code)
             if item:
                 names = added(item.group(1))
@@ -154,8 +160,8 @@ def image_pin(path, text, lines):
 @rule("ACR-K8S-006", "Container runs as root (UID 0)", Severity.HIGH, "kubernetes", K8S,
       fix="Set securityContext.runAsNonRoot: true and a non-zero runAsUser.", references=[PSS])
 def run_as_root(path, text, lines):
-    yield from line_matches(run_as_root.info, path, lines,
-                            re.compile(r"^\s*runAsUser\s*:\s*0\b|^\s*runAsNonRoot\s*:\s*false\b"))
+    pat = re.compile(FIELD + r"(runAsUser['\"]?\s*:\s*0\b|runAsNonRoot['\"]?\s*:\s*(false|False|FALSE)\b)")
+    yield from line_matches(run_as_root.info, path, lines, pat)
 
 
 @rule("ACR-K8S-012", "Seccomp or AppArmor confinement turned off", Severity.HIGH, "kubernetes", K8S,
@@ -163,8 +169,8 @@ def run_as_root(path, text, lines):
           "profile if a workload needs an extra syscall instead of disabling filtering.",
       references=[PSS, "https://kubernetes.io/docs/tutorials/security/seccomp/"])
 def unconfined(path, text, lines):
-    pat = re.compile(r"^\s*type\s*:\s*['\"]?Unconfined\b"
-                     r"|(seccomp|apparmor)\.security\.(alpha|beta)\.kubernetes\.io/[^:\s]*\s*:\s*['\"]?unconfined\b", re.I)
+    pat = re.compile(FIELD + r"type['\"]?\s*:\s*['\"]?Unconfined\b"
+                     r"|(seccomp|apparmor)\.security\.(alpha|beta)\.kubernetes\.io/[^:\s]*['\"]?\s*:\s*['\"]?unconfined\b", re.I)
     yield from line_matches(unconfined.info, path, lines, pat)
 
 
@@ -182,7 +188,7 @@ def host_port(path, text, lines):
       fix="Remove procMount or set it to Default; the masked /proc hides kernel interfaces a container can abuse to escape.",
       references=[PSS])
 def unmasked_proc(path, text, lines):
-    yield from line_matches(unmasked_proc.info, path, lines, re.compile(r"\bprocMount\s*:\s*['\"]?Unmasked\b"))
+    yield from line_matches(unmasked_proc.info, path, lines, re.compile(r"\bprocMount['\"]?\s*:\s*['\"]?Unmasked\b"))
 
 
 @rule("ACR-K8S-015", "Ingress injects raw NGINX configuration through a snippet annotation", Severity.MEDIUM, "kubernetes", K8S,
@@ -190,8 +196,8 @@ def unmasked_proc(path, text, lines):
           "allow-snippet-annotations off: snippets let anyone who can create an Ingress change the shared proxy.",
       references=["https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/annotations/"])
 def nginx_snippet(path, text, lines):
-    pat = re.compile(r"nginx\.ingress\.kubernetes\.io/(configuration|server|stream|auth)-snippet\s*:"
-                     r"|allow-snippet-annotations\s*:\s*['\"]?true\b")
+    pat = re.compile(r"nginx\.ingress\.kubernetes\.io/(configuration|server|stream|auth)-snippet['\"]?\s*:"
+                     r"|allow-snippet-annotations['\"]?\s*:\s*['\"]?true\b")
     yield from line_matches(nginx_snippet.info, path, lines, pat)
 
 
@@ -199,7 +205,7 @@ def nginx_snippet(path, text, lines):
       fix="Enforce baseline or restricted on application namespaces; keep privileged for the few system namespaces that need it.",
       references=["https://kubernetes.io/docs/concepts/security/pod-security-admission/"])
 def psa_privileged(path, text, lines):
-    pat = re.compile(r"pod-security\.kubernetes\.io/enforce\s*:\s*['\"]?privileged\b")
+    pat = re.compile(r"pod-security\.kubernetes\.io/enforce['\"]?\s*:\s*['\"]?privileged\b")
     yield from line_matches(psa_privileged.info, path, lines, pat)
 
 
@@ -589,7 +595,7 @@ def selinux_override(path, text, lines):
           "privileged, and review it as you would a DaemonSet with hostPath /.",
       references=[PSS + "#baseline", "https://kubernetes.io/docs/tasks/configure-pod-container/create-hostprocess-pod/"])
 def host_process(path, text, lines):
-    yield from line_matches(host_process.info, path, lines, re.compile(r"^\s*hostProcess\s*:\s*['\"]?true\b"))
+    yield from line_matches(host_process.info, path, lines, re.compile(FIELD + r"hostProcess['\"]?\s*:\s*['\"]?" + TRUE))
 
 
 # Pod Security baseline (Kubernetes 1.34+): a probe or lifecycle hook may not name a host. The kubelet makes the request,
