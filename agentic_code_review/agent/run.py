@@ -51,11 +51,12 @@ def apply_ai(result: ReviewResult, root: Path, reviewer, base: str | None = None
         result.ai_error = str(exc)
         return result
 
+    sent = result.findings[:max_findings]
     for v in data.get("verdicts", []):
-        try:
-            f = result.findings[int(v.get("id"))]
-        except (TypeError, ValueError, IndexError):
+        number = str(v.get("id"))  # digits only: findings[-1] would hand the last finding a verdict meant for none of them
+        if not (number.isascii() and number.isdigit() and int(number) < len(sent)):
             continue
+        f = sent[int(number)]
         if v.get("verdict") in ("confirmed", "false_positive", "uncertain"):
             f.ai_verdict = v["verdict"]
         f.ai_explanation = str(v.get("explanation") or "")[:1500]

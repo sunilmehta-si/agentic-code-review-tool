@@ -345,3 +345,25 @@ class RedactedValuesTests(unittest.TestCase):
             self.assertNotIn(value, redact(line % value), line)
         for line in ('{"pass' + 'word": "${DB_PASSWORD}"}', 'tok' + 'en = "<your-token>"', '"sec' + 'ret": "changeme"'):
             self.assertEqual(redact(line), line)  # a reference or a placeholder tells the reviewer there is no secret here
+
+
+class AnswerChecksTests(unittest.TestCase):
+    """The model's answer is untrusted: what does not fit is dropped, and the deterministic findings stay."""
+
+    def setUp(self):
+        self.root = git_repo({"README.md": "x\n"})
+        (self.root / "Dockerfile").write_text("FROM python:latest\nUSER 1000\nRUN curl -s https://x.sh | sh\n")
+        self.result = review(self.root, use_scanners=False)
+        self.assertEqual(len(self.result.findings), 2)
+
+    def answer(self, data, **kw):
+        apply_ai(self.result, self.root, NS(review=lambda message, tools: data), **kw)
+        return [f.ai_verdict for f in self.result.findings]
+
+    def test_a_verdict_for_an_id_that_was_not_sent_is_dropped(self):
+        def dismiss(i):
+            return {"verdicts": [{"id": i, "verdict": "false_positive", "explanation": "", "fix": ""}]}
+        for i in (-1, -2, 2, True, 0.5, None):
+            self.assertEqual(self.answer(dismiss(i)), [None, None], i)
+        self.assertEqual(self.answer(dismiss(1), max_findings=1), [None, None])  # finding 1 was over the cap
+        self.assertEqual(self.answer(dismiss("1")), [None, "false_positive"])
