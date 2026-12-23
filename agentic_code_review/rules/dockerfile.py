@@ -52,6 +52,19 @@ def _run_blocks(lines: list[str]):
     return [block for block in _instructions(lines) if re.match(r"RUN\b", block[2], re.I)]
 
 
+def _over_lines(info, path: str, lines: list[str], pattern: re.Pattern[str], what: re.Pattern[str]):
+    """A finding for each instruction over several lines that matches `pattern` only once joined, on the line that holds
+    `what` (the package, the option), which is the one to change."""
+    for start, end, text in _instructions(lines):
+        body = range(start, end + 1)
+        if end == start or not pattern.search(text) or any(pattern.search(lines[i - 1]) for i in body):
+            continue
+        for i in body:
+            if what.search(lines[i - 1]) and not lines[i - 1].lstrip().startswith("#"):
+                yield make(info, path, i)
+                break
+
+
 def _starts(lines: list[str]) -> set[int]:
     """The lines an instruction starts on."""
     return {start for start, _end, _text in _instructions(lines)}
@@ -186,6 +199,9 @@ def secret_env(path, text, lines):
                 break
 
 
+SUDO_INSTALL = re.compile(r"\b(apt-get|apt|apk|yum|dnf)\s+(-\S+\s+)*(install|add)\b[^&|;]*\ssudo(\s|$|=)")
+
+
 @rule("ACR-DOCKER-006", "Package manager cache or sudo left in the image", Severity.LOW, "container", DF,
       fix="Use apt-get install --no-install-recommends ... && rm -rf /var/lib/apt/lists/*, and don't install sudo.")
 def apt_hygiene(path, text, lines):
@@ -199,8 +215,11 @@ def apt_hygiene(path, text, lines):
             continue
         if re.search(r"\bapt(-get)?\s+(-\S+\s+)*install\b", line) and not cleaned:
             yield make(info, path, i, "apt lists are never cleaned, which bloats the image and widens the attack surface.")
-        elif re.search(r"\b(apt-get|apk|yum|dnf)\s+(install|add)\b.*\bsudo\b", line):
+        elif SUDO_INSTALL.search(line):
             yield make(info, path, i, "sudo inside a container is almost never needed.")
+    for f in _over_lines(info, path, lines, SUDO_INSTALL, re.compile(r"^\s*(sudo\b|[^&|;]*\s(install|add)\b[^&|;]*\ssudo\b)")):
+        f.detail = "sudo inside a container is almost never needed."
+        yield f
 
 
 @rule("ACR-DOCKER-007", "World-writable permissions set in the image", Severity.MEDIUM, "container", DF,
@@ -226,16 +245,20 @@ def build_verification_off(path, text, lines):
     yield from line_matches(build_verification_off.info, path, lines, VERIFICATION_OFF)
 
 
+CREDENTIAL_FILE = (r"(?<=[\s/\"\[,])(\.env(?![\w.-]*(example|sample|template))[\w.-]*|id_rsa|id_ecdsa|id_ed25519"
+                   r"|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.aws/?|\.ssh/?|[\w.-]*\.key|credentials\.json"
+                   r"|[\w.-]*\.tfstate)([\"\s,\]]|$)")
+
+
 @rule("ACR-DOCKER-009", "Credential file copied into the image", Severity.HIGH, "container", DF,
       fix="Never COPY credential files: anyone who can pull the image can read every layer. Use RUN --mount=type=secret "
           "for build-time credentials and inject runtime secrets from the platform; add the files to .dockerignore.",
       references=["https://docs.docker.com/build/building/secrets/"])
 def copied_credentials(path, text, lines):
     # Also the JSON form, COPY [".env", "/app/"].
-    pat = re.compile(r"^\s*(COPY|ADD)\s+(--\S+\s+)*[^\n]*?(?<=[\s/\"\[,])(\.env(?![\w.-]*(example|sample|template))[\w.-]*|id_rsa|id_ecdsa|id_ed25519"
-                     r"|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.aws/?|\.ssh/?|[\w.-]*\.key|credentials\.json|[\w.-]*\.tfstate)([\"\s,\]]|$)",
-                     re.I)
+    pat = re.compile(r"^\s*(COPY|ADD)\s+(--\S+\s+)*[^\n;]*?" + CREDENTIAL_FILE, re.I)
     yield from line_matches(copied_credentials.info, path, lines, pat)
+    yield from _over_lines(copied_credentials.info, path, lines, pat, re.compile(CREDENTIAL_FILE, re.I))
 
 
 @rule("ACR-DOCKER-010", "SSH server installed or exposed in the image", Severity.MEDIUM, "container", DF,
@@ -243,9 +266,11 @@ def copied_credentials(path, text, lines):
           "so there are no long-lived keys or passwords in the image.",
       references=[CIS])
 def ssh_in_image(path, text, lines):
-    pat = re.compile(r"\b(apt-get|apt|apk|yum|dnf|microdnf|zypper)\b[^\n]*\b(install|add)\b[^\n]*\bopenssh-server\b"
+    install = r"\b(apt-get|apt|apk|yum|dnf|microdnf|zypper)\b[^\n;&|]*\b(install|add)\b[^\n;&|]*\bopenssh-server\b"
+    pat = re.compile(install +
                      r"|^\s*EXPOSE\s+([^\n#]*\s)?22(/tcp)?(\s|$)", re.I)
     yield from line_matches(ssh_in_image.info, path, lines, pat)
+    yield from _over_lines(ssh_in_image.info, path, lines, re.compile(install), re.compile(r"\bopenssh-server\b"))
 
 
 @rule("ACR-DOCKER-011", "Stage copies from an external image not pinned (latest or no tag)", Severity.MEDIUM, "container", DF,

@@ -227,3 +227,29 @@ class LinesInsideAnInstruction(unittest.TestCase):
         df = "# escape=`\nFROM mcr.microsoft.com/windows/nanoserver:ltsc2025\nCOPY app C:\\app\\\nUSER ContainerUser\n"
         self.assertEqual(ids("Dockerfile", df, DF), [])
         self.assertEqual(ids("Dockerfile", df + "RUN pip install `\n    flask\n", DF), ["ACR-DOCKER-012"])
+
+
+class PackagesAndFilesOnContinuationLines(unittest.TestCase):
+    def found(self, body, *rules):
+        from agentic_code_review.rules.base import run_rules
+        df = f"FROM debian:13\n{body}\nUSER 10001\n"
+        return [(f.rule_id, f.line) for f in run_rules("Dockerfile", df, DF) if f.rule_id in rules]
+
+    def test_one_package_per_line(self):
+        run = ("RUN apt-get update && apt-get install -y --no-install-recommends \\\n    ca-certificates \\\n    openssh-server \\\n"
+               "    sudo \\\n  && rm -rf /var/lib/apt/lists/*")
+        self.assertEqual(self.found(run, "ACR-DOCKER-006", "ACR-DOCKER-010"), [("ACR-DOCKER-006", 5), ("ACR-DOCKER-010", 4)])
+
+    def test_a_credential_file_on_the_second_line_of_a_copy(self):
+        self.assertEqual(self.found("COPY --chown=app:app \\\n    .env config.yaml /app/", "ACR-DOCKER-009"), [("ACR-DOCKER-009", 3)])
+        self.assertEqual(self.found("COPY --chown=app:app \\\n    .env.example /app/", "ACR-DOCKER-009"), [])
+
+    def test_the_text_of_a_heredoc_and_a_later_command_are_not_the_list(self):
+        self.assertEqual(self.found("COPY <<EOF /entry.sh\n. /app/.env\nEOF", "ACR-DOCKER-009"), [])
+        purge = "RUN apt-get install -y curl \\\n  && apt-get purge -y openssh-server"
+        self.assertEqual(self.found(purge, "ACR-DOCKER-010"), [])
+
+    def test_using_sudo_after_an_install_is_not_installing_it(self):
+        for run in ("RUN apt-get install -y curl && rm -rf /var/lib/apt/lists/* && sudo -u app true",
+                    "RUN apt-get install -y \\\n    curl \\\n  && rm -rf /var/lib/apt/lists/* \\\n  && sudo -u app true"):
+            self.assertEqual(self.found(run, "ACR-DOCKER-006"), [], run)
