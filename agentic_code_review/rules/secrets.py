@@ -25,11 +25,15 @@ PROVIDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 # The name's length is bounded: every dot and hyphen starts a new word, so on a long run of them (SVG path data, a list of
 # versions) an unbounded name is scanned to the end of the line again from each one.
-GENERIC = re.compile(
+_ASSIGNED = (
     r"(?i)\b([a-z0-9_.-]{0,80}(password|passwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)[a-z0-9_.-]{0,80})"
     # the name may be a quoted key ("password": in JSON, os.environ["API_KEY"] =), annotated (password: str = in Python and
     # TypeScript) or assigned with := (Go) or => (Ruby, PHP)
-    r"['\"]?\]?\s*(?::=|=>|:\s*[a-z][\w.\[\]| ]{0,40}=|[:=])\s*['\"]([^'\"`\s]{8,})['\"]")
+    r"['\"]?\]?\s*(?::=|=>|:\s*[a-z][\w.\[\]| ]{0,40}=|[:=])\s*")
+GENERIC = re.compile(_ASSIGNED + r"['\"]([^'\"`\s]{8,})['\"]")
+# What the AI layer masks: a value with a backtick is most often a code span in prose, not worth a finding, but it can be a
+# password, and then it must not be sent.
+GENERIC_TO_MASK = re.compile(_ASSIGNED + r"['\"]([^'\"\s]{8,})['\"]")
 # Plural "tokens" names are settings, not credentials: max_tokens, http_tokens = "required", tokens_per_minute. A name
 # that ends in name, ref, key-name, path, flag and the like holds where a secret lives, not the secret: a
 # secret_name set to aws-creds, an initialPasswordSecretName naming a Kubernetes Secret, a TokenKey naming a key in it,

@@ -7,14 +7,14 @@ from __future__ import annotations
 
 import re
 
-from ..rules.secrets import GENERIC, PROVIDER_PATTERNS
+from ..rules.secrets import GENERIC_TO_MASK, PROVIDER_PATTERNS
 
 PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 # A line of a key's body: a diff sign, quotes or an escaped line end around base64, or a header (Proc-Type, DEK-Info).
 PEM_BODY = re.compile(r"""[+-]?\s*["']?(?:([A-Za-z0-9+/=]*)|[A-Za-z-]+:.*?)(?:\\n)?["']?[,;+\\]?\s*""")
 
-# GENERIC reads `password = "..."`; this is the same name as a quoted key, in JSON, a dict or `config["password"] = "..."`.
+# GENERIC_TO_MASK reads `password = "..."`; this is the same name as a quoted key, in JSON, a dict or `config["password"] = "..."`.
 QUOTED_NAME = re.compile(r"""(?i)(['"][a-z0-9_.-]*(password|passwd|secret|token|api[_-]?key|access[_-]?key)[a-z0-9_.-]*['"]\s*\]?"""
                          r"""\s*[:=]\s*)['"]([^'"\s]{8,})['"]""")
 # Values that are plainly not a secret. Stricter than the rules' PLACEHOLDER, which leaves out any value with "test" or
@@ -63,4 +63,4 @@ def redact(text: str) -> str:
             return m.group(0)
         start, end = m.start(3) - m.start(0), m.end(3) - m.start(0)
         return m.group(0)[:start] + "[REDACTED]" + m.group(0)[end:]
-    return QUOTED_NAME.sub(_value, GENERIC.sub(_value, text))
+    return QUOTED_NAME.sub(_value, GENERIC_TO_MASK.sub(_value, text))

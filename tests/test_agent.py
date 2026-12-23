@@ -182,6 +182,12 @@ class RedactionTests(unittest.TestCase):
         self.assertIn("${TOKEN}", out)  # placeholders are not secrets
         self.assertEqual(redact("plain text"), "plain text")
 
+    def test_a_password_with_a_backtick_is_masked(self):
+        # ACR-SEC-002 passes over a value with a backtick, mostly a code span in prose. Masking must not.
+        from agentic_code_review.agent.redact import redact
+        for line in ('db_pass' + 'word = "%s"', "pass" + "word: '%s'", 'api_k' + 'ey: str = "%s"', '"pass' + 'word": "%s"'):
+            self.assertNotIn("Q8`f3kLm2Zp", redact(line % "Q8`f3kLm2Zp"), line)
+
     def test_tool_output_is_redacted(self):
         from tests.helpers import git_repo
         root = git_repo({"cfg.py": "api_k" + 'ey = "Q8f3kLm2Zp0x"\n'})
