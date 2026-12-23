@@ -516,3 +516,16 @@ class HeadWithoutBaseTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()) as err:
             self.assertEqual(main(["review", "--head", "feature", "--no-scanners"]), 2)
         self.assertIn("--head needs --base", err.getvalue())
+
+
+class SarifUriTests(unittest.TestCase):
+    def test_uris_are_valid(self):
+        from agentic_code_review.engine import ReviewResult
+        semgrep = json.dumps({"results": [{"check_id": "x.y", "path": "my docs/50%#1.py", "start": {"line": 4}, "end": {"line": 4},
+                                           "extra": {"message": "m", "severity": "ERROR", "metadata": meta}} for meta in ({}, {"source": None})]})
+        with mock.patch.object(tools, "_exec", return_value=semgrep):
+            found = tools.run_semgrep(tools.Path("."), ["a.py"])
+        run = json.loads(report.to_sarif(ReviewResult(found, {}, {})))["runs"][0]
+        self.assertNotIn("helpUri", run["tool"]["driver"]["rules"][0])  # it was "", which is not a URI
+        location = run["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]
+        self.assertEqual(location["uri"], "my%20docs/50%25%231.py")

@@ -109,7 +109,7 @@ def run_semgrep(root: Path, files: list[str]) -> list[Finding]:
                            title=(extra.get("message") or "Semgrep finding").split("\n")[0][:160],
                            severity=Severity.parse(extra.get("severity")), path=_rel(root, r.get("path", "")),
                            line=int((r.get("start") or {}).get("line") or 1), end_line=(r.get("end") or {}).get("line"),
-                           tool="semgrep", category="app-security", references=[(extra.get("metadata") or {}).get("source", "")][:1]))
+                           tool="semgrep", category="app-security", references=[s for s in [(extra.get("metadata") or {}).get("source")] if s]))
     return out
 
 
