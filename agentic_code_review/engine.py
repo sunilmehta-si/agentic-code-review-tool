@@ -210,6 +210,9 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
                 except ScannerError as exc:
                     failed[scanner.name] = str(exc)
                     continue
+                except Exception as exc:  # a field missing or of another type, in a version the adapter does not know
+                    failed[scanner.name] = f"unexpected output ({type(exc).__name__}: {exc})"[:200]
+                    continue
                 # Built-in rules already honour `acr:ignore`; scanner findings get the same treatment here.
                 findings.extend(f for f in found if not _suppressed(file_lines, f))
                 ran.append(scanner.name)

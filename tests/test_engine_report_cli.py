@@ -135,9 +135,16 @@ class ScannerParsingTests(unittest.TestCase):
             f = tools.run_hadolint(tools.Path("."), ["Dockerfile"])[0]
         self.assertEqual((f.rule_id, f.severity), ("hadolint:DL3007", Severity.MEDIUM))
 
-    def test_missing_or_garbage_output_is_safe(self):
+    def test_output_that_is_not_a_report_is_a_failure_and_no_output_is_not(self):
         with mock.patch.object(tools, "_exec", return_value="not json"):
+            with self.assertRaisesRegex(tools.ScannerError, "not JSON"):
+                tools.run_checkov(tools.Path("."), ["m.tf"])
+        with mock.patch.object(tools, "_exec", return_value=""):
             self.assertEqual(tools.run_checkov(tools.Path("."), ["m.tf"]), [])
+        errors = json.dumps({"results": [], "errors": [{"level": "error", "message": "invalid configuration file found"}]})
+        with mock.patch.object(tools, "_exec", return_value=errors):
+            with self.assertRaisesRegex(tools.ScannerError, "invalid configuration"):
+                tools.run_semgrep(tools.Path("."), ["a.py"])
 
 
 class GitHubAnnotationTests(unittest.TestCase):
@@ -265,6 +272,10 @@ class ScannerFailureTests(unittest.TestCase):
         with mock.patch.object(tools.subprocess, "run", return_value=crash):
             with self.assertRaisesRegex(tools.ScannerError, "exited with 2: bad rule file"):
                 tools._exec(["x"], tools.Path("."))
+        fatal = subprocess.CompletedProcess([], 1, stdout="", stderr="FATAL failed to download vulnerability DB")  # trivy
+        with mock.patch.object(tools.subprocess, "run", return_value=fatal):
+            with self.assertRaisesRegex(tools.ScannerError, "exited with 1: FATAL failed to download"):
+                tools._exec(["x"], tools.Path("."))
         with mock.patch.object(tools.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
             with self.assertRaisesRegex(tools.ScannerError, "timed out"):
                 tools._exec(["x"], tools.Path("."))
@@ -282,6 +293,17 @@ class ScannerFailureTests(unittest.TestCase):
             result = review(root)
         self.assertEqual((result.scanners_run, result.scanners_failed), ([], {"semgrep": "timed out after 300s"}))
         self.assertIn("semgrep (timed out after 300s)", report.to_markdown(result))
+
+    def test_output_an_adapter_cannot_read_fails_that_scanner_only(self):
+        odd = json.dumps([{"code": "DL3007", "file": None, "line": "x"}])
+        fake = tools.Scanner("hadolint", "hadolint", frozenset({"*"}), tools.run_hadolint)
+        root = git_repo({"README.md": "x\n"})
+        (root / "a.py").write_text("os.system(cmd)\n")
+        with mock.patch("agentic_code_review.engine.available_scanners", return_value=[fake]), \
+                mock.patch.object(tools, "ALL_SCANNERS", [fake]), mock.patch.object(tools, "_exec", return_value=odd):
+            result = review(root)
+        self.assertEqual([f.rule_id for f in result.findings], ["ACR-APP-002"])
+        self.assertIn("unexpected output", result.scanners_failed["hadolint"])
 
 
 class SarifInvocationTests(unittest.TestCase):
