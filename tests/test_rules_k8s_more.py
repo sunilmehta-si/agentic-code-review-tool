@@ -156,3 +156,28 @@ class MalformedManifestTests(unittest.TestCase):
         for value in ("2026-13-45", "="):
             src = f"apiVersion: v1\nkind: ConfigMap\ndata:\n  v: {value}\n---\n" + secret
             self.assertEqual(ids("x.yaml", src, K8S), ["ACR-K8S-011"], value)
+
+
+class ContainerLineTests(unittest.TestCase):
+    """Structural findings sit on the container they are about: the changed-lines filter and acr:ignore both use the line."""
+
+    def found(self, src, *rules):
+        return [(f.rule_id[-3:], f.line) for f in run_rules("pod.yaml", src, K8S) if f.rule_id[-3:] in rules]
+
+    def test_a_container_whose_entry_starts_with_another_key(self):
+        pod = ("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n  - image: app:1\n    name: app\n"
+               "    resources:\n      requests:\n        \"nvidia.com/gpu\": 1\n"
+               "    livenessProbe:\n      httpGet: {path: /, port: 80, host: db.internal}\n")
+        self.assertEqual(self.found(pod, "007", "008", "009", "021", "025"),
+                         [("007", 7), ("008", 11), ("009", 7), ("021", 7), ("025", 13)])
+
+    def test_the_same_container_name_in_two_workloads(self):
+        def pod(name, limits):
+            return (f"apiVersion: v1\nkind: Pod\nmetadata:\n  name: {name}\nspec:\n  containers:\n  - name: app\n    image: app:1\n"
+                    f"    resources:\n      limits: {limits}\n")
+        self.assertEqual(self.found(pod("a", "{memory: 1Gi}") + "---\n" + pod("b", "{cpu: 1}"), "007"), [("007", 18)])
+
+    def test_a_container_merged_from_an_anchor_keeps_its_own_line(self):
+        pod = ("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  initContainers:\n  - &base\n    name: base\n    image: a:1\n"
+               "    securityContext: {runAsNonRoot: true}\n  containers:\n  - <<: *base\n    name: app\n    securityContext: {}\n")
+        self.assertEqual(self.found(pod, "009"), [("009", 12)])

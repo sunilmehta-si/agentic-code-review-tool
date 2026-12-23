@@ -193,6 +193,39 @@ def psa_privileged(path, text, lines):
     yield from line_matches(psa_privileged.info, path, lines, pat)
 
 
+class _Mapping(dict):
+    """A YAML mapping that remembers the line it starts on and the line of each of its keys."""
+    line = 1
+    key_lines: dict = {}
+
+
+class _Sequence(list):
+    """A YAML sequence that remembers the line of each of its items."""
+    item_lines: list[int] = []
+
+
+def _construct_mapping(loader, node):
+    out = _Mapping()
+    out.line = node.start_mark.line + 1
+    yield out
+    out.update(loader.construct_mapping(node))
+    out.key_lines = {loader.construct_object(k): k.start_mark.line + 1 for k, _ in node.value}
+
+
+def _construct_sequence(loader, node):
+    out = _Sequence()
+    out.item_lines = [item.start_mark.line + 1 for item in node.value]
+    yield out
+    out.extend(loader.construct_sequence(node))
+
+
+def _at(node, key=None) -> int:
+    """The line `node` starts on, or that its `key` is written on."""
+    if key is None:
+        return getattr(node, "line", 1)
+    return getattr(node, "key_lines", {}).get(key) or getattr(node, "line", 1)
+
+
 @functools.lru_cache(maxsize=2)      # every structural rule reads the same file in turn
 def _load(text: str) -> list[dict] | None:
     """The mappings among a file's YAML documents, or None when it cannot be parsed (a template) or PyYAML is absent."""
@@ -206,6 +239,8 @@ def _load(text: str) -> list[dict] | None:
     # An impossible date (2026-13-45) and a bare = are strings to Kubernetes, not a reason to give up on the file.
     for tag in ("timestamp", "value"):
         Loader.add_constructor(f"tag:yaml.org,2002:{tag}", yaml.SafeLoader.construct_yaml_str)
+    Loader.add_constructor("tag:yaml.org,2002:map", _construct_mapping)
+    Loader.add_constructor("tag:yaml.org,2002:seq", _construct_sequence)
     try:
         return [d for d in yaml.load_all(text, Loader) if isinstance(d, dict)]  # noqa: S506 (a SafeLoader)
     except (yaml.YAMLError, ValueError, RecursionError):
@@ -232,11 +267,6 @@ def _docs(text: str, kinds: set[str]) -> list[dict]:
 
 def _workloads(text: str) -> list[dict]:
     return _docs(text, WORKLOADS)
-
-
-def _container_line(lines: list[str], name) -> int:
-    """Line of the container's own list entry ('- name: x'), not the workload's metadata name."""
-    return find_line(lines, re.compile(rf"^\s*-\s*name\s*:\s*['\"]?{re.escape(str(name))}['\"]?\s*(#.*)?$"))
 
 
 def _containers(spec: dict, init: bool = False) -> list[dict]:
@@ -272,7 +302,7 @@ def limits(path, text, lines):
         for c in _containers(_pod_spec(doc)):
             res = _map(c.get("resources"))
             if not _map(res.get("limits")).get("memory"):
-                yield make(limits.info, path, _container_line(lines, c.get('name')),
+                yield make(limits.info, path, _at(c),
                            f"Container '{c.get('name')}' has no memory limit.")
 
 
@@ -284,12 +314,13 @@ def gpu(path, text, lines):
     for doc in _workloads(text):
         for c in _containers(_pod_spec(doc)):
             res = _map(c.get("resources"))
-            req = {k for k in _map(res.get("requests")) if str(k).endswith("/gpu")}
+            requests = _map(res.get("requests"))
             lim = {k for k in _map(res.get("limits")) if str(k).endswith("/gpu")}
-            if req - lim:
+            missing = sorted(k for k in requests if str(k).endswith("/gpu") and k not in lim)
+            if missing:
                 # The container's own request line, not the first GPU line in the file (another container's limit).
-                yield make(gpu.info, path, find_line(lines, re.compile(r"/gpu\s*:"), _container_line(lines, c.get("name"))),
-                           f"Container '{c.get('name')}' requests {', '.join(sorted(req - lim))} only under requests.")
+                yield make(gpu.info, path, _at(requests, missing[0]),
+                           f"Container '{c.get('name')}' requests {', '.join(missing)} only under requests.")
 
 
 @rule("ACR-K8S-009", "Pod does not require a non-root user", Severity.LOW, "kubernetes", ["kubernetes"],
@@ -303,7 +334,7 @@ def non_root_missing(path, text, lines):
         # Init containers run on the same node with the same rights; Pod Security's restricted profile checks them too.
         for c in _containers(spec, init=True):
             if not pod_ok and _map(c.get("securityContext")).get("runAsNonRoot") is not True:
-                yield make(non_root_missing.info, path, _container_line(lines, c.get('name')),
+                yield make(non_root_missing.info, path, _at(c),
                            f"Container '{c.get('name')}' may run as root.")
 
 
@@ -392,7 +423,7 @@ def restricted_profile_gaps(path, text, lines):
             if "ALL" not in drops:
                 missing.append("capabilities.drop: [ALL]")
             if missing:
-                yield make(info, path, _container_line(lines, c.get("name")),
+                yield make(info, path, _at(c),
                            f"Container '{c.get('name')}' lacks {' and '.join(missing)}.")
 
 
@@ -571,9 +602,7 @@ def probe_host(path, text, lines):
                         host = (h or {}).get(kind, {}).get("host") if isinstance(h, dict) and isinstance(
                             h.get(kind), dict) else None
                         if host not in (None, ""):
-                            start = find_line(lines, re.compile(rf"^\s*{where.split('.')[-1]}\s*:"),
-                                              _container_line(lines, c.get("name")))
-                            yield make(info, path, find_line(lines, re.compile(r"^\s*host\s*:"), start),
+                            yield make(info, path, _at(h[kind], "host"),
                                        f"Container '{c.get('name')}' {where} {kind} targets {host}.")
 
 
