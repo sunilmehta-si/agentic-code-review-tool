@@ -260,3 +260,23 @@ class CommittedSecretValues(unittest.TestCase):
         self.assertEqual(self.found("Secret", "data", "not base64!"), ["ACR-K8S-011"])
         self.assertEqual(self.found("Secret", "stringData", "hunter2hunter2"), ["ACR-K8S-011"])
         self.assertEqual(self.found("ConfigMap", "data", "hunter2hunter2"), ["ACR-K8S-018"])
+
+
+class ImagePinTests(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.detail) for f in run_rules("x.yaml", src, K8S) if f.rule_id == "ACR-K8S-005"]
+
+    def test_an_anchored_image_is_read_after_the_anchor(self):
+        self.assertEqual(self.found("containers:\n- name: a\n  image: &img nginx:1.29\n- name: b\n  image: *img\n"), [])
+        self.assertEqual(self.found("containers:\n- name: a\n  image: &img \"nginx\"\n"),
+                         [(3, "Image 'nginx' can change underneath you.")])
+
+    def test_a_placeholder_for_the_whole_image(self):
+        self.assertEqual(self.found("- image: '<DOCKER_IMAGE>'\n- image: ghcr.io/me/<image>\n"), [])
+        self.assertEqual(len(self.found("- image: <registry>/app:latest\n- image: <registry>/app\n")), 2)
+
+    def test_a_policy_does_not_cover_the_workload_beside_it(self):
+        policy = "apiVersion: kyverno.io/v1\nkind: ClusterPolicy\nspec:\n  rules:\n  - validate:\n      image: nginx\n"
+        self.assertEqual(self.found(policy), [])
+        pod = "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - name: a\n    image: nginx\n"
+        self.assertEqual([line for line, _ in self.found(policy + "---\n" + pod)], [13])

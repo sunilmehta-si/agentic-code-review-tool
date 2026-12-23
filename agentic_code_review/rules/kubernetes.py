@@ -14,27 +14,32 @@ from .base import LINE_FILTERS, is_fixture, line_matches, make, rule
 
 K8S = ["kubernetes", "helm-template"]
 PSS = "https://kubernetes.io/docs/concepts/security/pod-security-standards/"
-POLICY_DOC = re.compile(r"^apiVersion:\s*(kyverno\.io|templates\.gatekeeper\.sh|constraints\.gatekeeper\.sh)/", re.M)
+POLICY_DOC = re.compile(r"^apiVersion:\s*(kyverno\.io|templates\.gatekeeper\.sh|constraints\.gatekeeper\.sh)/")
 WORKLOADS = {"Pod", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob"}
 
 CRD_KIND = re.compile(r"^kind:\s*CustomResourceDefinition\s*(?:#.*)?$")
 DOC_BREAK = re.compile(r"^---\s*(?:#.*)?$")
 
 
+def _document_lines(lines: list[str], starts: re.Pattern[str]) -> set[int]:
+    """Line numbers of the YAML documents that have a line matching `starts`."""
+    out: set[int] = set()
+    start, match = 1, False
+    for i, line in enumerate(lines + ["---"], start=1):
+        if DOC_BREAK.match(line):
+            if match:
+                out.update(range(start, i))
+            start, match = i + 1, False
+        elif starts.match(line):
+            match = True
+    return out
+
+
 def crd_lines(lines: list[str]) -> set[int]:
     """Line numbers inside CustomResourceDefinition documents. A CRD's schema describes the fields of a pod spec
     (`hostPath:`, `privileged:`, `image:`) without being one: Kubeflow Trainer, Volcano and KubeRay put 38 findings
     there. A file can hold CRDs next to workloads, so this is decided per document, not per file."""
-    out: set[int] = set()
-    start, crd = 1, False
-    for i, line in enumerate(lines + ["---"], start=1):
-        if DOC_BREAK.match(line):
-            if crd:
-                out.update(range(start, i))
-            start, crd = i + 1, False
-        elif CRD_KIND.match(line):
-            crd = True
-    return out
+    return _document_lines(lines, CRD_KIND)
 
 
 # Before a field's name: the start of the line, or the inside of a flow mapping ({runAsUser: 0, ...}). Names and values
@@ -142,18 +147,20 @@ def image_pin(path, text, lines):
     if is_fixture(path):      # a manifest under testdata/ or fixtures/ is a test's input, never deployed
         return
     info = image_pin.info
-    if POLICY_DOC.search(text):
-        return  # Kyverno/Gatekeeper policies contain image *patterns* that enforce pinning, not images
-    pat = re.compile(r"^\s*-?\s*image\s*:\s*['\"]?([^'\"\s#]+)")
+    # Kyverno/Gatekeeper policies contain image *patterns* that enforce pinning, not images
+    policies = _document_lines(lines, POLICY_DOC)
+    pat = re.compile(r"^\s*-?\s*image\s*:\s*(?:&\S+\s+)?['\"]?([^'\"\s#]+)")      # &name: a YAML anchor on the value
     for i, line in enumerate(lines, start=1):
         m = pat.match(line)
-        if not m or "{{" in line:
+        if not m or "{{" in line or i in policies:
             continue
         ref = m.group(1)
         # A ${VAR} or $(VAR) is filled in at deploy time (envsubst, kustomize, Tekton), so the pin is not in this file.
         if "@sha256:" in ref or "*" in ref or ref.startswith("!") or "$" in ref:
             continue
         name = ref.rsplit("/", 1)[-1]
+        if re.fullmatch(r"<[^<>]+>", name):       # <DOCKER_IMAGE>: whoever fills it in chooses the tag
+            continue
         if ":" not in name or name.endswith(":latest"):
             yield make(info, path, i, f"Image '{ref}' can change underneath you.")
 
