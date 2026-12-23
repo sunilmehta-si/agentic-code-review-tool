@@ -36,6 +36,13 @@ class JupyterNoAuth(unittest.TestCase):
         for path, src, kinds in cases:
             self.assertIn("ACR-AI-019", ids(path, src, kinds), src)
 
+    def test_a_token_that_is_set_in_a_config_file_is_quiet(self):
+        for src in ("c.ServerApp.token = os.environ['JUPYTER_TOKEN']\n", "c.ServerApp.password = passwd(secret)\n",
+                    "c.IdentityProvider.token = get_token(\n    name)\n", "c.NotebookApp.token = \"\"\"abc\"\"\"\n"):
+            self.assertNotIn("ACR-AI-019", ids("jupyter_server_config.py", src, {"app", "lang:python"}), src)
+        for src in ("jupyter lab --ServerApp.token= --ip=0.0.0.0\n", "jupyter lab --ServerApp.token=\n"):
+            self.assertIn("ACR-AI-019", ids("run.sh", src, {"shell"}), src)
+
     def test_set_tokens_hashed_passwords_and_comments_are_quiet(self):
         for src in ("jupyter lab --ServerApp.token=\"$JUPYTER_TOKEN\"\n",
                     "jupyter lab --ServerApp." + "password='argon2:" + "$argon2id$v=19$m=10240,t=10,p=8$abc'\n",

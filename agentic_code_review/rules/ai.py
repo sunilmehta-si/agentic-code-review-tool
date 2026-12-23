@@ -232,8 +232,10 @@ def jupyter_no_auth(path, text, lines):
     """The token or password option of ServerApp, NotebookApp or IdentityProvider set to an empty string, on a command
     line, in a manifest's args or in a jupyter_server_config.py. Jupyter's security guide gives empty values as the
     way to turn authentication off."""
-    pat = re.compile(r"""\b(ServerApp|NotebookApp|IdentityProvider)\.(token|password)\s*=\s*"""
-                     r"""(''|""|\\['"]\\['"]|['"]?(\s|$|[,\]]))""")
+    # An empty pair of quotes, or nothing at all right after the =. On a command line a space there ends the option; in a
+    # config file, c.ServerApp.token = os.environ["TOKEN"], it only comes before the value.
+    pat = re.compile(r"""\b(ServerApp|NotebookApp|IdentityProvider)\.(token|password)"""
+                     r"""(\s*=\s*(''(?!')|""(?!")|\\['"]\\['"])|=['"]?(\s*$|[,\]]|\s+(?=[-&|;'"\\])))""")
     for f in line_matches(jupyter_no_auth.info, path, lines, pat):
         if not lines[f.line - 1].lstrip().startswith("#"):
             yield f
