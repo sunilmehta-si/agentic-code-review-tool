@@ -228,6 +228,17 @@ class SkippedFilesTests(unittest.TestCase):
         result = review(git_repo(files), full=True, use_scanners=False)
         self.assertEqual(sorted({f.path for f in result.findings if f.rule_id == "ACR-APP-003"}), ["src/own.py"])
 
+    def test_the_lock_files_the_dependency_rules_read_are_not_left_out(self):
+        pin = '[[package]]\nname = "certifi"\nversion = "2024.7.4"\n\n[package.dependencies]\ntok' + 'enizers = ">=0.21,<0.22"\n'
+        npm = '{\n  "resolved": "http://registry.example.com/x.tgz"\n}\n'
+        files = {"uv.lock": pin, "svc/poetry.lock": pin, "web/package-lock.json": npm, "vendor/uv.lock": pin,
+                 "node_modules/x/package-lock.json": npm, "Cargo.lock": pin}
+        root = git_repo(files)
+        found = {(f.path, f.rule_id) for f in review(root, full=True, use_scanners=False).findings}
+        self.assertEqual(found, {("uv.lock", "ACR-DEP-001"), ("svc/poetry.lock", "ACR-DEP-001"), ("web/package-lock.json", "ACR-DEP-002")})
+        result = review(root, full=True, use_scanners=False, excludes=("*.lock",))
+        self.assertEqual({f.path for f in result.findings}, {"web/package-lock.json"})  # a team's own exclude still counts
+
 
 
 class IncludeTests(unittest.TestCase):

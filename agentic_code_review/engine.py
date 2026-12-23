@@ -13,13 +13,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import diff
+from .classify import LOCKFILES
 from .classify import kinds as classify
 from .models import ChangedFile, Finding, Severity, fingerprint
 from .rules import base as rules_base
 from .scanners import available_scanners
 
 DEFAULT_EXCLUDES = ("node_modules/*", "vendor/*", "third_party/*", "dist/*", "build/*", ".venv/*", "venv/*", "*.min.js", "*.lock",
-                    "package-lock.json", "*.png", "*.jpg", "*.gif", "*.pdf", "*.zip", "*.svg")
+                    "*.png", "*.jpg", "*.gif", "*.pdf", "*.zip", "*.svg")
 MAX_BYTES = 1_000_000
 # A line this long is a minified or generated bundle, not code anyone reads: swagger-ui's one-line bundle matched two
 # rules in KubeRay. Real source and data files, including a base64 private key, stay far below it.
@@ -69,8 +70,14 @@ def _override(rule_id: str, overrides: dict[str, Severity]) -> Severity | None:
     return None
 
 
+def _is_lock(path: str) -> bool:
+    return path.rsplit("/", 1)[-1].lower() in LOCKFILES
+
+
 def _excluded(path: str, extra: tuple[str, ...]) -> bool:
-    return any(fnmatch.fnmatch(path, pat) or fnmatch.fnmatch(path, f"*/{pat}") for pat in DEFAULT_EXCLUDES + extra)
+    # The dependency rules and trivy read uv.lock and the other formats in LOCKFILES; the rest (Cargo.lock) stay out.
+    defaults = tuple(p for p in DEFAULT_EXCLUDES if p != "*.lock") if _is_lock(path) else DEFAULT_EXCLUDES
+    return any(fnmatch.fnmatch(path, pat) or fnmatch.fnmatch(path, f"*/{pat}") for pat in defaults + extra)
 
 
 def _read(root: Path, path: str) -> str | None:
@@ -158,7 +165,10 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
         k = classify(path, text)
         file_kinds[path] = k
         file_lines[path] = text.splitlines()
-        findings.extend(rules_base.run_rules(path, text, k))
+        found = rules_base.run_rules(path, text, k)
+        if _is_lock(path):  # names there are packages: what follows `tokenizers =` is a version range, not a token
+            found = [f for f in found if f.rule_id != "ACR-SEC-002"]
+        findings.extend(found)
         findings.extend(_run_custom(custom_rules, path, file_lines[path]))
 
     timings["rules"] = time.perf_counter() - started
