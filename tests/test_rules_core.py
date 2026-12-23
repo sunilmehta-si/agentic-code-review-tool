@@ -21,6 +21,27 @@ class SecretCoreRules(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 2, unit)
 
 
+    # Built from parts so the repository's own pre-commit secret scan doesn't flag the fixtures.
+    VALUE = "Tr0ub4dor" + "&3xyz"
+
+    def test_a_password_under_a_quoted_key_an_annotation_or_a_go_assignment(self):
+        for path, line in (("config.json", '  "pass' + 'word": "%s",'), ("a.py", 'os.environ["API_' + 'KEY"] = "%s"'),
+                           ("a.go", 'api' + 'Token := "%s"'), ("a.py", 'pass' + 'word: str = "%s"'),
+                           ("a.ts", 'const api' + 'Key: string | undefined = "%s"'), ("a.rb", ':pass' + 'word => "%s"')):
+            self.assertEqual(ids(path, line % self.VALUE + "\n", set()), ["ACR-SEC-002"], line)
+
+    def test_a_setting_first_on_the_line_does_not_hide_the_password_after_it(self):
+        line = 'connect(token_name="ci-deploy", pass' + f'word="{self.VALUE}")\n'
+        self.assertEqual(ids("a.py", line, PY), ["ACR-SEC-002"])
+
+    def test_quoted_keys_that_hold_settings_masks_or_text_are_not_secrets(self):
+        for line in ('"tokenizer_class": "LlamaTokenizerFast"', '"token": "token_id:9707"', '"next_page_token": "67890fghij"',
+                     '"api_key": "sk-...xyz123"', '"@aws-sdk/token-providers": "3.1150.0"', '"tokensPerSecond": "Tokens/sec"',
+                     '"tokenExpired": "\u4ee4\u724c\u5df2\u8fc7\u671f\u8bf7\u91cd\u65b0"', "ok ? 'token.saved' : 'token.updateFailed'",
+                     "'image_pull_secrets': 'list[V1LocalObjectReference]'"):
+            self.assertEqual(ids("a.json", line + "\n", set()), [], line)
+
+
 class AppCoreRules(unittest.TestCase):
     def test_tls_verification_off(self):
         self.assertIn("ACR-APP-005", ids("a.py", "requests.get(url, verify=False)\n", PY))
