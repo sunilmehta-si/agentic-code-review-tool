@@ -58,8 +58,9 @@ def source_text(data: bytes) -> str:
     """A file's text with lines that end at "\\n" only. The rules number lines with str.splitlines(), and a form feed (the
     ^L page break of older C and Python files) or a Unicode line separator in a string put every finding after it on a
     wrong line, where the changed-line filter dropped it or kept another one."""
+    # utf-8-sig drops the byte order mark some Windows editors write; no pattern for a line that starts with FROM matched it.
     # A form feed is dropped, not spaced out: it often opens a line, and Python does not count it as indentation.
-    return OTHER_BREAKS.sub(lambda m: "" if m.group() == "\f" else " ", data.decode("utf-8", errors="replace"))
+    return OTHER_BREAKS.sub(lambda m: "" if m.group() == "\f" else " ", data.decode("utf-8-sig", errors="replace"))
 
 
 def in_work_tree(root: Path) -> bool:

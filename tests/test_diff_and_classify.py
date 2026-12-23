@@ -463,3 +463,16 @@ class OtherLineBreakTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             main(["review", "--root", str(root), "--no-scanners", "--format", "json", "--diff-file", patch])
         return [f["line"] for f in json.loads(out.getvalue())["findings"]]
+
+
+class ByteOrderMarkTests(unittest.TestCase):
+    def test_the_first_line_of_a_file_saved_with_a_byte_order_mark_is_read(self):
+        import subprocess
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        root = git_repo({"README.md": "x\n"})
+        (root / "Dockerfile").write_bytes(b"\xef\xbb\xbfFROM python:latest\nUSER 1000\n")
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        for mode in ({}, {"staged": True}, {"full": True}):
+            self.assertEqual([(f.rule_id, f.line) for f in review(root, use_scanners=False, **mode).findings], [("ACR-DOCKER-001", 1)], mode)
