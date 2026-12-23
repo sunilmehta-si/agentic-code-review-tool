@@ -5,7 +5,8 @@ import fnmatch
 import re
 from pathlib import Path
 
-APP_EXT = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
+APP_EXT = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+           ".ts": "typescript", ".tsx": "typescript", ".mts": "typescript", ".cts": "typescript",
            ".go": "go", ".java": "java", ".rb": "ruby", ".php": "php", ".cs": "csharp", ".rs": "rust", ".kt": "kotlin"}
 
 AI_IMPORT_HINTS = ("openai", "anthropic", "langchain", "llama_index", "llamaindex", "transformers", "vllm", "litellm",
@@ -18,7 +19,7 @@ def kinds(path: str, text: str) -> set[str]:
     p = Path(path)
     name, lower = p.name, path.lower()
     out: set[str] = set()
-    if name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".dockerfile") or name == "Containerfile":
+    if DOCKERFILE.fullmatch(name) and p.suffix != ".dockerignore":
         out.add("dockerfile")
     if lower.startswith(".github/workflows/") and p.suffix in (".yml", ".yaml"):
         out.add("github-actions")
@@ -92,6 +93,7 @@ def _imports_ai(text: str) -> bool:
     return bool(VERCEL_AI.search(text)) or any(_matches_hint(m, h) for m in _module_refs(text) for h in AI_IMPORT_HINTS)
 
 
+DOCKERFILE = re.compile(r"(Dockerfile|Containerfile)(\..+)?|.+\.[Dd]ockerfile")  # Dockerfile.gpu, api.Dockerfile, ...
 COMPOSE = re.compile(r"(docker-)?compose(\.[\w.-]+)?\.ya?ml")  # compose.yaml, docker-compose.prod.yml, ...
 # Files that pin exact dependency versions: what a CVE or a compromised release is checked against.
 LOCKFILES = {"uv.lock", "poetry.lock", "pipfile.lock", "pdm.lock", "package-lock.json", "npm-shrinkwrap.json"}

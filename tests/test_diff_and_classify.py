@@ -60,6 +60,15 @@ class AiImportDetectionTests(unittest.TestCase):
         for path, text in (("a.py", "import os as openai\n"), ("a.py", "from ai import rules\n"), ("a.py", "x = 'import openai'\n")):
             self.assertNotIn("ai-code", kinds(path, text), text)
 
+    def test_other_names_of_javascript_and_dockerfiles(self):
+        for path in ("server.mjs", "server.cjs"):
+            self.assertIn("lang:javascript", kinds(path, ""), path)
+        for path in ("server.mts", "server.cts"):
+            self.assertIn("lang:typescript", kinds(path, ""), path)
+        for path in ("api.Dockerfile", "Containerfile.dev", "docker/web.dockerfile"):
+            self.assertIn("dockerfile", kinds(path, ""), path)
+        self.assertNotIn("dockerfile", kinds("Dockerfile.dockerignore", ""))
+
 
 class StagedModeTests(unittest.TestCase):
     def test_only_staged_content_is_reviewed(self):
