@@ -7,20 +7,72 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
-from .base import line_matches, make, rule
+from .base import LINE_FILTERS, line_matches, make, rule
 
 TF = ["terraform"]
 SENSITIVE_PORTS = {22, 3389, 3306, 5432, 1433, 27017, 6379, 9200, 5601, 2375, 2376, 6443, 10250}
 OPEN_CIDR = re.compile(r"""(cidr_blocks|ipv6_cidr_blocks|source_ranges|source_address_prefix(es)?|cidr_ipv4)\s*=\s*\[?\s*["'](0\.0\.0\.0/0|::/0|\*|Internet)["']""")
 
 
+STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+HEREDOC = re.compile(r"<<[-~]?\s*\"?([A-Za-z_]\w*)\"?\s*$")
+TOKEN = re.compile(STRING.pattern + r"|/\*|#|//")
+
+
+def _code(lines: list[str]) -> tuple[list[str], set[int]]:
+    """The lines without their comments, and the numbers of the lines inside a heredoc, whose text is left as it is (a
+    policy's JSON, a start-up script)."""
+    out, heredoc, inside, end = [], set(), False, None
+    for i, line in enumerate(lines, start=1):
+        if end is not None:
+            heredoc.add(i)
+            out.append(line)
+            end = None if line.strip() == end else end
+            continue
+        kept, pos = "", 0
+        while pos < len(line):
+            if inside:                                       # /* ... */ may close on a later line
+                close = line.find("*/", pos)
+                inside, pos = close < 0, len(line) if close < 0 else close + 2
+                continue
+            m = TOKEN.search(line, pos)
+            if m is None or m.group(0) in ("#", "//"):
+                kept += line[pos:m.start() if m else None]
+                break
+            inside = m.group(0) == "/*"
+            kept += line[pos:m.start() if inside else m.end()]
+            pos = m.end()
+        out.append(kept)
+        if (m := HEREDOC.search(kept)):
+            end = m.group(1)
+    return out, heredoc
+
+
+def _commented(lines: list[str]) -> set[int]:
+    """The lines that hold only a comment: a rule does not report a setting inside /* ... */."""
+    code, _heredoc = _code(lines)
+    return {i for i, (raw, kept) in enumerate(zip(lines, code), start=1) if raw.strip() and not kept.strip()}
+
+
+LINE_FILTERS["terraform"] = _commented
+
+
+def _balance(line: str) -> int:
+    """How many blocks a line opens, less those it closes. A brace in a string is text."""
+    line = STRING.sub("", line)
+    return line.count("{") - line.count("}")
+
+
 def _blocks(lines: list[str]):
     """Yield (start_line, end_line, header) for each top-level block."""
+    code, heredoc = _code(lines)
     depth, start, header = 0, None, ""
-    for i, line in enumerate(lines, start=1):
+    for i, line in enumerate(code, start=1):
+        if i in heredoc:
+            continue
         if depth == 0 and re.match(r'^\s*(resource|module|data)\s+"', line):
             start, header = i, line.strip()
-        depth += line.count("{") - line.count("}")
+        depth = max(depth + _balance(line), 0)
         if start is not None and depth == 0:
             yield start, i, header
             start = None

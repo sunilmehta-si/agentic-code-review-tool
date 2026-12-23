@@ -44,3 +44,19 @@ class GceDefaultAccount(unittest.TestCase):
         own = '  service_account {\n    email  = google_service_account.web.email\n    scopes = ["cloud-platform"]\n  }\n'
         narrow = '  service_account {\n    scopes = ["logging-write", "monitoring-write"]\n  }\n'
         self.assertEqual(found(self.vm(own), "ACR-TF-016") + found(self.vm(narrow), "ACR-TF-016"), [])
+
+
+class BlocksAndComments(unittest.TestCase):
+    KEY = 'resource "aws_iam_access_key" "x" {\n  user = "a"\n}\n'
+
+    def test_a_brace_in_a_comment_or_a_string_does_not_hide_the_blocks_after_it(self):
+        for before in ("# see variables.tf {\n", 'locals {\n  open = "{" // {\n}\n', "/* resource \"x\" \"y\" {\n*/\n",
+                       'resource "null_resource" "a" {\n  triggers = "a}"\n  user_data = <<-EOT\n    if x; then {\n  EOT\n}\n'):
+            found_ = found(before + self.KEY, "ACR-TF-015")
+            self.assertEqual([line for line, _ in found_], [before.count("\n") + 1], before)
+
+    def test_a_setting_inside_a_block_comment_is_not_in_use(self):
+        src = 'resource "aws_db_instance" "x" {\n  /*\n  publicly_accessible = true\n  */\n}\n'
+        self.assertEqual(found(src, "ACR-TF-002"), [])
+        src = 'resource "aws_db_instance" "x" {\n  /* for the demo */ publicly_accessible = true\n}\n'
+        self.assertEqual(found(src, "ACR-TF-002"), [(2, "")])
