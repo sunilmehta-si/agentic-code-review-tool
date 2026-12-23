@@ -502,7 +502,11 @@ def exposed_service(path, text, lines):
     info = exposed_service.info
     for doc in _docs(text, {"Service"}):
         spec = _map(doc.get("spec"))
-        if spec.get("type") not in ("LoadBalancer", "NodePort") or spec.get("loadBalancerSourceRanges"):
+        if spec.get("type") not in ("LoadBalancer", "NodePort"):
+            continue
+        # Source ranges restrict who gets in, unless one of them is everyone.
+        ranges = {r.strip() for r in _strings(spec.get("loadBalancerSourceRanges"))}
+        if ranges and not ranges & {"0.0.0.0/0", "::/0"}:
             continue
         for port in map(_map, _seq(spec.get("ports"))):
             nums = {p for p in (port.get("port"), port.get("targetPort")) if isinstance(p, int)}

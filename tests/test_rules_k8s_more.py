@@ -280,3 +280,13 @@ class ImagePinTests(unittest.TestCase):
         self.assertEqual(self.found(policy), [])
         pod = "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - name: a\n    image: nginx\n"
         self.assertEqual([line for line, _ in self.found(policy + "---\n" + pod)], [13])
+
+
+class ExposedServiceSourceRanges(unittest.TestCase):
+    def test_a_range_that_admits_everyone_restricts_nobody(self):
+        def svc(ranges):
+            return ("apiVersion: v1\nkind: Service\nmetadata:\n  name: ray\nspec:\n  type: LoadBalancer\n"
+                    f"  loadBalancerSourceRanges: {ranges}\n  ports:\n  - port: 8265\n")
+        for ranges in ("[0.0.0.0/0]", "[10.0.0.0/8, 0.0.0.0/0]", "['::/0']", "[]"):
+            self.assertIn("ACR-K8S-017", ids("svc.yaml", svc(ranges), K8S), ranges)
+        self.assertNotIn("ACR-K8S-017", ids("svc.yaml", svc("[10.0.0.0/8, 203.0.113.0/24]"), K8S))
