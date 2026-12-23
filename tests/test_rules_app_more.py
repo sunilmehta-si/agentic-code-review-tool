@@ -1,5 +1,6 @@
 import unittest
 
+from agentic_code_review.rules.base import run_rules
 from tests.helpers import ids
 
 
@@ -47,3 +48,23 @@ class JavaScriptExec(unittest.TestCase):
 
     def test_pythons_exec_is_not_a_shell(self):
         self.assertEqual(ids("a.py", "exec('x = ' + src)\n", {"app", "lang:python"}), ["ACR-APP-003"])
+
+
+class Deserialisation(unittest.TestCase):
+    def lines(self, src):
+        return [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-004"]
+
+    def test_the_argument_that_decides_is_read_past_a_nested_call_or_a_line_break(self):
+        for src in ("yaml.load(open(p), Loader=yaml.SafeLoader)\n", "yaml.load(f.read(), yaml.CSafeLoader)\n",
+                    "cfg = yaml.load(\n    f,\n    Loader=yaml.SafeLoader,\n)\n", "yaml.load(s, Loader=yaml.BaseLoader)\n",
+                    "np.load(os.path.join(d, 'x.npy'), allow_pickle=False)\n"):
+            self.assertEqual(self.lines(src), [], src)
+        for src in ("yaml.load(open(p))\n", "yaml.load(open(p), Loader=yaml.Loader)\n", "np.load(os.path.join(d, n), allow_pickle=True)\n",
+                    "np.load(\n    path,\n    allow_pickle=True,\n)\n"):
+            self.assertEqual(self.lines(src), [1], src)
+
+    def test_ruamels_own_loader_is_safe_unless_told_otherwise(self):
+        head = "from ruamel.yaml import YAML\n"
+        self.assertEqual(self.lines(head + "yaml = YAML()\ndata = yaml.load(f)\n"), [])
+        self.assertEqual(self.lines(head + "yaml = YAML(typ='safe')\ndata = yaml.load(f)\n"), [])
+        self.assertEqual(self.lines(head + "yaml = YAML(typ='unsafe')\ndata = yaml.load(f)\n"), [3])

@@ -97,10 +97,25 @@ def _rebound_builtins(text: str) -> set[str]:
           "safetensors or ONNX over pickle-based joblib/.pkl files.",
       references=["https://cwe.mitre.org/data/definitions/502.html"])
 def unsafe_deserialise(path, text, lines):
-    pat = re.compile(r"\b(pickle|cPickle|dill|shelve)\.(loads?|Unpickler)\(|\byaml\.load\((?![^)]*SafeLoader)|\byaml\.unsafe_load\("
-                     # joblib, pandas and numpy pickles run arbitrary code on load as well
-                     r"|\bjoblib\.load\(|\b(pd|pandas)\.read_pickle\(|\b(np|numpy)\.load\([^)]*allow_pickle\s*=\s*True")
+    pat = re.compile(r"\b(pickle|cPickle|dill|shelve)\.(loads?|Unpickler)\(|\byaml\.unsafe_load\("
+                     # joblib and pandas pickles run arbitrary code on load as well
+                     r"|\bjoblib\.load\(|\b(pd|pandas)\.read_pickle\(")
     yield from line_matches(unsafe_deserialise.info, path, lines, pat)
+    # These two depend on an argument, which can come after a nested call or on a later line: yaml.load(open(p), Loader=...)
+    spans = []
+    for m in re.finditer(r"\byaml\.load\(|\b(np|numpy)\.load\(", text):
+        args = _bracketed(text, m.start(), "(", ")")
+        if m.group(1):
+            unsafe = re.search(r"\ballow_pickle\s*=\s*True\b", args)
+        else:
+            # ruamel.yaml's `yaml = YAML()` is safe or round-trip unless told otherwise, and its load takes no Loader
+            unsafe = not re.search(r"SafeLoader|BaseLoader", args) and not RUAMEL.search(text)
+        if unsafe:
+            spans.append(m.start())
+    yield from _report_spans(unsafe_deserialise.info, path, text, lines, spans, "")
+
+
+RUAMEL = re.compile(r"""^\s*yaml\s*=\s*(\w+\.)*YAML\((?![^)\n]*["']unsafe["'])""", re.M)
 
 
 @rule("ACR-APP-005", "TLS certificate verification disabled", Severity.MEDIUM, "app-security", PY + JS + GO,
