@@ -74,3 +74,19 @@ class ComposeImagePin(unittest.TestCase):
     def test_an_anchored_image_is_read_after_the_anchor(self):
         src = ("services:\n  a:\n    image: &app apache/airflow:3.1.0\n  b:\n    image: *app\n  c:\n    image: &db postgres\n")
         self.assertEqual(self.found(src), [(7, "Image 'postgres' can change between pulls.")])
+
+
+class ComposeHostMount(unittest.TestCase):
+    def found(self, body):
+        return "ACR-COMPOSE-002" in ids("compose.yaml", service(body), C)
+
+    def test_a_path_alone_is_in_the_container_not_on_the_host(self):
+        for body in ("    volumes:\n      - /home\n", "    tmpfs:\n      - /root\n", "    command:\n      - ls\n      - /\n",
+                     "    volumes:\n      - /etc/localtime:/etc/localtime:ro\n      - ${DATA:-./data}:/data\n"):
+            self.assertFalse(self.found(body), body)
+
+    def test_the_socket_or_a_host_directory_in_any_spelling(self):
+        for body in ("    volumes:\n      - ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock\n",
+                     "    volumes:\n      - \"/etc/:/host/etc:ro\"\n", "    volumes:\n      - /:/host\n",
+                     "    volumes:\n      - source: /  # the whole node\n        target: /host\n        type: bind\n"):
+            self.assertTrue(self.found(body), body)

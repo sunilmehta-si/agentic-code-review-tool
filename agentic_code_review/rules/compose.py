@@ -26,8 +26,11 @@ def compose_privileged(path, text, lines):
           "and a socket proxy with an allow-list if a tool truly needs the Docker API.",
       references=["https://docs.docker.com/engine/security/#docker-daemon-attack-surface"])
 def compose_host_mount(path, text, lines):
-    host = r"(/var/run/docker\.sock|/run/docker\.sock|/run/containerd/containerd\.sock|/|/etc|/root|/home|/proc|/sys)"
-    pat = re.compile(rf"""^\s*-\s*['"]?{host}(:|['"]?\s*$)|^\s*source\s*:\s*['"]?{host}['"]?\s*$""")
+    host = r"(/|(/var/run/docker\.sock|/run/docker\.sock|/run/containerd/containerd\.sock|/etc|/root|/home|/proc|/sys)/?)"
+    # The source may be a variable's default: ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock.
+    host = rf"""['"]?(\$\{{\w+:?-{host}\}}|{host})"""
+    # source:target. A path alone is a place in the container (an anonymous volume, a tmpfs), not on the host.
+    pat = re.compile(rf"""^\s*-\s*{host}:|^\s*(-\s+)?source\s*:\s*{host}['"]?\s*(#.*)?$""")
     yield from line_matches(compose_host_mount.info, path, lines, pat)
 
 
