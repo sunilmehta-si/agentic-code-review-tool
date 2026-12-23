@@ -289,15 +289,21 @@ def plugin_unpinned(path, text, lines):
     for entry in _plugins(text):
         name = str(entry.get("name", "?"))
         source = entry.get("source")
+        # A path inside the marketplace's own repository ships at the marketplace's commit; there is nothing to pin.
+        if isinstance(source, str) and re.match(r"\.{1,2}(/|$)", source):
+            continue
         if isinstance(source, dict):
-            if source.get("type") == "local" or source.get("path"):
+            # a path beside a url or repo is a directory of that other repository (git-subdir), not a local plugin
+            if source.get("type") == "local" or (source.get("path") and not (source.get("url") or source.get("repo"))):
                 continue
             ref = str(source.get("sha") or source.get("ref") or source.get("commit") or "")
             where = public_url(str(source.get("url") or source.get("repo") or "its repository"))
         else:
             ref, where = "", str(source or "its repository")
         if not COMMIT_SHA.match(ref):
-            yield make(info, path, find_line(lines, f'"{name}"'), f"'{name}' is fetched from {where} at {ref or 'whatever the default branch holds'}.")
+            # from "plugins" on: the marketplace often shares its first plugin's name
+            at = find_line(lines, f'"{name}"', find_line(lines, '"plugins"'))
+            yield make(info, path, at, f"'{name}' is fetched from {where} at {ref or 'whatever the default branch holds'}.")
 
 
 def _hook_commands(text: str):

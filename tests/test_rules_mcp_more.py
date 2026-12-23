@@ -89,6 +89,21 @@ class McpPlainHttp(unittest.TestCase):
             self.assertEqual(self.found(**{key: "http://mcp.corp/sse"}), [4], key)
 
 
+class MarketplaceSources(unittest.TestCase):
+    def found(self, source):
+        doc = json.dumps({"name": "acme", "plugins": [{"name": "acme", "source": source}]}, indent=2)
+        return [f.line for f in run_rules(".claude-plugin/marketplace.json", doc, {"agent-plugin"}) if f.rule_id == "ACR-AI-016"]
+
+    def test_a_plugin_in_the_marketplaces_own_repository_needs_no_pin(self):
+        for source in ("./plugins/acme", "./", {"type": "local", "path": "./plugins/acme"}, {"path": "plugins/acme"}):
+            self.assertEqual(self.found(source), [], source)
+
+    def test_a_directory_of_another_repository_does(self):
+        source = {"source": "git-subdir", "url": "https://github.com/acme/tools.git", "path": "plugins/acme"}
+        self.assertEqual(self.found(source), [5])                    # the entry, not the marketplace's own name on line 2
+        self.assertEqual(self.found(source | {"sha": "d" * 40}), [])
+
+
 class McpHostAccess(unittest.TestCase):
     IMAGE = "ghcr.io/github/github-mcp-server@sha256:" + "a" * 64
 
