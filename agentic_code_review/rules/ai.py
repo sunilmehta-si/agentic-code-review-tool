@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
-from .app import _bracketed
+from .app import _bracketed, _python_strings, _report_spans
 from .base import is_test, line_matches, make, rule
 
 AI = ["ai-code"]
@@ -56,14 +56,24 @@ def model_supply_chain(path, text, lines):
         return
     info = model_supply_chain.info
     remote = re.compile(r"trust_remote_code\s*=\s*True")
-    torch_load = re.compile(r"\btorch\.load\((?![^)]*weights_only\s*=\s*True)")
     yield from line_matches(info, path, lines, remote)
-    yield from line_matches(info, path, lines, torch_load)
-    unpinned = re.compile(r"\.from_pretrained\((?![^)]*revision\s*=)")
-    for i, line in enumerate(lines, start=1):
-        if unpinned.search(line) and ")" in line:
-            yield make(info, path, i, "Model is not pinned to a revision, so a changed upstream repo changes your code.",
-                       severity=Severity.LOW)
+    strings = _python_strings(text) if path.endswith(".py") else []
+    for m in re.finditer(r"\b(torch)\.load\(|\.from_pretrained\(", text):
+        if any(a <= m.start() < b for a, b in strings):
+            continue                                       # a docstring that mentions the call
+        # the whole call: the argument can follow a nested call, torch.load(os.path.join(d, f), weights_only=True), or sit
+        # on a later line
+        args = _bracketed(text, m.start(), "(", ")")
+        if m.group(1):
+            if not re.search(r"\bweights_only\s*=\s*True\b", args):
+                yield from _report_spans(info, path, text, lines, [m.start()], "")
+        # only a call on one line, as before: the long ones often load a path the program downloaded itself. **kwargs may
+        # carry the revision; don't guess
+        elif not re.search(r"\brevision\s*[=:]|\*\*|\n", args):
+            for f in _report_spans(info, path, text, lines, [m.start()],
+                                   "Model is not pinned to a revision, so a changed upstream repo changes your code."):
+                f.severity = Severity.LOW
+                yield f
 
 
 @rule("ACR-AI-005", "LLM call without an output-token limit (LLM10 Unbounded Consumption)", Severity.MEDIUM, "ai-security", AI,

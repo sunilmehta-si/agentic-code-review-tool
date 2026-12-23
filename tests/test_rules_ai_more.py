@@ -80,3 +80,24 @@ class PromptLogging(unittest.TestCase):
             self.assertFalse(self.found(line), line)
         for line in ("console.log('messages sent')", "console.log(`prompt of ${prompt.length}`)"):
             self.assertFalse(self.found(line, "a.js"), line)
+
+
+class ModelLoading(unittest.TestCase):
+    AI = {"app", "ai-code", "lang:python"}
+
+    def lines(self, src):
+        return [f.line for f in run_rules("load.py", src, self.AI) if f.rule_id == "ACR-AI-004"]
+
+    def test_the_argument_that_makes_a_load_safe_is_found_anywhere_in_the_call(self):
+        for src in ("torch.load(os.path.join(d, 'model.pt'), weights_only=True)\n",
+                    "state = torch.load(\n    path,\n    map_location=dev(),\n    weights_only=True,\n)\n",
+                    "AutoModel.from_pretrained(str(name), revision=SHA)\n", "AutoModel.from_pretrained(\n    name,\n    revision=SHA,\n)\n"):
+            self.assertEqual(self.lines(src), [], src)
+        for src in ("torch.load(os.path.join(d, 'model.pt'))\n", "torch.load(\n    path,\n    weights_only=False,\n)\n",
+                    "AutoModel.from_pretrained(str(name), dtype='auto')\n"):
+            self.assertEqual(self.lines(src), [1], src)
+
+    def test_forwarded_arguments_docstrings_and_comments_are_not_unpinned_models(self):
+        for src in ("AutoModel.from_pretrained(**model_args)\n", "def f():\n    \"\"\"Calls AutoTokenizer.from_pretrained(name) lazily.\"\"\"\n",
+                    "# model = AutoModel.from_pretrained('org/m')\n"):
+            self.assertEqual(self.lines(src), [], src)
