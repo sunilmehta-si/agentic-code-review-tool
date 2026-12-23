@@ -58,7 +58,7 @@ def shell_injection(path, text, lines):
 @rule("ACR-APP-003", "Dynamic code execution", Severity.HIGH, "app-security", PY + JS,
       fix="Remove eval/exec/new Function. Parse data with a real parser (json.loads, ast.literal_eval) instead.")
 def dynamic_exec(path, text, lines):
-    pat = re.compile(r"(?<![\w.])(eval|exec)\(|\bnew Function\(")
+    pat = re.compile(r"(?<![\w.])(?<!\bdef )(eval|exec)\(")
     if not path.endswith((".py", ".pyi")):
         # JavaScript has no exec: a bare one is child_process's, which starts a program and is ACR-APP-002's to judge
         yield from line_matches(dynamic_exec.info, path, lines, re.compile(r"(?<![\w.$])eval\(|\bnew Function\("))
@@ -82,13 +82,15 @@ def dynamic_exec(path, text, lines):
 
 
 def _rebound_builtins(text: str) -> set[str]:
-    """`eval` and `exec` when the file imports, defines or assigns a name of its own, so a bare call is not the builtin."""
-    names: set[str] = set()
-    for m in re.finditer(r"^\s*(?:async\s+)?def\s+(eval|exec)\b|^\s*(eval|exec)\s*=[^=]|^\s*(?:import|from)\s[^\n(]*\b(eval|exec)\b",
-                         text, re.MULTILINE):
-        names.add(next(g for g in m.groups() if g))
-    for block in re.findall(r"^\s*from\s+[\w.]+\s+import\s*\(([^)]*)\)", text, re.MULTILINE):
-        names |= {n for n in re.findall(r"\b(eval|exec)\b", block)}
+    """`eval` and `exec` when the file imports, defines or assigns a name of its own, so a bare call is not the builtin.
+    A method of that name is only reached through its object, and `from pkg.eval import run` binds run."""
+    names = {m.group(1) or m.group(2) for m in
+             re.finditer(r"^(?![ \t]+(?:async\s+)?def\s+\w+\s*\(\s*(?:self|cls)\b)[ \t]*(?:async\s+)?def\s+(eval|exec)\b"
+                         r"|^\s*(eval|exec)\s*=[^=]", text, re.MULTILINE)}
+    for m in re.finditer(r"^\s*(?:from\s+[\w.]+\s+)?import\s*(\([^)]*\)|(?:[^\n\\]|\\.)*)", text, re.MULTILINE | re.DOTALL):
+        for item in re.sub(r"#[^\n]*|[()\\]", "", m.group(1)).split(","):
+            bound = item.split(";")[0].split()             # name, or name as other
+            names |= {"eval", "exec"} & set(bound[-1:])
     return names
 
 

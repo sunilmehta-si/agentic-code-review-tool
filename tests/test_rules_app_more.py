@@ -68,3 +68,18 @@ class Deserialisation(unittest.TestCase):
         self.assertEqual(self.lines(head + "yaml = YAML()\ndata = yaml.load(f)\n"), [])
         self.assertEqual(self.lines(head + "yaml = YAML(typ='safe')\ndata = yaml.load(f)\n"), [])
         self.assertEqual(self.lines(head + "yaml = YAML(typ='unsafe')\ndata = yaml.load(f)\n"), [3])
+
+
+class RebindingEval(unittest.TestCase):
+    def reported(self, src):
+        return "ACR-APP-003" in ids("a.py", src, {"app", "lang:python"})
+
+    def test_a_method_a_module_or_a_comment_of_that_name_leaves_the_builtin(self):
+        for head in ("class Model:\n    def eval(self):\n        pass\n", "class Pod:\n    n = 1\n\n    async def eval(\n        self, cmd):\n        pass\n",
+                     "from metrics.eval import run\n", "import os  # for eval below\n", "from tools import eval as score\n"):
+            self.assertTrue(self.reported(head + "eval(request.args['q'])\n"), head)
+
+    def test_a_name_of_the_files_own_is_not_the_builtin(self):
+        for head in ("from tools import (\n    a,  # the runner\n    eval,\n)\n", "from tools import a, \\\n    eval\n", "import eval\n",
+                     "from tools import score as eval\n", "def eval(params):\n    pass\n"):
+            self.assertFalse(self.reported(head + "eval(task)\n"), head)
