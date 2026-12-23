@@ -375,3 +375,25 @@ class GitDiffSettingsTests(unittest.TestCase):
         # the same letter on both sides is a directory of that name (diff.noprefix)
         files = parse_unified_diff("diff --git w/app.py w/app.py\n" + body.format("w/app.py"))
         self.assertEqual(list(files), ["w/app.py"])
+
+
+class GitAttributesTests(unittest.TestCase):
+    def test_a_source_file_marked_binary_is_still_reviewed(self):
+        import subprocess
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        root = git_repo({"app.py": "x = 1\n", "weights.bin": "x\n"})
+        git = lambda *a: subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)  # noqa: E731
+        git("branch", "-m", "main")
+        git("checkout", "-qb", "feature")
+        (root / ".gitattributes").write_text("*.py -diff\n")
+        (root / "app.py").write_text("x = 1\nos.system(cmd)\n")
+        (root / "weights.bin").write_bytes(b"\x00\x01\n@@ -1 +1 @@\n+x\n")
+        git("add", ".")
+        for mode in ({}, {"staged": True}):
+            result = review(root, use_scanners=False, **mode)
+            self.assertEqual([(f.path, f.line) for f in result.findings], [("app.py", 2)], mode)
+            self.assertEqual(result.skipped, ["weights.bin"], mode)
+        git("commit", "-qm", "feature")
+        self.assertEqual([(f.path, f.line) for f in review(root, base="main", use_scanners=False).findings], [("app.py", 2)])

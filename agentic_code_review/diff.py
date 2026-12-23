@@ -22,6 +22,10 @@ MNEMONIC = re.compile(r'^diff --git "?([ciow])/.* "?(?!\1)([ciow])/')
 # an external diff or a textconv filter prints something other than the file's own lines.
 DIFF = ("diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
         "--diff-filter=ACMR")
+# --text for the diff the changed lines are read from: a `*.py -diff` or `binary` line in .gitattributes, which a pull
+# request can add itself, otherwise prints "Binary files differ" and the file's changes go unreviewed. Files that really
+# are binary are told apart by their content later, and listed as skipped.
+LINES = (*DIFF, "--text", "-U0")
 
 
 class NotARepository(RuntimeError):
@@ -98,17 +102,17 @@ def parse_unified_diff(text: str) -> dict[str, ChangedFile]:
     return files
 
 
-def _range_diff(root: Path, base: str, head: str | None, context: str) -> str:
+def _range_diff(root: Path, base: str, head: str | None, options: tuple[str, ...]) -> str:
     """base...head (what the PR adds since it branched). Shallow CI clones often lack the merge base; then fall back
     to base..head, which can also show changes made on the base branch, and say so."""
     try:
-        return _git(root, *DIFF, context, f"{base}...{head or 'HEAD'}")
+        return _git(root, *options, f"{base}...{head or 'HEAD'}")
     except subprocess.CalledProcessError as exc:
         if "merge base" not in (exc.stderr or ""):
             raise
     print(f"acr: no merge base between {base} and {head or 'HEAD'} (shallow clone?); comparing the two commits directly. "
           "Fetch more history (fetch-depth: 0) for an exact PR diff.", file=sys.stderr)
-    return _git(root, *DIFF, context, base, head or "HEAD")
+    return _git(root, *options, base, head or "HEAD")
 
 
 def changed_files(root: Path, base: str | None, head: str | None, staged: bool = False) -> dict[str, ChangedFile]:
@@ -120,10 +124,10 @@ def changed_files(root: Path, base: str | None, head: str | None, staged: bool =
 
 def _changed_files(root: Path, base: str | None, head: str | None, staged: bool) -> dict[str, ChangedFile]:
     if staged:
-        return parse_unified_diff(_git(root, *DIFF, "--cached", "-U0"))
+        return parse_unified_diff(_git(root, *LINES, "--cached"))
     if base:
-        return parse_unified_diff(_range_diff(root, base, head, "-U0"))
-    files = parse_unified_diff(_git(root, *DIFF, "-U0", "HEAD"))
+        return parse_unified_diff(_range_diff(root, base, head, LINES))
+    files = parse_unified_diff(_git(root, *LINES, "HEAD"))
     # Untracked files count as fully added in workspace mode.
     for path in map(unquote, _git(root, "ls-files", "--others", "--exclude-standard").splitlines()):
         p = root / path
@@ -180,7 +184,7 @@ def unified_text(root: Path, base: str | None, head: str | None, staged: bool = 
     if staged:
         return _git(root, *DIFF, "--cached", "-U3")
     if base:
-        return _range_diff(root, base, head, "-U3")
+        return _range_diff(root, base, head, (*DIFF, "-U3"))
     text = _git(root, *DIFF, "-U3", "HEAD")
     for path in map(unquote, _git(root, "ls-files", "--others", "--exclude-standard").splitlines()):
         p = root / path
