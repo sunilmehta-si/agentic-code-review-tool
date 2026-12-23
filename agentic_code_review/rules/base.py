@@ -14,30 +14,37 @@ from typing import Callable, Iterable
 from ..models import Finding, Severity
 
 IGNORE_MARKER = "acr:ignore"
-IGNORE_SCOPED = re.compile(r"acr:ignore\[([^\]]*)\]")
-IGNORE_UNTIL = re.compile(r"acr:ignore(?:\[[^\]]*\])?\s+until=(\d{4}-\d{2}-\d{2})\b")
+# One marker: its scope, and the rest of the line up to the next marker, where a reason and the date go. A scope whose
+# closing bracket is missing is still a scope, not a bare marker for every rule.
+MARKER = re.compile(r"acr:ignore(?:\[([^\]]*)\]?)?((?:(?!acr:ignore).)*)")
+UNTIL = re.compile(r"\buntil=([\w/-]*)")
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def _covers(text: str, rule_id: str) -> bool:
+def _markers(text: str, rule_id: str) -> list[str | None]:
+    """The `until=` text (None without one) of each marker on the line that covers `rule_id`."""
     if IGNORE_MARKER not in text:
-        return False
-    scoped = IGNORE_SCOPED.findall(text)
-    if not scoped:
-        return True
-    wanted = [p.strip().upper() for group in scoped for p in group.split(",") if p.strip()]
-    return any(fnmatch.fnmatchcase(rule_id.upper(), pat) for pat in wanted)
+        return []
+    found = [m.groups() for m in MARKER.finditer(text)]
+    if any(scope is not None for scope, _ in found):  # beside a scoped marker, a bare one is prose about it
+        found = [(scope, rest) for scope, rest in found if scope is not None
+                 and any(fnmatch.fnmatchcase(rule_id.upper(), p.strip().upper()) for p in scope.split(",") if p.strip())]
+    return [m.group(1) if (m := UNTIL.search(rest)) else None for _, rest in found]
+
+
+def _date(until: str) -> datetime.date | None:
+    try:
+        return datetime.date.fromisoformat(until) if ISO_DATE.fullmatch(until) else None
+    except ValueError:
+        return None
 
 
 def expired_on(text: str, rule_id: str, today: datetime.date | None = None) -> str | None:
-    """The `until=` date of a marker covering `rule_id` if that date has passed, else None."""
-    m = IGNORE_UNTIL.search(text)
-    if not m or not _covers(text, rule_id):
-        return None
-    try:
-        until = datetime.date.fromisoformat(m.group(1))
-    except ValueError:
-        return None
-    return m.group(1) if (today or datetime.date.today()) > until else None
+    """The `until=` date of a marker covering `rule_id` if that date has passed or cannot be read, else None."""
+    today = today or datetime.date.today()
+    dates = _markers(text, rule_id)
+    lapsed = [d for d in dates if d is not None and ((day := _date(d)) is None or today > day)]
+    return lapsed[0] if lapsed and len(lapsed) == len(dates) else None
 
 
 # The other tools' markers. A line that carries gosec's `//nolint:gosec` or `// #nosec`, or bandit's `# nosec`, records a
@@ -59,10 +66,10 @@ def ignored(text: str, rule_id: str, today: datetime.date | None = None) -> bool
 
     A bare `acr:ignore` silences every rule on the line; `acr:ignore[ACR-AI-005, semgrep:*]`
     silences only the listed rule ids or globs, so other problems on the same line still show.
-    Adding `until=YYYY-MM-DD` makes the suppression lapse after that date. gosec's and bandit's own markers
+    Adding `until=YYYY-MM-DD` makes the suppression lapse after that date; a date that cannot be read never held. gosec's and bandit's own markers
     count for the rules they cover too (see GOSEC_RULES and BANDIT_RULES).
     """
-    return (_covers(text, rule_id) and expired_on(text, rule_id, today) is None) or _acknowledged(text, rule_id)
+    return (bool(_markers(text, rule_id)) and expired_on(text, rule_id, today) is None) or _acknowledged(text, rule_id)
 
 
 def suppressed(lines: list[str], f: Finding) -> bool:
@@ -73,8 +80,9 @@ def suppressed(lines: list[str], f: Finding) -> bool:
     if ignored(text, f.rule_id):
         return True
     lapsed = expired_on(text, f.rule_id)
-    if lapsed:
-        f.detail = (f.detail + f" The acr:ignore on this line expired on {lapsed}.").strip()
+    if lapsed is not None:
+        why = f"expired on {lapsed}" if _date(lapsed) else f"has a date that cannot be read (until={lapsed}; use YYYY-MM-DD)"
+        f.detail = (f.detail + f" The acr:ignore on this line {why}.").strip()
     return False
 
 

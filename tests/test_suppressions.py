@@ -84,6 +84,23 @@ class ExpiringSuppressionTests(unittest.TestCase):
         self.assertIn("expired on 2020-01-01", found[0].detail)
         self.assertEqual(ids("a.py", "cfg = yaml.load(fh)  # acr:ignore[ACR-APP-004] until=2999-01-01\n", PY), [])
 
+    def test_a_date_that_cannot_be_read_does_not_silence_the_line_for_good(self):
+        from agentic_code_review.rules import base
+        for date in ("2026-13-45", "2999-1-5", "31/12/2999", ""):
+            found = base.run_rules("a.py", f"cfg = yaml.load(fh)  # acr:ignore[ACR-APP-004] until={date}\n", PY)
+            self.assertEqual([f.rule_id for f in found], ["ACR-APP-004"], date)
+            self.assertIn("YYYY-MM-DD", found[0].detail)
+
+    def test_the_date_counts_with_a_reason_before_it_and_for_its_own_marker_only(self):
+        self.assertFalse(ignored("x  # acr:ignore[ACR-APP-004] vendor fix due, until=2020-01-01", "ACR-APP-004"))
+        self.assertTrue(ignored("x  # acr:ignore vendor fix due until=2999-01-01.", "ACR-APP-004"))
+        two = "x  # acr:ignore[ACR-APP-004] until=2020-01-01 acr:ignore[ACR-APP-002]"
+        self.assertEqual([ignored(two, r) for r in ("ACR-APP-004", "ACR-APP-002")], [False, True])
+
+    def test_a_scope_that_is_not_closed_does_not_silence_every_rule(self):
+        line = "x  # acr:ignore[ACR-APP-004"
+        self.assertEqual([ignored(line, r) for r in ("ACR-APP-004", "ACR-APP-002")], [True, False])
+
 
 GO = {"app", "lang:go"}
 
