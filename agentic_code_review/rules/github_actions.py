@@ -339,7 +339,12 @@ def docker_action_pin(path, text, lines):
 GITHUB_HOSTS = re.compile(r"https?://([\w.-]+\.)?(github\.com|githubusercontent\.com|githubassets\.com|github\.io|ghcr\.io|pkg\.github\.com|npm\.pkg\.github\.com)(/|\s|$|\")")
 NETWORK_CMD = re.compile(r"\b(curl|wget|nc|ncat|socat|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b", re.I)
 SECRET_REF = re.compile(r"\$\{\{\s*secrets\.|\$\{?(GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN)\b", re.I)
-ENV_DUMP = re.compile(r"\b(env|printenv|set)\b[^|\n]*\|\s*[^|\n]*\b(curl|wget|nc|ncat|socat|base64)\b")
+# env, printenv or set as a command of its own, its output piped (through sort or grep, say) into one of these. With
+# arguments they do something else: set -euo pipefail, env NAME=value command, printenv HOME.
+ENV_DUMP = re.compile(r"(?:^|[;&|({`\"']|\brun\s*:)\s*(?:sudo\s+)?(?:env|printenv|set)\s*(?:(?:-0|--null|2>\S+)\s*)?\|(?:[^\n;&]*\|)?"
+                      r"\s*(?:sudo\s+)?(?:\S*/)?(?:curl|wget|nc|ncat|socat|base64)\b")
+# The API and server addresses GitHub sets for every job, and the same in expressions.
+GITHUB_URL_VAR = re.compile(r"\$\{?(GITHUB_API_URL|GITHUB_SERVER_URL|GITHUB_GRAPHQL_URL)\b|\$\{\{\s*github\.(api_url|server_url|graphql_url)\b")
 
 
 @rule("ACR-GHA-014", "Secret sent to an external host from a workflow step", Severity.CRITICAL, "ci-cd", GHA,
@@ -360,7 +365,7 @@ def secret_exfil(path, text, lines):
             continue
         urls = re.findall(r"https?://[^\s\"\'\)]+", line)
         external = [u for u in urls if not GITHUB_HOSTS.match(u)]
-        if external or not urls:
+        if external or not (urls or GITHUB_URL_VAR.search(line)):
             yield make(info, path, i, f"A secret is sent to {public_url(external[0]) if external else 'a host named outside the script'}.")
 
 
