@@ -20,7 +20,9 @@ class BuildPassword(unittest.TestCase):
         for line in ("RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app",
                      "RUN passwd -l root",
                      "RUN usermod -L app && adduser --disabled-password --gecos '' web",
-                     "RUN apt-get install -y passwd"):
+                     "RUN apt-get install -y passwd",
+                     "RUN useradd -m app && mkdir -p /data && chown app /data",
+                     "RUN adduser -D app; mkdir -p /home/app/.cache"):
             self.assertNotIn("ACR-DOCKER-013", ids("Dockerfile", f"FROM debian:13\n{line}\n", DF), line)
 
 

@@ -321,5 +321,5 @@ def unpinned_install(path, text, lines):
       references=["https://docs.docker.com/build/building/best-practices/#user"])
 def build_password(path, text, lines):
     pat = re.compile(r"\|\s*(sudo\s+)?chpasswd\b|\bchpasswd\b[^\n]*<<<|\|\s*(sudo\s+)?passwd\b|\bpasswd\s+--stdin\b"
-                     r"|\b(useradd|usermod|adduser)\b[^\n#]*\s(-p|--password)[\s=]+\S")
+                     r"|\b(useradd|usermod|adduser)\b[^\n#;&|]*\s(-p|--password)[\s=]+\S")      # not mkdir -p after &&
     yield from line_matches(build_password.info, path, lines, pat)
