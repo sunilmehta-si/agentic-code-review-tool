@@ -335,3 +335,13 @@ class MaskedBeforeCutTests(unittest.TestCase):
         self.assertIn("+x = 1", cut)
         one = redact('k = "' + self.key.replace("\n", "\\n") + '"  # note')
         self.assertEqual(one, 'k = "[REDACTED private key]"  # note')
+
+
+class RedactedValuesTests(unittest.TestCase):
+    def test_quoted_keys_and_values_that_only_contain_a_placeholder_word(self):
+        from agentic_code_review.agent.redact import redact
+        value = "Gr3atest" + "#Pass99"
+        for line in ('{"db_pass' + 'word": "%s"}', "cfg['api_" + "key'] = '%s'", "'client_sec" + "ret' : '%s',", 'pass' + 'word = "%s"'):
+            self.assertNotIn(value, redact(line % value), line)
+        for line in ('{"pass' + 'word": "${DB_PASSWORD}"}', 'tok' + 'en = "<your-token>"', '"sec' + 'ret": "changeme"'):
+            self.assertEqual(redact(line), line)  # a reference or a placeholder tells the reviewer there is no secret here
