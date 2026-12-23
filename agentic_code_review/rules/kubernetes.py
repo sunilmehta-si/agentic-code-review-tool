@@ -5,6 +5,7 @@ use PyYAML when installed and are skipped quietly when it is not.
 """
 from __future__ import annotations
 
+import base64
 import functools
 import re
 
@@ -451,14 +452,31 @@ def restricted_profile_gaps(path, text, lines):
                            f"Container '{c.get('name')}' lacks {' and '.join(missing)}.")
 
 
+# Not a committed value: a template field or placeholder, or one SOPS encrypted, which is the fix these rules recommend.
+NOT_LITERAL = re.compile(r"\{\{|\$\{|<|CHANGE|REPLACE|^ENC\[AES256_GCM,", re.I)
+# The same once decoded. Anchored, because the bytes of a real key can hold any of those characters.
+ENCODED_PLACEHOLDER = re.compile(rb"\s*(<[^<>\n]+>|\$\{\w+\}|(change|replace)[ _-]?(me|this|with)[\w .-]*)\s*", re.I)
+
+
+def _literal(value) -> bool:
+    return value not in (None, "") and not NOT_LITERAL.search(str(value))
+
+
+def _encoded_placeholder(value) -> bool:
+    try:
+        return bool(ENCODED_PLACEHOLDER.fullmatch(base64.b64decode(str(value), validate=False)))
+    except ValueError:
+        return False
+
+
 @rule("ACR-K8S-011", "Kubernetes Secret with real values committed to git", Severity.HIGH, "secrets", ["kubernetes"],
       fix="Secrets are only base64-encoded. Commit a SealedSecret, SOPS-encrypted file or ExternalSecret reference instead, and rotate this value.",
       references=["https://kubernetes.io/docs/concepts/security/secrets-good-practices/"])
 def committed_secret(path, text, lines):
     info = committed_secret.info
     for doc in _docs(text, {"Secret"}):
-        values = {**_map(doc.get("data")), **_map(doc.get("stringData"))}
-        real = [k for k, v in values.items() if v not in (None, "") and not re.search(r"\{\{|\$\{|<|CHANGE|REPLACE", str(v), re.I)]
+        real = [k for k, v in _map(doc.get("data")).items() if _literal(v) and not _encoded_placeholder(v)]
+        real += [k for k, v in _map(doc.get("stringData")).items() if _literal(v) and k not in real]
         if real:
             yield make(info, path, _at(doc, "data" if real[0] in _map(doc.get("data")) else "stringData"),
                        f"Secret '{_map(doc.get('metadata')).get('name', '')}' holds {len(real)} literal value(s) (not shown).")
@@ -501,7 +519,7 @@ def configmap_credentials(path, text, lines):
     for doc in _docs(text, {"ConfigMap"}):
         for key, value in _map(doc.get("data")).items():
             v = str(value or "")
-            if re.search(r"\{\{|\$\{|<|CHANGE|REPLACE", v, re.I):
+            if not _literal(v):
                 continue
             if (CREDENTIAL_KEY.search(str(key)) and len(v) >= 8) or CREDENTIAL_URL.search(v):
                 yield make(info, path, _at(doc["data"], key),

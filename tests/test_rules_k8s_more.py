@@ -236,3 +236,27 @@ class HostPathTests(unittest.TestCase):
         src = ("apiVersion: kind.x-k8s.io/v1alpha4\nkind: Cluster\nnodes:\n- role: worker\n  extraMounts:\n"
                "  - hostPath: /dev/null\n    containerPath: /x\n  - containerPath: /models\n    hostPath: /srv/models\n")
         self.assertNotIn("ACR-K8S-003", ids("kind.yaml", src, K8S))
+
+
+class CommittedSecretValues(unittest.TestCase):
+    def found(self, kind, field, value):
+        src = f"apiVersion: v1\nkind: {kind}\nmetadata:\n  name: s\n{field}:\n  api-token: {value}\n"
+        return [i for i in ids("s.yaml", src, K8S) if i in ("ACR-K8S-011", "ACR-K8S-018")]
+
+    def test_a_sops_encrypted_value_is_not_a_committed_secret(self):
+        enc = "ENC[AES256_GCM,data:p673w==,iv:YY=,aad:UQ=,tag:A==,type:str]"
+        for kind, field in (("Secret", "data"), ("Secret", "stringData"), ("ConfigMap", "data")):
+            self.assertEqual(self.found(kind, field, enc), [], field)
+
+    def test_a_base64_encoded_placeholder(self):
+        import base64
+        for text in ("<YOUR_HUGGINGFACE_TOKEN>", "changeme", "${HF_TOKEN}", "REPLACE_WITH_TOKEN\n"):
+            self.assertEqual(self.found("Secret", "data", base64.b64encode(text.encode()).decode()), [], text)
+
+    def test_real_values_are_still_reported(self):
+        import base64
+        for raw in (b"hunter2", b"\x8a<\x01>\xffkey", b"exchange-server-password"):
+            self.assertEqual(self.found("Secret", "data", base64.b64encode(raw).decode()), ["ACR-K8S-011"], raw)
+        self.assertEqual(self.found("Secret", "data", "not base64!"), ["ACR-K8S-011"])
+        self.assertEqual(self.found("Secret", "stringData", "hunter2hunter2"), ["ACR-K8S-011"])
+        self.assertEqual(self.found("ConfigMap", "data", "hunter2hunter2"), ["ACR-K8S-018"])
