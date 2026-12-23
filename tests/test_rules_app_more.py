@@ -83,3 +83,20 @@ class RebindingEval(unittest.TestCase):
         for head in ("from tools import (\n    a,  # the runner\n    eval,\n)\n", "from tools import a, \\\n    eval\n", "import eval\n",
                      "from tools import score as eval\n", "def eval(params):\n    pass\n"):
             self.assertFalse(self.reported(head + "eval(task)\n"), head)
+
+
+class AssertedAuthorisation(unittest.TestCase):
+    def reported(self, line):
+        return "ACR-APP-026" in ids("a.py", line + "\n", {"app", "lang:python"})
+
+    def test_checks_on_who_is_asking(self):
+        for line in ('assert session["role"] == "admin", "no"', "assert user.role == 'admin'", "assert request.user.is_staff",
+                     "assert 'write' in token.scopes", "assert claims.get('role') in ALLOWED", "assert role in ('user', 'admin')",
+                     "assert user.role != 'developer'"):
+            self.assertTrue(self.reported(line), line)
+
+    def test_chat_roles_tokenizers_and_messages_are_not_checks(self):
+        for line in ("assert role in ['user', 'assistant']", "assert role in ('developer', 'user',)", "assert msg['role'] == 'user', 'first turn'", "assert token.shape[0] == 1",
+                     "assert token is not None", "assert pool in ('', 'avg', 'token', 'map')", "assert padding == 0, 'padding is not allowed'",
+                     'assert content, f"Invalid message for role `{role}`: {msg}"'):
+            self.assertFalse(self.reported(line), line)

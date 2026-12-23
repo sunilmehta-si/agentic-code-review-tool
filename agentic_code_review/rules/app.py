@@ -483,13 +483,24 @@ def world_writable_mode(path, text, lines):
       references=["https://cwe.mitre.org/data/definitions/617.html",
                   "https://docs.python.org/3/reference/simple_stmts.html#the-assert-statement"])
 def assert_for_authorisation(path, text, lines):
-    """An assert that names a user, role, permission, token or ownership is a security check written as a debug aid."""
+    """An assert that names a user, role, permission, token or ownership is a security check written as a debug aid.
+    The names count in the code of the condition: not in its message or in other text, not as a chat message's role
+    (user, assistant), and not for a tokenizer's token, whose shape or presence is checked."""
     if _is_test(path):
         return
     pat = re.compile(r"^\s*assert\b[^\n]*\b(is_(authenticated|admin|staff|superuser|owner|active|verified)|has_(perm|perms|role|permission|access)|"
                      r"can_(read|write|edit|delete|view|access)|permissions?|authoriz\w*|authent\w*|is_allowed|allowed|roles?|token|api_key|owner_id|user_id"
                      r"|current_user|request\.user|scopes?)\b", re.I)
-    yield from line_matches(assert_for_authorisation.info, path, lines, pat)
+    text_or_message = re.compile(r"""(\[\s*|\.get\(\s*)?[a-zA-Z]{0,2}("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""")
+    chat = r"""\s*["'](user|assistant|system|tool|function|human|gpt%s)["']\s*"""
+    one = chat % "|developer"
+    not_a_check = re.compile(rf"""\brole\b["'\])]*\s*([!=]={chat % ""}|(not\s+)?in\s*[\[({{]{one}(,{one})*(,\s*)?[\])}}])"""
+                             r"""|\btoken(\.(shape|ndim|dtype|size)\b|\s+is\s+(not\s+)?None\b)|\bscope\s+is\s+(not\s+)?None\b""", re.I)
+    for f in line_matches(assert_for_authorisation.info, path, lines, pat):
+        # a key, session["role"], is part of the code; any other string is a value or the message
+        code = text_or_message.sub(lambda m: m.group(0) if m.group(1) else "''", not_a_check.sub("''", lines[f.line - 1]))
+        if pat.search(code):
+            yield f
 
 
 @rule("ACR-APP-027", "Broken cipher or ECB mode used for encryption", Severity.MEDIUM, "app-security", PY + JS + GO,
