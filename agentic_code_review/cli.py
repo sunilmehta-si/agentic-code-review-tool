@@ -210,7 +210,8 @@ def _cmd_review(args: argparse.Namespace) -> int:
         if args.staged or args.full or args.base:
             print("acr: --diff-file cannot be combined with --staged, --all or --base.", file=sys.stderr)
             return 2
-        diff_text = sys.stdin.read() if args.diff_file == "-" else Path(args.diff_file).read_text(encoding="utf-8", errors="replace")
+        data = sys.stdin.buffer.read() if args.diff_file == "-" else Path(args.diff_file).read_bytes()
+        diff_text = data.decode("utf-8", errors="replace")  # not text mode: it turns a lone "\r" into a line end
     args.fail_on = args.fail_on or cfg.fail_on or "high"
     args.ai = args.ai or cfg.ai
     only = {s.strip() for s in args.scanners.split(",")} if args.scanners else (set(cfg.scanners) if cfg.scanners else None)

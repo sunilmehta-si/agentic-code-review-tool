@@ -41,8 +41,25 @@ def _git(root: Path, *args: str) -> str:
     # Every `git diff` here passes --relative: its paths are otherwise relative to the top of the repository, so with
     # --root a subdirectory (one service of a monorepo) no changed file was found under --root and none was reviewed.
     # quotepath=off prints non-ASCII names as-is; names with quotes, backslashes or control characters stay C-quoted.
-    return subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=off", *args], check=True, capture_output=True,
-                          text=True, encoding="utf-8", errors="surrogateescape").stdout
+    # Decoded here rather than with text=True, which turns a carriage return inside a line into a line end.
+    cmd = ["git", "-C", str(root), "-c", "core.quotepath=off", *args]
+    proc = subprocess.run(cmd, capture_output=True)
+    out, err = (b.decode("utf-8", errors="surrogateescape") for b in (proc.stdout, proc.stderr))
+    if proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, cmd, out, err)
+    return out
+
+
+# Characters str.splitlines() ends a line at and git, editors and compilers do not. A CRLF line end is left alone.
+OTHER_BREAKS = re.compile("[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]|\r(?!\n)")
+
+
+def source_text(data: bytes) -> str:
+    """A file's text with lines that end at "\\n" only. The rules number lines with str.splitlines(), and a form feed (the
+    ^L page break of older C and Python files) or a Unicode line separator in a string put every finding after it on a
+    wrong line, where the changed-line filter dropped it or kept another one."""
+    # A form feed is dropped, not spaced out: it often opens a line, and Python does not count it as indentation.
+    return OTHER_BREAKS.sub(lambda m: "" if m.group() == "\f" else " ", data.decode("utf-8", errors="replace"))
 
 
 def in_work_tree(root: Path) -> bool:
@@ -144,7 +161,7 @@ def staged_text(root: Path, path: str, max_bytes: int) -> str | None:
     data = proc.stdout
     if proc.returncode != 0 or len(data) > max_bytes or b"\x00" in data[:4096]:
         return None
-    return data.decode("utf-8", errors="replace")
+    return source_text(data)
 
 
 def _walk(root: Path) -> list[str]:

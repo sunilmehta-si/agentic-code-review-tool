@@ -167,7 +167,7 @@ class DiffFileTests(unittest.TestCase):
 
         def paths(*extra, stdin=None):
             buf = io.StringIO()
-            with redirect_stdout(buf), mock.patch("sys.stdin", io.StringIO(stdin or "")):
+            with redirect_stdout(buf), mock.patch("sys.stdin", io.TextIOWrapper(io.BytesIO((stdin or "").encode()))):
                 main(["review", "--root", str(root), "--no-scanners", "--format", "json", "--fail-on", "never", *extra])
             return [(f["path"], f["line"]) for f in json.loads(buf.getvalue())["findings"]]
         self.assertEqual(paths("--diff-file", str(root / "change.patch")), [("a.py", 2)])  # b.py is not in the patch
@@ -410,3 +410,40 @@ class GitAttributesTests(unittest.TestCase):
         (root / "app.py").unlink()
         (root / "app.py").write_text("os.system(cmd)\n")
         self.assertEqual([(f.path, f.line) for f in review(root, use_scanners=False).findings], [("app.py", 1)])
+
+
+class OtherLineBreakTests(unittest.TestCase):
+    """A line ends at a newline only: git, the diff parser and the rules must agree on every line's number."""
+
+    def test_findings_after_a_page_break_are_on_the_changed_line(self):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        for name, mark in (("form feed", b"\x0c\n"), ("separator in a string", "s = 'a\u2028b'\n".encode()),
+                           ("carriage return", b"s = 'a\rb'\n"), ("windows line ends", b"s = 1\r\n")):
+            root = git_repo({"README.md": "x\n"})
+            (root / "app.py").write_bytes(b"import os\n" + mark + b"os.popen(old)\nx = 1\n")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-qm", "app"], check=True)
+            (root / "app.py").write_bytes(b"import os\n" + mark + b"os.popen(old)\nx = 1\ny = 2\nos.system(cmd)\n" + mark + b"z = 3\n")
+            patch = subprocess.run(["git", "-C", str(root), "diff"], capture_output=True).stdout
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            for mode in ({}, {"staged": True}):
+                found = [(f.rule_id, f.line) for f in review(root, use_scanners=False, **mode).findings]
+                self.assertEqual(found, [("ACR-APP-002", 6)], (name, mode))
+            with tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "p.diff").write_bytes(patch)
+                self.assertEqual(self.cli_lines(root, str(Path(tmp, "p.diff"))), [6], name)
+
+    def cli_lines(self, root, patch):
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        from agentic_code_review.cli import main
+        with redirect_stdout(io.StringIO()) as out:
+            main(["review", "--root", str(root), "--no-scanners", "--format", "json", "--diff-file", patch])
+        return [f["line"] for f in json.loads(out.getvalue())["findings"]]

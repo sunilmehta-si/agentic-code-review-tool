@@ -83,7 +83,7 @@ def _read(root: Path, path: str) -> str | None:
         return None
     if b"\x00" in data[:4096]:
         return None  # binary
-    return _unless_minified(data.decode("utf-8", errors="replace"))
+    return _unless_minified(diff.source_text(data))
 
 
 def _unless_minified(text: str | None) -> str | None:
