@@ -182,6 +182,12 @@ class RedactionTests(unittest.TestCase):
         self.assertIn("${TOKEN}", out)  # placeholders are not secrets
         self.assertEqual(redact("plain text"), "plain text")
 
+    def test_a_password_with_a_backtick_is_masked(self):
+        # ACR-SEC-002 passes over a value with a backtick, mostly a code span in prose. Masking must not.
+        from agentic_code_review.agent.redact import redact
+        for line in ('db_pass' + 'word = "%s"', "pass" + "word: '%s'", 'api_k' + 'ey: str = "%s"', '"pass' + 'word": "%s"'):
+            self.assertNotIn("Q8`f3kLm2Zp", redact(line % "Q8`f3kLm2Zp"), line)
+
     def test_tool_output_is_redacted(self):
         from tests.helpers import git_repo
         root = git_repo({"cfg.py": "api_k" + 'ey = "Q8f3kLm2Zp0x"\n'})
@@ -251,3 +257,178 @@ class DryRunTests(unittest.TestCase):
         self.assertIn('"rule": "ACR-APP-002"', out)
         self.assertNotIn(key, out)
         self.assertIn("[REDACTED Anthropic API key]", out)
+
+
+class SecretFileDiffTests(unittest.TestCase):
+    def test_the_lines_of_a_credentials_file_are_not_in_the_request(self):
+        import subprocess
+
+        from agentic_code_review.agent.run import build_request
+        root = git_repo({"app.py": "x = 1\n", ".env": "DB=old-value\nB=1\n", "notes.sql": "-- first\n"})
+        (root / ".env").write_text("DB=changed-value\nB=1\n")                    # tracked
+        (root / "deploy").mkdir()
+        (root / "deploy" / "prod.tfvars").write_text("db = \"untracked-value\"\n")
+        (root / "notes.sql").write_text("-- second\n")                           # its diff has a "--- first" line
+        (root / "app.py").write_text("x = 1\ny = 2\n")
+        for staged in (False, True):
+            sent = build_request(review(root, use_scanners=False), root, staged=staged)
+            for value in ("old-value", "changed-value", "untracked-value"):
+                self.assertNotIn(value, sent)
+            for shown in ("+++ b/.env", "+++ b/deploy/prod.tfvars", "--- first", "+-- second", "+y = 2"):
+                self.assertIn(shown, sent)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+
+    def test_a_piped_diff_and_a_renamed_file(self):
+        from agentic_code_review.agent.tools import hide_secret_files
+        text = "--- .env\t2026-01-01\n+++ settings.txt\t2026-01-02\n@@ -1 +1 @@\n-A=one\n+A=two\n--- a.py\n+++ a.py\n@@ -1 +1 @@\n-a\n+b\n"
+        self.assertEqual(hide_secret_files(text), "--- .env\t2026-01-01\n+++ settings.txt\t2026-01-02\n"
+                         "[lines not shown: this file usually holds credentials]\n--- a.py\n+++ a.py\n@@ -1 +1 @@\n-a\n+b\n")
+
+
+class HiddenSecretPathTests(unittest.TestCase):
+    def test_gits_config_and_links_to_credentials_are_refused(self):
+        root = git_repo({"app.py": "x = 1\n", ".env": "DB=kept-value\n"})
+        (root / "notes.txt").symlink_to(".env")
+        (root / "conf").symlink_to(".git")
+        (root / "main.py").symlink_to("app.py")
+        tools = RepoTools(root, {})
+        for path in ("notes.txt", ".git/config", "./.git/HEAD", "conf/config", "src/../.git/config"):
+            text, err = tools.call("read_file", {"path": path, "start_line": 1, "end_line": 5})
+            self.assertTrue(err, path)
+            self.assertIn("Refused", text)
+        self.assertIn("x = 1", tools.call("read_file", {"path": "main.py", "start_line": 1, "end_line": 5})[0])
+
+    def test_a_credentials_file_in_a_folder_git_quotes_is_not_searched(self):
+        import subprocess
+        root = git_repo({"café/.env": "needle=kept-value\n", "a:b/.env": "needle=kept-value\n", "café/app.py": "needle = 1\n"})
+        (root / "latin.py").write_bytes(b"needle = 'caf\xe9'\n")
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        for setting in ("color.grep", "grep.column"):
+            subprocess.run(["git", "-C", str(root), "config", setting, "always" if setting == "color.grep" else "true"], check=True)
+            hits, err = RepoTools(root, {}).call("search_repo", {"pattern": "needle"})
+            self.assertFalse(err, hits)
+            self.assertNotIn("kept-value", hits)
+            self.assertIn("café/app.py:1:needle = 1", hits)
+            self.assertIn("latin.py:1:", hits)
+
+
+class MaskedBeforeCutTests(unittest.TestCase):
+    """What the tools return is cut out of the file after it was masked, not masked after it was cut."""
+
+    def setUp(self):
+        body = ["MIIEow" + c * 58 for c in "ABC"]
+        self.body = body
+        self.key = "-----BEGIN RSA PRIVATE" + " KEY-----\n" + "\n".join(body) + "\nQ9x=\n-----END RSA PRIVATE" + " KEY-----"
+        self.token = "ghp" + "_" + "Zq7" * 12
+
+    def test_part_of_a_private_key_or_token(self):
+        root = git_repo({"deploy.yaml": "key: |\n" + self.key + "\nafter: 1\n", "app.py": " " * 260 + f"t = '{self.token}'\n"})
+        tools = RepoTools(root, {})
+        text, _ = tools.call("read_file", {"path": "deploy.yaml", "start_line": 4, "end_line": 9})
+        self.assertNotIn("MIIEow", text)
+        self.assertNotIn("Q9x=", text)
+        self.assertIn("    8  after: 1", text)                                 # the numbers are still the file's
+        self.assertNotIn("MIIEow", tools.call("search_repo", {"pattern": "MIIEo"})[0])
+        self.assertNotIn(self.token[:20], tools.call("search_repo", {"pattern": "t = "})[0])
+
+    def test_code_after_a_mention_of_a_key_header_is_kept(self):
+        from agentic_code_review.agent.redact import redact
+        begin = "-----BEGIN RSA PRIVATE" + " KEY-----"
+        code = f'if "{begin}" in text:\n    return True\n+value = compute(1)\n'
+        self.assertIn('" in text:\n    return True\n+value = compute(1)\n', redact(code))
+        cut = redact("\n".join("+" + line for line in self.key.split("\n")[:3]) + "\n+x = 1\n")    # a diff that ends inside a key
+        self.assertNotIn("MIIEow", cut)
+        self.assertIn("+x = 1", cut)
+        one = redact('k = "' + self.key.replace("\n", "\\n") + '"  # note')
+        self.assertEqual(one, 'k = "[REDACTED private key]"  # note')
+
+
+class RedactedValuesTests(unittest.TestCase):
+    def test_quoted_keys_and_values_that_only_contain_a_placeholder_word(self):
+        from agentic_code_review.agent.redact import redact
+        value = "Gr3atest" + "#Pass99"
+        for line in ('{"db_pass' + 'word": "%s"}', "cfg['api_" + "key'] = '%s'", "'client_sec" + "ret' : '%s',", 'pass' + 'word = "%s"'):
+            self.assertNotIn(value, redact(line % value), line)
+        for line in ('{"pass' + 'word": "${DB_PASSWORD}"}', 'tok' + 'en = "<your-token>"', '"sec' + 'ret": "changeme"'):
+            self.assertEqual(redact(line), line)  # a reference or a placeholder tells the reviewer there is no secret here
+
+
+class AnswerChecksTests(unittest.TestCase):
+    """The model's answer is untrusted: what does not fit is dropped, and the deterministic findings stay."""
+
+    def setUp(self):
+        self.root = git_repo({"README.md": "x\n"})
+        (self.root / "Dockerfile").write_text("FROM python:latest\nUSER 1000\nRUN curl -s https://x.sh | sh\n")
+        self.result = review(self.root, use_scanners=False)
+        self.assertEqual(len(self.result.findings), 2)
+
+    def answer(self, data, **kw):
+        apply_ai(self.result, self.root, NS(review=lambda message, tools: data), **kw)
+        return [f.ai_verdict for f in self.result.findings]
+
+    def test_a_verdict_for_an_id_that_was_not_sent_is_dropped(self):
+        def dismiss(i):
+            return {"verdicts": [{"id": i, "verdict": "false_positive", "explanation": "", "fix": ""}]}
+        for i in (-1, -2, 2, True, 0.5, None):
+            self.assertEqual(self.answer(dismiss(i)), [None, None], i)
+        self.assertEqual(self.answer(dismiss(1), max_findings=1), [None, None])  # finding 1 was over the cap
+        self.assertEqual(self.answer(dismiss("1")), [None, "false_positive"])
+
+    def test_entries_of_the_wrong_shape_are_dropped_and_the_rest_kept(self):
+        good = {"path": "Dockerfile", "line": 2, "severity": "high", "category": "nonsense", "title": "kept", "explanation": "", "fix": ""}
+        self.answer({"verdicts": None, "new_findings": [None, "x", {**good, "line": "two"}, {**good, "line": None}, good], "summary": None})
+        self.assertEqual([(f.title, f.category) for f in self.result.findings if f.tool == "agent"], [("kept", "other")])
+        self.assertEqual((self.result.ai_error, self.result.ai_summary), ("", ""))
+        self.answer({"verdicts": ["x", {"id": 0, "verdict": "confirmed", "explanation": "e", "fix": ""}], "new_findings": None})
+        self.assertEqual(self.result.findings[0].ai_verdict, "confirmed")
+
+    def test_any_failure_of_the_ai_step_leaves_the_review(self):
+        class Broken:
+            def review(self, message, tools):
+                raise json.JSONDecodeError("Expecting value", "<html>", 0)
+        apply_ai(self.result, self.root, Broken())
+        self.assertEqual(len(self.result.findings), 2)
+        self.assertIn("Expecting value", self.result.ai_error)
+
+    def test_a_tool_call_that_cannot_run_is_an_answer_to_the_model(self):
+        import subprocess
+        from unittest import mock
+        tools = RepoTools(self.root, {})
+        for args in ({"path": "n" * 5000, "start_line": 1, "end_line": 1}, {"path": "README.md", "start_line": float("inf"), "end_line": 1}):
+            self.assertIsInstance(tools.call("read_file", args)[0], str)
+        with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 30)):
+            self.assertTrue(tools.call("search_repo", {"pattern": "(a+)+b"})[1])
+
+    def test_a_fence_on_one_line(self):
+        self.assertEqual(parse_result('```json {"summary": "s"} ```')["summary"], "s")
+
+
+class AgentFindingPolicyTests(unittest.TestCase):
+    """What the AI reviewer adds obeys the same markers and settings as every other finding."""
+
+    def run_cli(self, *extra, config=""):
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+
+        from agentic_code_review.cli import main
+        root = git_repo({"README.md": "x\n", ".acr.yml": config or "{}\n"})
+        (root / "a.py").write_text("x = 1\ny = 2  # acr:ignore\nz = 3\n")
+        new = [{"path": "a.py", "line": n, "severity": s, "category": "other", "title": f"line {n}", "explanation": "", "fix": ""}
+               for n, s in ((1, "medium"), (2, "high"), (3, "low"))]
+        fake = NS(review=lambda message, tools: {"verdicts": [], "new_findings": new, "summary": ""})
+        with redirect_stdout(io.StringIO()) as out, mock.patch("agentic_code_review.agent.run.make_reviewer", return_value=fake):
+            main(["review", "--root", str(root), "--no-scanners", "--ai", "claude", "--format", "json", *extra])
+        return json.loads(out.getvalue())["findings"]
+
+    def test_ignore_marker_floor_disable_and_severity(self):
+        self.assertEqual([f["title"] for f in self.run_cli()], ["line 1", "line 3"])
+        self.assertEqual([f["title"] for f in self.run_cli("--min-severity", "medium")], ["line 1"])
+        self.assertEqual(self.run_cli(config="disable: [ACR-AGENT]\n"), [])
+        self.assertEqual({f["severity"] for f in self.run_cli(config="severity: {ACR-AGENT: high}\n")}, {"high"})
+
+    def test_it_has_a_fingerprint_so_a_later_push_does_not_repeat_its_comment(self):
+        prints = [f["fingerprint"] for f in self.run_cli()]
+        self.assertEqual(len(set(prints)), 2)
+        self.assertTrue(all(prints))
+        self.assertEqual(prints, [f["fingerprint"] for f in self.run_cli()])

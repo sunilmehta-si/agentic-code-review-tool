@@ -7,45 +7,104 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
-from .base import line_matches, make, rule
+from .base import LINE_FILTERS, line_matches, make, rule
 
 TF = ["terraform"]
 SENSITIVE_PORTS = {22, 3389, 3306, 5432, 1433, 27017, 6379, 9200, 5601, 2375, 2376, 6443, 10250}
-OPEN_CIDR = re.compile(r"""(cidr_blocks|ipv6_cidr_blocks|source_ranges|source_address_prefix(es)?|cidr_ipv4)\s*=\s*\[?\s*["'](0\.0\.0\.0/0|::/0|\*|Internet)["']""")
+# Where a rule's sources are listed, up to the end of the list, which terraform fmt often puts one item to a line.
+SOURCES = re.compile(r"(cidr_blocks|source_ranges|source_address_prefix(es)?|cidr_ipv[46])\s*=\s*(?P<value>\[[^\]]*|[^\n]*)")
+ANYWHERE = re.compile(r'"(0\.0\.0\.0/0|::/0|\*|Internet)"')
+
+
+STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+HEREDOC = re.compile(r"<<[-~]?\s*\"?([A-Za-z_]\w*)\"?\s*$")
+TOKEN = re.compile(STRING.pattern + r"|/\*|#|//")
+
+
+def _code(lines: list[str]) -> tuple[list[str], set[int]]:
+    """The lines without their comments, and the numbers of the lines inside a heredoc, whose text is left as it is (a
+    policy's JSON, a start-up script)."""
+    out, heredoc, inside, end = [], set(), False, None
+    for i, line in enumerate(lines, start=1):
+        if end is not None:
+            heredoc.add(i)
+            out.append(line)
+            end = None if line.strip() == end else end
+            continue
+        kept, pos = "", 0
+        while pos < len(line):
+            if inside:                                       # /* ... */ may close on a later line
+                close = line.find("*/", pos)
+                inside, pos = close < 0, len(line) if close < 0 else close + 2
+                continue
+            m = TOKEN.search(line, pos)
+            if m is None or m.group(0) in ("#", "//"):
+                kept += line[pos:m.start() if m else None]
+                break
+            inside = m.group(0) == "/*"
+            kept += line[pos:m.start() if inside else m.end()]
+            pos = m.end()
+        out.append(kept)
+        if (m := HEREDOC.search(kept)):
+            end = m.group(1)
+    return out, heredoc
+
+
+def _commented(lines: list[str]) -> set[int]:
+    """The lines that hold only a comment: a rule does not report a setting inside /* ... */."""
+    code, _heredoc = _code(lines)
+    return {i for i, (raw, kept) in enumerate(zip(lines, code), start=1) if raw.strip() and not kept.strip()}
+
+
+LINE_FILTERS["terraform"] = _commented
+
+
+def _balance(line: str) -> int:
+    """How many blocks a line opens, less those it closes. A brace in a string is text."""
+    line = STRING.sub("", line)
+    return line.count("{") - line.count("}")
 
 
 def _blocks(lines: list[str]):
     """Yield (start_line, end_line, header) for each top-level block."""
+    code, heredoc = _code(lines)
     depth, start, header = 0, None, ""
-    for i, line in enumerate(lines, start=1):
+    for i, line in enumerate(code, start=1):
+        if i in heredoc:
+            continue
         if depth == 0 and re.match(r'^\s*(resource|module|data)\s+"', line):
             start, header = i, line.strip()
-        depth += line.count("{") - line.count("}")
+        depth = max(depth + _balance(line), 0)
         if start is not None and depth == 0:
             yield start, i, header
             start = None
 
 
+def _open_sources(unit: str) -> list[int]:
+    """The lines of `unit`, counted from 0, on which it names the whole internet as a source."""
+    at = [m.start("value") + a.start() for m in SOURCES.finditer(unit) for a in ANYWHERE.finditer(m.group("value"))]
+    return sorted({unit.count("\n", 0, pos) for pos in at})
+
+
 def _ports(block: str) -> set[int]:
     ports: set[int] = set()
-    for a, b in re.findall(r"from_port\s*=\s*(\d+)[\s\S]*?to_port\s*=\s*(\d+)", block):
-        lo, hi = int(a), int(b)
-        ports.update(range(lo, min(hi, 65535) + 1) if hi - lo < 70000 else [])
-    for spec in re.findall(r'destination_port_ranges?\s*=\s*\[?([^\]\n]+)', block):
-        for part in re.findall(r'"([\d*\-]+)"', spec):
-            if part == "*":
-                ports.update(range(0, 65536))
-            elif "-" in part:
-                lo, hi = map(int, part.split("-"))
-                ports.update(range(lo, hi + 1))
-            elif part.isdigit():
-                ports.add(int(part))
-    for p in re.findall(r'ports\s*=\s*\[([^\]]+)\]', block):
-        ports.update(int(x) for x in re.findall(r'"(\d+)"', p))
+
+    def add(lo: str, hi: str):
+        ports.update(range(max(int(lo), 0), min(int(hi), 65535) + 1))
+
+    # Either may be written first, and -1 (ICMP) is no port.
+    for lo, hi in zip(re.findall(r'\bfrom_port\s*=\s*"?(-?\d+)', block), re.findall(r'\bto_port\s*=\s*"?(-?\d+)', block)):
+        add(lo, hi)
+    for spec in re.findall(r"destination_port_ranges?\s*=\s*(\[[^\]]*|[^\n]*)", block):
+        for lo, hi in re.findall(r'"(\*|\d+)(?:-(\d+))?"', spec):
+            add("0" if lo == "*" else lo, "65535" if lo == "*" else hi or lo)
+    for spec in re.findall(r"\bports\s*=\s*\[([^\]]*)", block):          # GCP: "22" or "8000-9000"
+        for lo, hi in re.findall(r'"(\d+)(?:-(\d+))?"', spec):
+            add(lo, hi or lo)
     return ports
 
 
-ALL_PORTS = re.compile(r'\b(ip_)?protocol\s*=\s*"(-1|all)"', re.I)  # AWS "-1" / GCP "all": every port, every protocol
+ALL_PORTS = re.compile(r'\b(ip_)?protocol\s*=\s*("(-1|all)"|-1\b)', re.I)  # AWS -1 / GCP "all": every port, every protocol
 
 
 def _nested(lines: list[str], start: int, end: int, name: str):
@@ -63,26 +122,38 @@ def _nested(lines: list[str], start: int, end: int, name: str):
         i += 1
 
 
+# Rules that let nothing in: outbound ones, and Azure's access = "Deny".
+NOT_LET_IN = re.compile(r'\b(type|direction)\s*=\s*"(egress|Outbound)"|\baccess\s*=\s*"Deny"', re.I)
+GCP_TCP = re.compile(r'\bprotocol\s*=\s*"(tcp|6)"', re.I)          # an allow block with a protocol and no ports: all of them
+
+
 @rule("ACR-TF-001", "Sensitive port open to the whole internet", Severity.CRITICAL, "iac", TF,
       fix="Restrict the source to known CIDRs, a bastion, or a private endpoint/VPN. Never expose SSH, RDP, databases or the Kubernetes API to 0.0.0.0/0.")
 def open_ingress(path, text, lines):
     info = open_ingress.info
+    code, _heredoc = _code(lines)
     for start, end, header in _blocks(lines):
         if not re.search(r"security_group|firewall|network_security|nsg|security_rule", header, re.I):
             continue
-        block = "\n".join(lines[start - 1:end])
-        if re.search(r'(type|direction)\s*=\s*"(egress|Outbound)"', block, re.I) or "egress_rule" in header:
+        if "egress_rule" in header:
             continue
-        # Inline ingress blocks are judged one by one, so an open egress block never counts against them.
-        units = list(_nested(lines, start, end, "ingress")) or [(start, end)]
+        # Inline ingress blocks, and a network security group's rules, are judged one by one, so an open egress block or
+        # an outbound rule never counts for or against them.
+        units = list(_nested(code, start, end, "ingress")) or list(_nested(code, start, end, "security_rule")) or [(start, end)]
         for s, e in units:
-            unit = "\n".join(lines[s - 1:e])
-            exposed = SENSITIVE_PORTS if ALL_PORTS.search(unit) else _ports(unit) & SENSITIVE_PORTS
+            unit = ports = "\n".join(code[s - 1:e])
+            if NOT_LET_IN.search(unit):
+                continue
+            allow = ["\n".join(code[a - 1:b]) for a, b in _nested(code, s, e, "allow")]
+            if "google_compute_firewall" in header and (allow or any(_nested(code, s, e, "deny"))):
+                ports = "\n".join(allow)               # what the rule denies is closed
+            every = ALL_PORTS.search(ports) or any(GCP_TCP.search(a) and not re.search(r"\bports\s*=", a) for a in allow)
+            exposed = SENSITIVE_PORTS if every else _ports(ports) & SENSITIVE_PORTS
             if not exposed:
                 continue
-            what = "Every port is" if ALL_PORTS.search(unit) else f"Ports {sorted(exposed)[:6]} are"
-            for i in range(s, e + 1):
-                if OPEN_CIDR.search(lines[i - 1]) and not (units == [(start, end)] and _in_egress(lines, start, end, i)):
+            what = "Every port is" if every else f"Ports {sorted(exposed)[:6]} are"
+            for i in (s + n for n in _open_sources(unit)):
+                if not (units == [(start, end)] and _in_egress(code, start, end, i)):
                     yield make(info, path, i, f"{what} reachable from anywhere.")
 
 
@@ -107,11 +178,44 @@ def encryption(path, text, lines):
     yield from line_matches(encryption.info, path, lines, pat)
 
 
+DENY = re.compile(r'\beffect"?\s*[:=]\s*"Deny"', re.I)
+CONDITION = re.compile(r'\bcondition"?\s*[:={]', re.I)
+
+
+def _statement(text: str, pos: int) -> str:
+    """The policy statement around `pos`: the innermost braces that set an effect or belong to a `statement` block, or
+    the outermost ones when there are none. Another statement's Deny or condition says nothing about this one."""
+    blank = STRING.sub(lambda m: '"' * len(m.group(0)), text)       # a brace inside a string is text
+    outer, i = "", pos
+    while True:
+        depth = 0
+        for i in range(i - 1, -1, -1):
+            depth += (blank[i] == "}") - (blank[i] == "{")
+            if depth < 0:
+                break
+        else:
+            return outer
+        depth, end = 0, len(text)
+        for n in range(i, len(text)):
+            depth += (blank[n] == "{") - (blank[n] == "}")
+            if depth == 0:
+                end = n + 1
+                break
+        outer = text[i:end]
+        if re.search(r'\beffect"?\s*[:=]', outer, re.I) or re.search(r"\bstatement\s*$", text[:i]):
+            return outer
+
+
 @rule("ACR-TF-004", "Wildcard or owner-level IAM permission", Severity.HIGH, "iac", TF,
       fix="Grant specific actions on specific resources; avoid Owner/Contributor and '*' at subscription or account scope.")
 def iam_wildcard(path, text, lines):
-    pat = re.compile(r'"Action"\s*:\s*"\*"|\bactions\s*=\s*\[\s*"\*"\s*\]|role_definition_name\s*=\s*"Owner"|role\s*=\s*"roles/(owner|editor)"')
-    yield from line_matches(iam_wildcard.info, path, lines, pat)
+    yield from line_matches(iam_wildcard.info, path, lines,
+                            re.compile(r'role_definition_name\s*=\s*"Owner"|role\s*=\s*"roles/(owner|editor)"'))
+    # Action "*" in JSON, in jsonencode({ Action = "*" }) and in an aws_iam_policy_document, alone or in a list.
+    text = "\n".join(_code(lines)[0])
+    for m in re.finditer(r'(?<!\w)("?Action"?\s*[:=]|actions\s*=)\s*(\[[^\]]*?)?(?P<star>"\*")', text):
+        if not DENY.search(_statement(text, m.start())):
+            yield make(iam_wildcard.info, path, text.count("\n", 0, m.start("star")) + 1)
 
 
 @rule("ACR-TF-005", "Kubernetes control plane reachable from the internet or legacy auth on", Severity.MEDIUM, "iac", TF,
@@ -163,15 +267,14 @@ def instance_metadata(path, text, lines):
       references=["https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html"])
 def public_principal(path, text, lines):
     info = public_principal.info
-    wildcard = re.compile(r'"?Principal"?\s*[:=]\s*("\*"|\{\s*"?AWS"?\s*[:=]\s*"\*")|identifiers\s*=\s*\[\s*"\*"\s*\]')
-    for start, end, _header in _blocks(lines):
-        block = "\n".join(lines[start - 1:end])
+    wildcard = re.compile(r'(?<!\w)"?Principal"?\s*[:=]\s*(\{\s*"?AWS"?\s*[:=]\s*)?(\[[^\]]*?)?(?P<star>"\*")'
+                          r'|\bidentifiers\s*=\s*\[[^\]]*?(?P<id>"\*")')
+    text = "\n".join(_code(lines)[0])
+    for m in wildcard.finditer(text):
+        statement = _statement(text, m.start())
         # Deny statements with "*" are the safe idiom (e.g. deny insecure transport); conditions may scope "*" down.
-        if re.search(r"\bcondition\b|\bDeny\b", block, re.I):
-            continue
-        for i in range(start, end + 1):
-            if wildcard.search(lines[i - 1]):
-                yield make(info, path, i)
+        if not DENY.search(statement) and not CONDITION.search(statement):
+            yield make(info, path, text.count("\n", 0, m.start("star" if m.group("star") else "id")) + 1)
 
 
 @rule("ACR-TF-010", "Encryption key rotation turned off", Severity.MEDIUM, "iac", TF,

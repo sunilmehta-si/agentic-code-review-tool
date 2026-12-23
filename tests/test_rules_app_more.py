@@ -1,5 +1,6 @@
 import unittest
 
+from agentic_code_review.rules.base import run_rules
 from tests.helpers import ids
 
 
@@ -28,3 +29,74 @@ class BrokenCipher(unittest.TestCase):
                 ("crypto.py", "c = DES.new(key, DES.MODE_CBC)  # nosec B304\n", "python")]
         for path, src, lang in safe:
             self.assertNotIn("ACR-APP-027", ids(path, src, {"app", f"lang:{lang}"}), src)
+
+
+class JavaScriptExec(unittest.TestCase):
+    JS = {"app", "lang:javascript"}
+
+    def test_a_shell_command_built_from_a_string_is_that_and_nothing_else(self):
+        for line in ("exec(`git log ${ref}`)", "execSync('rm -rf ' + dir)", "child_process.exec(`tar xf ${f}`)", "cp.execSync('ls ' + d)",
+                     "require('child_process').exec('ls ' + d)"):
+            self.assertEqual(ids("a.js", line + "\n", self.JS), ["ACR-APP-002"], line)
+
+    def test_a_regular_expressions_exec_and_a_fixed_command_are_quiet(self):
+        for line in ("const m = pattern.exec(line + '\\n')", "/^v(.*)/.exec(a + b)", "exec('git status', done)", "db.exec('a' + b)"):
+            self.assertEqual(ids("a.js", line + "\n", self.JS), [], line)
+
+    def test_eval_is_still_dynamic_code(self):
+        self.assertEqual(ids("a.js", "eval(body)\n", self.JS), ["ACR-APP-003"])
+
+    def test_pythons_exec_is_not_a_shell(self):
+        self.assertEqual(ids("a.py", "exec('x = ' + src)\n", {"app", "lang:python"}), ["ACR-APP-003"])
+
+
+class Deserialisation(unittest.TestCase):
+    def lines(self, src):
+        return [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-004"]
+
+    def test_the_argument_that_decides_is_read_past_a_nested_call_or_a_line_break(self):
+        for src in ("yaml.load(open(p), Loader=yaml.SafeLoader)\n", "yaml.load(f.read(), yaml.CSafeLoader)\n",
+                    "cfg = yaml.load(\n    f,\n    Loader=yaml.SafeLoader,\n)\n", "yaml.load(s, Loader=yaml.BaseLoader)\n",
+                    "np.load(os.path.join(d, 'x.npy'), allow_pickle=False)\n"):
+            self.assertEqual(self.lines(src), [], src)
+        for src in ("yaml.load(open(p))\n", "yaml.load(open(p), Loader=yaml.Loader)\n", "np.load(os.path.join(d, n), allow_pickle=True)\n",
+                    "np.load(\n    path,\n    allow_pickle=True,\n)\n"):
+            self.assertEqual(self.lines(src), [1], src)
+
+    def test_ruamels_own_loader_is_safe_unless_told_otherwise(self):
+        head = "from ruamel.yaml import YAML\n"
+        self.assertEqual(self.lines(head + "yaml = YAML()\ndata = yaml.load(f)\n"), [])
+        self.assertEqual(self.lines(head + "yaml = YAML(typ='safe')\ndata = yaml.load(f)\n"), [])
+        self.assertEqual(self.lines(head + "yaml = YAML(typ='unsafe')\ndata = yaml.load(f)\n"), [3])
+
+
+class RebindingEval(unittest.TestCase):
+    def reported(self, src):
+        return "ACR-APP-003" in ids("a.py", src, {"app", "lang:python"})
+
+    def test_a_method_a_module_or_a_comment_of_that_name_leaves_the_builtin(self):
+        for head in ("class Model:\n    def eval(self):\n        pass\n", "class Pod:\n    n = 1\n\n    async def eval(\n        self, cmd):\n        pass\n",
+                     "from metrics.eval import run\n", "import os  # for eval below\n", "from tools import eval as score\n"):
+            self.assertTrue(self.reported(head + "eval(request.args['q'])\n"), head)
+
+    def test_a_name_of_the_files_own_is_not_the_builtin(self):
+        for head in ("from tools import (\n    a,  # the runner\n    eval,\n)\n", "from tools import a, \\\n    eval\n", "import eval\n",
+                     "from tools import score as eval\n", "def eval(params):\n    pass\n"):
+            self.assertFalse(self.reported(head + "eval(task)\n"), head)
+
+
+class AssertedAuthorisation(unittest.TestCase):
+    def reported(self, line):
+        return "ACR-APP-026" in ids("a.py", line + "\n", {"app", "lang:python"})
+
+    def test_checks_on_who_is_asking(self):
+        for line in ('assert session["role"] == "admin", "no"', "assert user.role == 'admin'", "assert request.user.is_staff",
+                     "assert 'write' in token.scopes", "assert claims.get('role') in ALLOWED", "assert role in ('user', 'admin')",
+                     "assert user.role != 'developer'"):
+            self.assertTrue(self.reported(line), line)
+
+    def test_chat_roles_tokenizers_and_messages_are_not_checks(self):
+        for line in ("assert role in ['user', 'assistant']", "assert role in ('developer', 'user',)", "assert msg['role'] == 'user', 'first turn'", "assert token.shape[0] == 1",
+                     "assert token is not None", "assert pool in ('', 'avg', 'token', 'map')", "assert padding == 0, 'padding is not allowed'",
+                     'assert content, f"Invalid message for role `{role}`: {msg}"'):
+            self.assertFalse(self.reported(line), line)

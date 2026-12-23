@@ -13,13 +13,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import diff
+from .classify import LOCKFILES
 from .classify import kinds as classify
 from .models import ChangedFile, Finding, Severity, fingerprint
 from .rules import base as rules_base
 from .scanners import available_scanners
 
 DEFAULT_EXCLUDES = ("node_modules/*", "vendor/*", "third_party/*", "dist/*", "build/*", ".venv/*", "venv/*", "*.min.js", "*.lock",
-                    "package-lock.json", "*.png", "*.jpg", "*.gif", "*.pdf", "*.zip", "*.svg")
+                    "*.png", "*.jpg", "*.gif", "*.pdf", "*.zip", "*.svg")
 MAX_BYTES = 1_000_000
 # A line this long is a minified or generated bundle, not code anyone reads: swagger-ui's one-line bundle matched two
 # rules in KubeRay. Real source and data files, including a base64 private key, stay far below it.
@@ -43,6 +44,7 @@ class ReviewResult:
     below_floor: int = 0                                # findings dropped by --min-severity
     ai_unverified: int = 0                              # findings over --ai-max-findings, not sent to the model
     timings: dict[str, float] = field(default_factory=dict)   # seconds: "rules", "scanner:<name>"
+    file_lines: dict[str, list[str]] = field(default_factory=dict)   # the text that was reviewed, for the AI layer
 
     def counts(self) -> dict[str, int]:
         out = {s.label(): 0 for s in sorted(Severity, reverse=True)}
@@ -69,8 +71,29 @@ def _override(rule_id: str, overrides: dict[str, Severity]) -> Severity | None:
     return None
 
 
+def _is_lock(path: str) -> bool:
+    return path.rsplit("/", 1)[-1].lower() in LOCKFILES
+
+
+def apply_policy(findings: list[Finding], disable: tuple[str, ...], overrides: dict[str, Severity]) -> list[Finding]:
+    """Repository policy: drop disabled rules (ids or globs) and apply per-rule severity overrides."""
+    findings = [f for f in findings if not any(fnmatch.fnmatch(f.rule_id, pat) for pat in disable)]
+    for f in findings:
+        level = _override(f.rule_id, overrides)
+        if level is not None:
+            f.severity = level
+    return findings
+
+
+def order(f: Finding) -> tuple:
+    """Sort key of every report: most severe first."""
+    return (-f.severity, f.path, f.line, f.rule_id)
+
+
 def _excluded(path: str, extra: tuple[str, ...]) -> bool:
-    return any(fnmatch.fnmatch(path, pat) or fnmatch.fnmatch(path, f"*/{pat}") for pat in DEFAULT_EXCLUDES + extra)
+    # The dependency rules and trivy read uv.lock and the other formats in LOCKFILES; the rest (Cargo.lock) stay out.
+    defaults = tuple(p for p in DEFAULT_EXCLUDES if p != "*.lock") if _is_lock(path) else DEFAULT_EXCLUDES
+    return any(fnmatch.fnmatch(path, pat) or fnmatch.fnmatch(path, f"*/{pat}") for pat in defaults + extra)
 
 
 def _read(root: Path, path: str) -> str | None:
@@ -83,7 +106,7 @@ def _read(root: Path, path: str) -> str | None:
         return None
     if b"\x00" in data[:4096]:
         return None  # binary
-    return _unless_minified(data.decode("utf-8", errors="replace"))
+    return _unless_minified(diff.source_text(data))
 
 
 def _unless_minified(text: str | None) -> str | None:
@@ -126,7 +149,7 @@ def dedupe(findings: list[Finding]) -> list[Finding]:
                 twin.detail = (twin.detail + f" Also reported by {f.tool} ({f.rule_id}).").strip()
             continue
         out.append(f)
-    return sorted(out, key=lambda f: (-f.severity, f.path, f.line, f.rule_id))
+    return sorted(out, key=order)
 
 
 def review(root: Path, base: str | None = None, head: str | None = None, full: bool = False,
@@ -158,7 +181,10 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
         k = classify(path, text)
         file_kinds[path] = k
         file_lines[path] = text.splitlines()
-        findings.extend(rules_base.run_rules(path, text, k))
+        found = rules_base.run_rules(path, text, k)
+        if _is_lock(path):  # names there are packages: what follows `tokenizers =` is a version range, not a token
+            found = [f for f in found if f.rule_id != "ACR-SEC-002"]
+        findings.extend(found)
         findings.extend(_run_custom(custom_rules, path, file_lines[path]))
 
     timings["rules"] = time.perf_counter() - started
@@ -184,17 +210,20 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
                 except ScannerError as exc:
                     failed[scanner.name] = str(exc)
                     continue
+                except Exception as exc:  # a field missing or of another type, in a version the adapter does not know
+                    failed[scanner.name] = f"unexpected output ({type(exc).__name__}: {exc})"[:200]
+                    continue
                 # Built-in rules already honour `acr:ignore`; scanner findings get the same treatment here.
                 findings.extend(f for f in found if not _suppressed(file_lines, f))
                 ran.append(scanner.name)
 
-    # Repository policy: drop disabled rules (ids or globs) and apply per-rule severity overrides.
-    if disable:
-        findings = [f for f in findings if not any(fnmatch.fnmatch(f.rule_id, pat) for pat in disable)]
+    findings = apply_policy(findings, disable, severity_overrides or {})
+
+    # A rule that crashed says nothing about a line, so it is placed on one that is kept: at line 1 the note was dropped
+    # from every review whose change starts further down, and the check was missing without a word.
     for f in findings:
-        level = _override(f.rule_id, severity_overrides or {})
-        if level is not None:
-            f.severity = level
+        if f.rule_id == "ACR-INTERNAL" and f.path in files:
+            f.line = min(files[f.path].added_lines, default=1)
 
     # Keep only findings on lines this change touches (every line counts in full mode).
     kept = [f for f in findings if f.path in files and files[f.path].touches(f.line, f.end_line)]
@@ -202,4 +231,4 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
         lines = file_lines.get(f.path) or []
         f.fingerprint = fingerprint(f.rule_id, f.path, lines[f.line - 1] if 0 < f.line <= len(lines) else "")
     return ReviewResult(findings=dedupe(kept), files=files, file_kinds=file_kinds, scanners_run=ran, scanners_missing=missing, scanners_failed=failed, timings=timings,
-                        skipped=skipped)
+                        skipped=skipped, file_lines=file_lines)

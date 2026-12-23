@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 from . import __version__, report
-from .engine import review
+from .engine import ReviewResult, apply_policy, order, review
 from .models import CATEGORIES, Severity
 from .rules import base as rules_base
 
@@ -191,12 +192,25 @@ def _cmd_classify(paths: list[str]) -> int:
     return status
 
 
+def _drop_below(result: ReviewResult, floor: str | None) -> None:
+    """Leave out findings below --min-severity and count them."""
+    if floor:
+        level = Severity.parse(floor)
+        kept = [f for f in result.findings if f.severity >= level]
+        result.below_floor += len(result.findings) - len(kept)
+        result.findings = kept
+
+
 def _cmd_review(args: argparse.Namespace) -> int:
-    from .config import ConfigError, load
+    from .config import ConfigError, check_scanners, load
     try:
         cfg = load(Path(args.root))
     except ConfigError as exc:
         print(f"acr: config error: {exc}", file=sys.stderr)
+        return 2
+    if args.base is not None and not args.base.strip():
+        # An unset CI variable: the clean checkout would be reviewed against HEAD, find nothing and pass.
+        print("acr: --base is empty; pass the branch to compare with, e.g. --base origin/main.", file=sys.stderr)
         return 2
     if args.head and not args.base:
         # Without --base there is no range: the working tree would be reviewed and --head quietly ignored.
@@ -210,10 +224,18 @@ def _cmd_review(args: argparse.Namespace) -> int:
         if args.staged or args.full or args.base:
             print("acr: --diff-file cannot be combined with --staged, --all or --base.", file=sys.stderr)
             return 2
-        diff_text = sys.stdin.read() if args.diff_file == "-" else Path(args.diff_file).read_text(encoding="utf-8", errors="replace")
+        data = sys.stdin.buffer.read() if args.diff_file == "-" else Path(args.diff_file).read_bytes()
+        diff_text = data.decode("utf-8", errors="replace")  # not text mode: it turns a lone "\r" into a line end
     args.fail_on = args.fail_on or cfg.fail_on or "high"
     args.ai = args.ai or cfg.ai
-    only = {s.strip() for s in args.scanners.split(",")} if args.scanners else (set(cfg.scanners) if cfg.scanners else None)
+    only = set(cfg.scanners) if cfg.scanners is not None else None
+    if args.scanners:
+        only = {s.strip() for s in args.scanners.split(",") if s.strip()}
+        try:
+            check_scanners(only)
+        except ConfigError as exc:
+            print(f"acr: --scanners: {exc}", file=sys.stderr)
+            return 2
     result = review(Path(args.root), base=args.base, head=args.head, full=args.full,
                     use_scanners=not args.no_scanners, only_scanners=only, excludes=tuple(args.exclude) + tuple(cfg.exclude),
                     disable=tuple(cfg.disable), severity_overrides=cfg.severity, staged=args.staged,
@@ -226,10 +248,7 @@ def _cmd_review(args: argparse.Namespace) -> int:
         for name, secs in sorted(result.timings.items(), key=lambda kv: -kv[1]):
             print(f"acr: {name:<24} {secs * 1000:8.0f} ms", file=sys.stderr)
     floor = args.min_severity or cfg.min_severity
-    if floor:  # applied before the AI step so it never spends tokens on findings nobody will see
-        level = Severity.parse(floor)
-        kept = [f for f in result.findings if f.severity >= level]
-        result.below_floor, result.findings = len(result.findings) - len(kept), kept
+    _drop_below(result, floor)  # before the AI step, so it never spends tokens on findings nobody will see
     if args.ai_dry_run:
         from .agent.review import SYSTEM_PROMPT
         from .agent.run import build_request
@@ -247,6 +266,9 @@ def _cmd_review(args: argparse.Namespace) -> int:
         else:
             apply_ai(result, Path(args.root).resolve(), reviewer, base=args.base, head=args.head, full=args.full,
                      staged=args.staged, diff_text=diff_text, max_findings=args.ai_max_findings)
+            # The findings the reviewer added are under the same policy as the rest.
+            result.findings = sorted(apply_policy(result.findings, tuple(cfg.disable), cfg.severity), key=order)
+            _drop_below(result, floor)
         if result.ai_error:
             print(f"acr: AI review skipped: {result.ai_error}", file=sys.stderr)
     threshold = FAIL_LEVELS.get(args.fail_on)
@@ -285,9 +307,13 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
         print(f"acr: config error: {exc}", file=sys.stderr)
         return 2
     result = review(root, full=True, use_scanners=not args.no_scanners, excludes=tuple(cfg.exclude),
+                    only_scanners=set(cfg.scanners) if cfg.scanners is not None else None,
                     disable=tuple(cfg.disable), severity_overrides=cfg.severity, includes=tuple(cfg.include),
                     custom_rules=tuple(cfg.custom_rules))
     path = args.output or cfg.baseline or baseline_mod.DEFAULT_PATH
+    if (args.check or args.prune) and (left := len(baseline_mod.unchecked(root, result, path))):
+        print(f"acr: {left} entr{'y' if left == 1 else 'ies'} not checked: the scanner that reported "
+              f"{'it' if left == 1 else 'them'} did not run.")
     if args.check:
         gone = baseline_mod.stale(root, result, path)
         for e in gone:
@@ -305,6 +331,22 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command in ("review", "baseline", "init") and not Path(args.root).is_dir():
+        # `review --all` found no files under a mistyped root and passed.
+        print(f"acr: --root {args.root} is not a directory.", file=sys.stderr)
+        return 2
+    try:
+        return _run(args)
+    except subprocess.CalledProcessError as exc:  # git, e.g. a base branch that was not fetched
+        said = (exc.stderr or "").strip().splitlines()
+        print(f"acr: error: {f'git: {said[0]}' if said else exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # surface a clean error in CI logs
+        print(f"acr: error: {exc}", file=sys.stderr)
+        return 2
+
+
+def _run(args: argparse.Namespace) -> int:
     if args.command == "rules":
         return _cmd_rules(args.format, args.root, args.category)
     if args.command == "baseline":
@@ -315,11 +357,7 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_classify(args.paths)
     if args.command == "explain":
         return _cmd_explain(args.rule_id, args.root)
-    try:
-        return _cmd_review(args)
-    except Exception as exc:  # surface a clean error in CI logs
-        print(f"acr: error: {exc}", file=sys.stderr)
-        return 2
+    return _cmd_review(args)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 """Direct positive and negative tests for rules that were previously only exercised through the demo project."""
+import time
 import unittest
 
 from tests.helpers import ids
@@ -9,6 +10,52 @@ K8S = {"kubernetes"}
 DF = {"dockerfile"}
 GHA = {"github-actions"}
 TF = {"terraform"}
+
+
+class SecretCoreRules(unittest.TestCase):
+    def test_a_long_dotted_or_hyphenated_line_is_read_in_linear_time(self):
+        # path data, version lists and encoded blobs run to the engine's 20,000-character limit
+        for unit in ("a.", "9-", "token."):
+            start = time.monotonic()
+            ids("data.txt", unit * (20_000 // len(unit)) + "\n", set())
+            self.assertLess(time.monotonic() - start, 2, unit)
+
+
+    # Built from parts so the repository's own pre-commit secret scan doesn't flag the fixtures.
+    VALUE = "Tr0ub4dor" + "&3xyz"
+
+    def test_a_password_under_a_quoted_key_an_annotation_or_a_go_assignment(self):
+        for path, line in (("config.json", '  "pass' + 'word": "%s",'), ("a.py", 'os.environ["API_' + 'KEY"] = "%s"'),
+                           ("a.go", 'api' + 'Token := "%s"'), ("a.py", 'pass' + 'word: str = "%s"'),
+                           ("a.ts", 'const api' + 'Key: string | undefined = "%s"'), ("a.rb", ':pass' + 'word => "%s"')):
+            self.assertEqual(ids(path, line % self.VALUE + "\n", set()), ["ACR-SEC-002"], line)
+
+    def test_a_setting_first_on_the_line_does_not_hide_the_password_after_it(self):
+        line = 'connect(token_name="ci-deploy", pass' + f'word="{self.VALUE}")\n'
+        self.assertEqual(ids("a.py", line, PY), ["ACR-SEC-002"])
+
+    def test_quoted_keys_that_hold_settings_masks_or_text_are_not_secrets(self):
+        for line in ('"tokenizer_class": "LlamaTokenizerFast"', '"token": "token_id:9707"', '"next_page_token": "67890fghij"',
+                     '"api_key": "sk-...xyz123"', '"@aws-sdk/token-providers": "3.1150.0"', '"tokensPerSecond": "Tokens/sec"',
+                     '"tokenExpired": "\u4ee4\u724c\u5df2\u8fc7\u671f\u8bf7\u91cd\u65b0"', "ok ? 'token.saved' : 'token.updateFailed'",
+                     "'image_pull_secrets': 'list[V1LocalObjectReference]'"):
+            self.assertEqual(ids("a.json", line + "\n", set()), [], line)
+
+
+    HEADER = "-----BEGIN RSA PRIVATE " + "KEY-----"
+    BODY = "MIIEpAIBAAKCAQEAx7Kq2mN9pL4rT8vW1yZ3" * 2
+
+    def test_a_private_key_is_reported_with_its_body_wherever_it_is(self):
+        for src in (f"{self.HEADER}\n{self.BODY}\n", f'{{"private_key": "{self.HEADER}\\n{self.BODY}"}}\n',
+                    f'key := "{self.HEADER}\\n" +\n\t"{self.BODY}\\n"\n',
+                    f"{self.HEADER}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n{self.BODY}\n"):
+            self.assertIn("ACR-SEC-001", ids("k", src, set()), src)
+
+    def test_a_key_header_alone_and_the_aws_documentation_key_are_not_credentials(self):
+        for src in (f'placeholder="{self.HEADER}"\n', f"pem.replace(/{self.HEADER}/, '')\n",
+                    f'"private_key": "{self.HEADER}\\nREDACTED\\n"\n', f"{self.HEADER}\n...\n",
+                    'id: AKIAIOSFODNN7' + 'EXAMPLE\n'):
+            self.assertEqual(ids("a.ts", src, set()), [], src)
 
 
 class AppCoreRules(unittest.TestCase):

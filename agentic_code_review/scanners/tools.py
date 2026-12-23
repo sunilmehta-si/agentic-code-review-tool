@@ -34,15 +34,16 @@ class ScannerError(RuntimeError):
 
 
 def _exec(cmd: list[str], cwd: Path) -> str:
-    """Run a scanner. Most exit 1 when they find issues, so only a timeout, a failure to start, or an
-    exit code of 2+ with no output counts as an error."""
+    """Run a scanner. Most exit 1 when they find issues, but then they print a report: a non-zero exit with nothing
+    printed is an error (trivy exits 1 when it cannot download its database), and so are a timeout and a failure to start."""
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT)
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=TIMEOUT)
     except subprocess.TimeoutExpired as exc:
         raise ScannerError(f"timed out after {TIMEOUT}s (ACR_SCANNER_TIMEOUT)") from exc
     except OSError as exc:
         raise ScannerError(f"could not start: {exc}") from exc
-    if proc.returncode >= 2 and not proc.stdout.strip():
+    if proc.returncode != 0 and not proc.stdout.strip():
         last = (proc.stderr.strip().splitlines() or [""])[-1][:160]
         raise ScannerError(f"exited with {proc.returncode}" + (f": {last}" if last else ""))
     return proc.stdout
@@ -63,7 +64,7 @@ def _loads(raw: str):
                     return json.loads(raw[idx:])
                 except ValueError:
                     continue
-    return None
+    raise ScannerError(f"its output was not JSON: {raw.splitlines()[0][:120]}")
 
 
 def _rel(root: Path, p: str) -> str:
@@ -96,6 +97,11 @@ def run_gitleaks(root: Path, files: list[str]) -> list[Finding]:
 def run_semgrep(root: Path, files: list[str]) -> list[Finding]:
     config = os.environ.get("ACR_SEMGREP_CONFIG", "p/default")
     data = _loads(_exec(["semgrep", "scan", "--config", config, "--json", "--quiet", "--metrics=off", *files], root)) or {}
+    if isinstance(data, dict) and not data.get("results"):  # a bad config or an unreachable registry is reported in the JSON
+        failed = [e for e in data.get("errors") or [] if isinstance(e, dict) and e.get("level") == "error"]
+        if failed:
+            why = str(failed[0].get("message") or failed[0].get("long_msg") or failed[0].get("type") or "error")
+            raise ScannerError(why.strip().split("\n")[0][:160])
     out = []
     for r in data.get("results", []) if isinstance(data, dict) else []:
         extra = r.get("extra") or {}
@@ -103,7 +109,7 @@ def run_semgrep(root: Path, files: list[str]) -> list[Finding]:
                            title=(extra.get("message") or "Semgrep finding").split("\n")[0][:160],
                            severity=Severity.parse(extra.get("severity")), path=_rel(root, r.get("path", "")),
                            line=int((r.get("start") or {}).get("line") or 1), end_line=(r.get("end") or {}).get("line"),
-                           tool="semgrep", category="app-security", references=[(extra.get("metadata") or {}).get("source", "")][:1]))
+                           tool="semgrep", category="app-security", references=[s for s in [(extra.get("metadata") or {}).get("source")] if s]))
     return out
 
 

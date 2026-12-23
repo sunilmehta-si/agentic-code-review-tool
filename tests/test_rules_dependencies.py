@@ -93,6 +93,20 @@ class ExtraIndexRule(unittest.TestCase):
         self.assertNotIn("ACR-DEP-003", ids("uv.lock", '# --extra-index-url https://pkgs.corp/simple\n', LOCK))
 
 
+class CredentialsInUrlsStayOutOfFindings(unittest.TestCase):
+    def test_a_token_in_an_index_or_git_url_is_not_repeated_in_the_finding(self):
+        token = "Zx81kQ" + "0pLm77"
+        npm = ('{\n  "packages": {\n    "node_modules/x": {\n'
+               f'      "resolved": "git+https://ci:{token}@git.corp/x.git#main"\n    }}\n  }}\n}}\n')
+        for path, text, rule in (("requirements.txt", f"--index-url http://ci:{token}@pypi.corp/simple\n", "ACR-DEP-002"),
+                                 ("requirements.txt", f"--extra-index-url https://{token}@pypi.corp/simple\n", "ACR-DEP-003"),
+                                 ("package-lock.json", npm, "ACR-DEP-004")):
+            found = [f for f in base.run_rules(path, text, LOCK) if f.rule_id == rule]
+            self.assertEqual(len(found), 1, rule)
+            self.assertNotIn(token, found[0].detail)
+            self.assertIn(".corp/", found[0].detail)                # still says where the packages come from
+
+
 class NpmGitDependencyRule(unittest.TestCase):
     GIT = ('{\n  "packages": {\n    "node_modules/left-pad": {\n      "version": "1.3.0",\n'
            '      "resolved": "git+ssh://git@github.com/org/left-pad.git#5ce5a42c3f6f1b2e8bb2c9a05c3f9f2a70ee1a2e",\n'
@@ -108,6 +122,14 @@ class NpmGitDependencyRule(unittest.TestCase):
                                    "https://codeload.github.com/org/left-pad/tar.gz/5ce5a42c3f6f1b2e8bb2c9a05c3f9f2a70ee1a2e")
         self.assertIn("ACR-DEP-004", ids("package-lock.json", tarball, LOCK))
 
+    def test_the_next_packages_hash_is_not_this_ones(self):
+        entry = self.GIT.splitlines(keepends=True)
+        lock = "".join(entry[:6]) + "    },\n" + "".join(self.REGISTRY.splitlines(keepends=True)[2:])
+        found = [f.line for f in base.run_rules("package-lock.json", lock, LOCK) if f.rule_id == "ACR-DEP-004"]
+        self.assertEqual(found, [5])
+        own = lock.replace('      "license": "MIT"\n', '      "integrity": "sha512-XI5MPzVNApjAyhQzphX8BkmKsKUxD4LdyK24iZeQ=="\n')
+        self.assertNotIn("ACR-DEP-004", ids("package-lock.json", own, LOCK))
+
     def test_registry_packages_with_integrity_and_other_files_are_fine(self):
         self.assertNotIn("ACR-DEP-004", ids("package-lock.json", self.REGISTRY, LOCK))
         self.assertNotIn("ACR-DEP-004", ids("requirements.txt", self.GIT, LOCK))
@@ -122,6 +144,21 @@ class MovingGitRequirementRule(unittest.TestCase):
         for line in (f"pkg @ git+https://github.com/org/pkg.git@{sha}", f"git+https://github.com/org/pkg.git@{sha}#egg=pkg",
                      "requests==2.32.4", "# git+https://github.com/org/pkg.git@main"):
             self.assertNotIn("ACR-DEP-005", ids("requirements-dev.txt", line + "\n", LOCK), line)
+
+    def details(self, line):
+        return [f.detail for f in base.run_rules("requirements.txt", line + "\n", LOCK) if f.rule_id == "ACR-DEP-005"]
+
+    def test_the_user_in_the_host_is_not_the_ref(self):
+        sha, tip = "a" * 40, "no ref: the default branch's tip at install time"
+        for url in ("git+ssh://git@github.com/org/pkg.git", "pkg @ git+https://ci-bot@github.com/org/pkg.git"):
+            self.assertEqual(self.details(f"{url}@{sha}"), [], url)
+            self.assertEqual(self.details(url), [tip], url)
+            self.assertEqual(self.details(f"{url}@release/2.x#egg=pkg"), ["ref 'release/2.x' moves"], url)
+
+    def test_an_editable_install_is_read_too(self):
+        for line in ("-e git+https://github.com/org/pkg.git@main#egg=pkg", "--editable=git+ssh://git@github.com/org/pkg.git@main"):
+            self.assertEqual(self.details(line), ["ref 'main' moves"], line)
+        self.assertEqual(self.details("-e git+https://github.com/org/pkg.git@" + "a" * 40 + "#egg=pkg"), [])
 
     def test_only_pip_files_are_read(self):
         self.assertNotIn("ACR-DEP-005", ids("uv.lock", 'source = { git = "https://github.com/org/pkg?rev=main" }\n', LOCK))

@@ -192,3 +192,67 @@ class CustomRuleListingTests(unittest.TestCase):
             self.assertEqual(main(["explain", "org-007", "--root", str(root)]), 0)
         self.assertIn("Use the logger.", buf.getvalue())
         self.assertIn("svc/*", buf.getvalue())
+
+
+class WrongValueTests(unittest.TestCase):
+    """Unknown or invalid settings stop the run with a clear error instead of being silently ignored (README)."""
+
+    def test_values_of_the_wrong_type(self):
+        for body, word in (("severity: [a]\n", "severity"), ("severity: high\n", "severity"), ("baseline: [a, b]\n", "baseline"),
+                           ("1: x\nfoo: y\n", "Unknown setting"), ("custom_rules:\n  - {1: x, id: ORG-1, title: t, pattern: p}\n", "unknown key")):
+            with self.assertRaisesRegex(ConfigError, word, msg=body):
+                load(git_repo({".acr.yml": body}))
+        root = git_repo({"a.py": "x\n"})
+        (root / ".acr.yml").write_bytes(b"fail_on: h\xefgh\n")
+        with self.assertRaisesRegex(ConfigError, "UTF-8"):
+            load(root)
+
+    def test_a_scanner_that_does_not_exist(self):
+        import io
+        from contextlib import redirect_stderr
+
+        from agentic_code_review.cli import main
+        with self.assertRaisesRegex(ConfigError, "semgrp.*Known: .*semgrep"):
+            load(git_repo({".acr.yml": "scanners: [semgrp, trivy]\n"}))
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(["review", "--root", str(git_repo({"a.py": "x\n"})), "--scanners", "semgrp"]), 2)
+        self.assertIn("semgrp", err.getvalue())
+
+    def test_an_empty_scanner_list_runs_none(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+
+        from agentic_code_review.cli import main
+        from agentic_code_review.scanners.tools import Scanner
+        ran = []
+        fake = Scanner("trivy", "sh", frozenset({"*"}), lambda root, files: ran.append(1) or [])
+        for body, want in (("scanners: []\n", []), ("scanners:\n", [1])):
+            root = git_repo({".acr.yml": body})
+            (root / "a.py").write_text("x = 1\n")
+            with redirect_stdout(io.StringIO()), mock.patch("agentic_code_review.scanners.tools.ALL_SCANNERS", [fake]):
+                self.assertEqual(main(["review", "--root", str(root)]), 0)
+            self.assertEqual(ran, want, body)
+
+    def test_a_broken_config_or_a_missing_root_is_a_clean_error_in_every_command(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        from agentic_code_review.cli import main
+        bad = git_repo({".acr.yml": "severity: [a]\n"})
+        missing = str(bad / "no-such-folder")
+        for argv in (["review", "--root", str(bad), "--all"], ["baseline", "--root", str(bad)], ["rules", "--root", str(bad)],
+                     ["review", "--root", missing, "--all"], ["baseline", "--root", missing], ["init", "--root", missing],
+                     ["review", "--root", str(bad / ".acr.yml"), "--all"], ["review", "--root", str(bad), "--base", ""]):
+            with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+                self.assertEqual(main(argv), 0 if argv[0] == "rules" else 2, argv)
+            self.assertIn("acr: ", err.getvalue())
+
+    def test_a_ref_that_does_not_exist_shows_what_git_said(self):
+        import io
+        from contextlib import redirect_stderr
+
+        from agentic_code_review.cli import main
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(["review", "--root", str(git_repo({"a.py": "x\n"})), "--no-scanners", "--base", "orign/main"]), 2)
+        self.assertRegex(err.getvalue(), "acr: error: git: .*orign/main")

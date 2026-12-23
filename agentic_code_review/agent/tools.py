@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import re
 import subprocess
 from pathlib import Path
 
+from ..diff import source_text, unquote
 from .redact import redact
 
 MAX_FILE_LINES = 400
@@ -26,6 +28,36 @@ SAFE_TEMPLATES = (".env.example", ".env.sample", ".env.template", ".env.dist")
 def is_secret_file(rel: str) -> bool:
     name = Path(rel).name.lower()
     return name not in SAFE_TEMPLATES and any(fnmatch.fnmatch(name, pat) for pat in SECRET_FILES)
+
+
+HUNK_SIZES = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def hide_secret_files(diff_text: str) -> str:
+    """The diff with the lines of files such as .env left out, as read_file refuses them: redaction knows the shape of
+    provider keys and quoted passwords, not that every line of these files is a value to keep."""
+    out: list[str] = []
+    secret, old, new = False, 0, 0        # in a credentials file; old and new lines left in the current hunk
+    for line in diff_text.split("\n"):
+        if old > 0 or new > 0:            # counted, so that a removed "-- x" is not taken for a "--- x" header
+            if not line.startswith("\\"):
+                old, new = old - (line[:1] != "+"), new - (line[:1] != "-")
+            if not secret:
+                out.append(line)
+            continue
+        if line.startswith(("diff --git ", "--- ")):
+            secret = False
+        if line.startswith(("--- ", "+++ ")):
+            name = line[4:].strip()
+            secret = secret or is_secret_file(unquote(name) if name.startswith('"') else name.split("\t", 1)[0].strip())
+        elif m := HUNK_SIZES.match(line):
+            old, new = int(m.group(1) or 1), int(m.group(2) or 1)
+            if secret:
+                line = "[lines not shown: this file usually holds credentials]"
+        elif secret:
+            continue
+        out.append(line)
+    return "\n".join(out)
 
 # Provider-neutral JSON Schemas; each provider wraps them in its own tool format.
 TOOL_SPECS = [
@@ -67,6 +99,7 @@ class RepoTools:
     def __init__(self, root: Path, changed: dict[str, set[str]]):
         self.root = root.resolve()
         self.changed = changed
+        self._masked: dict[Path, list[str]] = {}
 
     # -- dispatch ---------------------------------------------------------------------
     def call(self, name: str, args: dict) -> tuple[str, bool]:
@@ -79,9 +112,11 @@ class RepoTools:
             if name == "list_changed_files":
                 return json.dumps({p: sorted(k) for p, k in sorted(self.changed.items())}), False
             return f"Unknown tool: {name}", True
-        except (KeyError, ValueError, TypeError) as exc:
+        except (KeyError, ValueError, TypeError, OverflowError) as exc:
             return f"Invalid arguments for {name}: {exc}", True
-        except PermissionError as exc:
+        except subprocess.TimeoutExpired:
+            return "The search took too long; use a simpler pattern.", True
+        except OSError as exc:  # a refusal (PermissionError), an unreadable file, a name too long
             return str(exc), True
 
     # -- tools ------------------------------------------------------------------------
@@ -93,24 +128,43 @@ class RepoTools:
 
     def read_file(self, rel: str, start: int, end: int) -> str:
         path = self._safe(rel)
-        if is_secret_file(rel):
+        inside = path.relative_to(self.root)          # where the path leads: a link may give a credentials file another name
+        if ".git" in (part.lower() for part in inside.parts):
+            raise PermissionError(f"Refused: '{rel}' is git's own data (its config can hold the checkout token), not the code under review.")
+        if is_secret_file(rel) or is_secret_file(inside.name):
             raise PermissionError(f"Refused: '{rel}' usually holds credentials, so it is never sent to the model.")
         if not path.is_file():
             return f"No such file: {rel}"
-        lines = path.read_text(errors="replace").splitlines()
+        lines = self._lines(path)
         start = max(1, start)
         end = min(len(lines), end if end >= start else start + MAX_FILE_LINES - 1, start + MAX_FILE_LINES - 1)
         body = "\n".join(f"{n:>5}  {lines[n - 1]}" for n in range(start, end + 1))
-        return redact(f"{rel} (lines {start}-{end} of {len(lines)})\n{body}")
+        return f"{rel} (lines {start}-{end} of {len(lines)})\n{body}"
+
+    def _lines(self, path: Path) -> list[str]:
+        """A file's lines with credentials masked. The whole file is masked before any of it is cut out: lines from the
+        middle of a private key, or the first half of a token, no longer look like one."""
+        if path not in self._masked:
+            self._masked[path] = redact(source_text(path.read_bytes())).splitlines()
+        return self._masked[path]
 
     def search_repo(self, pattern: str) -> str:
         if not pattern or len(pattern) > MAX_PATTERN:
             return f"Pattern must be 1-{MAX_PATTERN} characters."
-        proc = subprocess.run(["git", "-C", str(self.root), "grep", "-n", "-I", "-E", "--max-count", "5", "-e", pattern],
-                              capture_output=True, text=True, timeout=30)
-        hits = [h for h in proc.stdout.splitlines() if not is_secret_file(h.split(":", 1)[0])]
+        # -z prints names as they are: git otherwise quotes one with a non-ASCII letter, and `"caf\303\251/.env"` or a name
+        # with a colon in it did not look like a credentials file. The settings stop the user's git config adding to a line.
+        proc = subprocess.run(["git", "-C", str(self.root), "-c", "color.grep=false", "-c", "grep.column=false", "grep", "-z", "-n",
+                               "-I", "-E", "--max-count", "5", "-e", pattern], capture_output=True, timeout=30)
         if proc.returncode not in (0, 1):
-            return f"Search failed: {proc.stderr.strip()[:200]}"
-        shown = [h[:300] for h in hits[:MAX_SEARCH_RESULTS]]
+            return f"Search failed: {proc.stderr.decode(errors='replace').strip()[:200]}"
+        hits = []
+        for hit in proc.stdout.decode(errors="replace").split("\n"):
+            m = re.match(r"([^\0]+)\0(\d+)[\0:]", hit)
+            if m and not is_secret_file(m.group(1)):
+                hits.append((m.group(1), int(m.group(2))))
+        shown = []
+        for name, number in hits[:MAX_SEARCH_RESULTS]:
+            lines = self._lines(self.root / name)
+            shown.append(f"{name}:{number}:{lines[number - 1] if number <= len(lines) else ''}"[:300])
         more = f"\n... {len(hits) - len(shown)} more" if len(hits) > len(shown) else ""
-        return redact("\n".join(shown) + more) if shown else "No matches."
+        return "\n".join(shown) + more if shown else "No matches."

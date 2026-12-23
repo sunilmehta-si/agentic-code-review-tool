@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
+from .app import _bracketed, _python_strings, _report_spans
 from .base import is_test, line_matches, make, rule
 
 AI = ["ai-code"]
@@ -55,14 +56,24 @@ def model_supply_chain(path, text, lines):
         return
     info = model_supply_chain.info
     remote = re.compile(r"trust_remote_code\s*=\s*True")
-    torch_load = re.compile(r"\btorch\.load\((?![^)]*weights_only\s*=\s*True)")
     yield from line_matches(info, path, lines, remote)
-    yield from line_matches(info, path, lines, torch_load)
-    unpinned = re.compile(r"\.from_pretrained\((?![^)]*revision\s*=)")
-    for i, line in enumerate(lines, start=1):
-        if unpinned.search(line) and ")" in line:
-            yield make(info, path, i, "Model is not pinned to a revision, so a changed upstream repo changes your code.",
-                       severity=Severity.LOW)
+    strings = _python_strings(text) if path.endswith(".py") else []
+    for m in re.finditer(r"\b(torch)\.load\(|\.from_pretrained\(", text):
+        if any(a <= m.start() < b for a, b in strings):
+            continue                                       # a docstring that mentions the call
+        # the whole call: the argument can follow a nested call, torch.load(os.path.join(d, f), weights_only=True), or sit
+        # on a later line
+        args = _bracketed(text, m.start(), "(", ")")
+        if m.group(1):
+            if not re.search(r"\bweights_only\s*=\s*True\b", args):
+                yield from _report_spans(info, path, text, lines, [m.start()], "")
+        # only a call on one line, as before: the long ones often load a path the program downloaded itself. **kwargs may
+        # carry the revision; don't guess
+        elif not re.search(r"\brevision\s*[=:]|\*\*|\n", args):
+            for f in _report_spans(info, path, text, lines, [m.start()],
+                                   "Model is not pinned to a revision, so a changed upstream repo changes your code."):
+                f.severity = Severity.LOW
+                yield f
 
 
 @rule("ACR-AI-005", "LLM call without an output-token limit (LLM10 Unbounded Consumption)", Severity.MEDIUM, "ai-security", AI,
@@ -99,13 +110,29 @@ def key_in_browser(path, text, lines):
     yield from line_matches(key_in_browser.info, path, lines, pat)
 
 
+STRING_LITERAL = re.compile(r"""(?<![\w"'])([fF][rR]?|[rR][fF])?("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(`(?:[^`\\]|\\.)*`)""")
+
+
+def _without_text(line: str) -> str:
+    """The line with the words of its string literals removed and the values put into them kept: {x} of an f-string,
+    ${x} of a template."""
+    return STRING_LITERAL.sub(lambda m: " ".join(re.findall(r"\{[^{}]*\}", m.group(0))) if m.group(1) or m.group(3) else "''", line)
+
+
 @rule("ACR-AI-007", "Full prompts or model responses written to logs (LLM02 Sensitive Information Disclosure)", Severity.LOW,
       "ai-security", AI,
       fix="Log metadata (model, token counts, latency, request id), not raw prompts or completions that may hold personal data.",
       references=[OWASP_LLM])
 def prompt_logging(path, text, lines):
-    pat = re.compile(r"\b(logger|logging|log|console)\.(info|debug|warning|warn|log|error)\([^)]*\b(prompt|messages|completion|llm_response|model_output)\b")
-    yield from line_matches(prompt_logging.info, path, lines, pat)
+    """The value has to be logged, not the word: "Waiting for completion" says nothing, and the length of a prompt or a
+    completion's usage is the metadata the fix asks for."""
+    call = re.compile(r"\b(logger|logging|log|console)\.(info|debug|warning|warn|log|error)\(")
+    size = re.compile(r"\blen\([^()]*\)|[\w.]+\.length\b")
+    logged = re.compile(r"\b(\w+_)?(prompt|messages|completion|llm_response|model_output)\b(?!\.(usage|id|model|created)\b|\(|\s*=[^=])")
+    for f in line_matches(prompt_logging.info, path, lines, call):
+        code = _without_text(lines[f.line - 1])
+        if any(logged.search(size.sub("", _bracketed(code, m.start(), "(", ")"))) for m in call.finditer(code)):
+            yield f
 
 
 @rule("ACR-AI-008", "Secret or credential placed in a system prompt (LLM07 System Prompt Leakage)", Severity.HIGH,
@@ -205,8 +232,10 @@ def jupyter_no_auth(path, text, lines):
     """The token or password option of ServerApp, NotebookApp or IdentityProvider set to an empty string, on a command
     line, in a manifest's args or in a jupyter_server_config.py. Jupyter's security guide gives empty values as the
     way to turn authentication off."""
-    pat = re.compile(r"""\b(ServerApp|NotebookApp|IdentityProvider)\.(token|password)\s*=\s*"""
-                     r"""(''|""|\\['"]\\['"]|['"]?(\s|$|[,\]]))""")
+    # An empty pair of quotes, or nothing at all right after the =. On a command line a space there ends the option; in a
+    # config file, c.ServerApp.token = os.environ["TOKEN"], it only comes before the value.
+    pat = re.compile(r"""\b(ServerApp|NotebookApp|IdentityProvider)\.(token|password)"""
+                     r"""(\s*=\s*(''(?!')|""(?!")|\\['"]\\['"])|=['"]?(\s*$|[,\]]|\s+(?=[-&|;'"\\])))""")
     for f in line_matches(jupyter_no_auth.info, path, lines, pat):
         if not lines[f.line - 1].lstrip().startswith("#"):
             yield f

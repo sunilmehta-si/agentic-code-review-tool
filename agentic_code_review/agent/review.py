@@ -6,6 +6,7 @@ support prompt caching (Anthropic) can reuse it across every review.
 from __future__ import annotations
 
 import json
+import re
 
 from .redact import redact
 
@@ -90,7 +91,7 @@ def parse_result(text: str) -> dict:
     """Parse the model's final JSON; tolerate a fenced code block."""
     t = text.strip()
     if t.startswith("```"):
-        t = t.split("\n", 1)[1].rsplit("```", 1)[0]
+        t = re.sub(r"^```\w*", "", t).rsplit("```", 1)[0]
     try:
         data = json.loads(t)
     except ValueError as exc:

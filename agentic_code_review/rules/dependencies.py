@@ -13,6 +13,7 @@ import yaml
 from ..classify import PIP_PINS
 from ..models import Finding, Severity
 from .base import ignored, line_matches, make, rule
+from .secrets import public_url
 
 LOCK = {"lockfile"}
 DEPENDABOT = {"dependabot"}
@@ -104,7 +105,7 @@ def insecure_package_source(path: str, text: str, lines: list[str]) -> Iterable[
         if line.lstrip().startswith("#") or ignored(line, info.rule_id):
             continue
         if m := INSECURE_SOURCE.search(line):
-            yield make(info, path, i, f"{m.group(2)}: anyone on the network path can serve a different package.")
+            yield make(info, path, i, f"{public_url(m.group(2))}: anyone on the network path can serve a different package.")
         elif m := TRUSTED_HOST.match(line):
             yield make(info, path, i, f"--trusted-host {m.group(1)} accepts any certificate, or none, from that host.")
 
@@ -127,11 +128,19 @@ def extra_index_confusion(path: str, text: str, lines: list[str]) -> Iterable[Fi
         return
     for i, line in enumerate(lines, start=1):
         if (m := EXTRA_INDEX.match(line)) and not ignored(line, info.rule_id):
-            yield make(info, path, i, f"{m.group(1)} is searched alongside the default index for every package.")
+            yield make(info, path, i, f"{public_url(m.group(1))} is searched alongside the default index for every package.")
 
 
 NPM_RESOLVED = re.compile(r'^\s*"resolved"\s*:\s*"((?:git\+[a-z]+://|git://|github:|https://codeload\.github\.com/)[^"]+)"')
 NPM_INTEGRITY = re.compile(r'^\s*"integrity"\s*:\s*"sha(256|384|512)-')
+
+
+def _npm_entry(lines: list[str], line: int) -> list[str]:
+    """The lines of the package around `line`: up and down to its own braces, since the next package's integrity is a few
+    lines away. An older lock nests a package's own dependencies in it, after the package's fields."""
+    start = next((i for i in range(line - 1, -1, -1) if lines[i].rstrip().endswith("{")), 0)
+    end = next((i for i in range(line, len(lines)) if re.match(r"\s*}|.*{\s*$", lines[i])), len(lines))
+    return lines[start:end]
 
 
 @rule("ACR-DEP-004", "npm lock installs a package from git with no integrity hash", Severity.LOW, "dependency", LOCK,
@@ -147,13 +156,14 @@ def npm_git_without_integrity(path: str, text: str, lines: list[str]) -> Iterabl
     for i, line in enumerate(lines, start=1):
         if not (m := NPM_RESOLVED.match(line)) or ignored(line, info.rule_id):
             continue
-        entry = lines[max(0, i - 6):i + 6]                    # the package's own object: a few lines either side
-        if not any(NPM_INTEGRITY.match(other) for other in entry):
-            yield make(info, path, i, f"{m.group(1)[:120]} is installed without a hash to check it against.")
+        if not any(NPM_INTEGRITY.match(other) for other in _npm_entry(lines, i)):
+            yield make(info, path, i, f"{public_url(m.group(1))[:120]} is installed without a hash to check it against.")
 
 
+# The ref follows the last @ of the path; one before the first / belongs to the host (git@github.com, TOKEN@github.com).
 MOVING_GIT_REQUIREMENT = re.compile(
-    r"^\s*(?:[\w.\[\]-]+\s*@\s*)?git\+(?:https?|ssh)://[^\s#]+?(?:@(?P<ref>[^\s#]+))?(?:#|\s|$)")
+    r"^\s*(?:-e\s+|--editable[=\s]+|[\w.\[\],-]+\s*@\s*)?[\"']?git\+(?:https?|ssh|git)://[^\s#/]+(?:/[^\s#@\"']*)?"
+    r"(?:@(?P<ref>[^\s#\"']+))?(?:[\"'#]|\s|$)")
 
 
 @rule("ACR-DEP-005", "pip requirement installed from a moving git ref", Severity.MEDIUM, "dependency",

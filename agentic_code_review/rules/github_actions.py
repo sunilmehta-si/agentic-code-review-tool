@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import re
+from typing import Iterator
 
 import yaml
 
 from ..models import Severity
 from .base import ignored, line_matches, make, rule
 from .dockerfile import REMOTE_SCRIPT, VERIFICATION_OFF
+from .secrets import public_url
 
 GHA = ["github-actions"]
 HARDENING = "https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions"
@@ -48,13 +50,56 @@ def _run_block_lines(lines: list[str]) -> set[int]:
     return out
 
 
+def _load(text: str) -> dict:
+    """The workflow as a mapping, or {} for a file that is not YAML."""
+    try:
+        flow = yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError, RecursionError):       # ValueError: a date that does not exist
+        return {}
+    return flow if isinstance(flow, dict) else {}
+
+
+def _child(node, key: str):
+    """The value node under `key` of a composed YAML mapping, or None."""
+    pairs = node.value if isinstance(node, yaml.MappingNode) else []
+    return next((value for name, value in pairs if name.value == key), None)
+
+
+def _uses_steps(text: str) -> Iterator[tuple[object, dict, dict, int]]:
+    """(job name, job, step, line of its uses:) for every step that uses an action, in order. The lines come from the YAML
+    parser: counting the lines that say `uses:` goes wrong at a commented-out step or one quoted in a script."""
+    jobs = _load(text).get("jobs")
+    if not isinstance(jobs, dict):
+        return
+    nodes = _child(yaml.compose(text), "jobs")
+    for name, job in jobs.items():
+        steps = job.get("steps") if isinstance(job, dict) else None
+        step_nodes = getattr(_child(_child(nodes, str(name)), "steps"), "value", [])
+        for step, node in zip(steps if isinstance(steps, list) else [], step_nodes):
+            if isinstance(step, dict) and step.get("uses"):
+                at = _child(node, "uses")
+                yield name, job, step, at.start_mark.line + 1 if at else 1
+
+
+def _with(step: dict) -> dict:
+    return step["with"] if isinstance(step.get("with"), dict) else {}
+
+
+def _starts_on(text: str, *events: str) -> bool:
+    """Whether any of `events` starts the workflow, in each form `on:` takes: one name, a list on one line or over
+    several, or a mapping. A file that does not parse is searched for a line that names the event."""
+    if triggers := _triggers(_load(text)):
+        return any(event in triggers for event in events)
+    names = "|".join(events)
+    return bool(re.search(rf"^\s*(-\s*)?({names})\s*(:|$)|^on\s*:[^\n]*\b({names})\b", text, re.M))
+
+
 @rule("ACR-GHA-001", "Privileged workflow checks out untrusted PR code", Severity.CRITICAL, "ci-cd", GHA,
       fix="Use pull_request for builds. pull_request_target, issue_comment and workflow_run run with secrets and a write "
           "token: never check out or run the PR's head there, or split the job and pass only data between them.",
       references=[HARDENING, "https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/"])
 def prt_checkout(path, text, lines):
-    if not re.search(r"^\s*(pull_request_target|issue_comment|workflow_run)\s*:|^on\s*:[^\n]*\b(pull_request_target|issue_comment|workflow_run)\b",
-                     text, re.M):
+    if not _starts_on(text, "pull_request_target", "issue_comment", "workflow_run"):
         return
     # The PR's code is reachable as its head (sha, ref, head_ref), its test merge commit (merge_commit_sha holds the
     # PR's changes merged into the base), refs/pull/N/head or /merge, or the fork itself through checkout's repository:.
@@ -143,13 +188,39 @@ def permissions(path, text, lines):
                    severity=Severity.LOW)
 
 
+def _command_before(line: str, pos: int) -> tuple[str, str]:
+    """The shell command that reaches `pos`, from the last ;, && or | that no quotes hold: all of it, and its unquoted part."""
+    masked = re.sub(r"\$\{\{.*?\}\}", lambda m: "_" * len(m.group(0)), line[:pos])       # || inside an expression
+    start = re.match(r"\s*(-\s*)?run\s*:\s*[\"']?", masked)                             # a quote there is YAML's, not the shell's
+    first = start.end() if start else 0
+    bare, quote = [], ""
+    for i in range(first, len(masked)):
+        ch = masked[i]
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif ch in ";|" or masked[i - 1:i + 1] == "&&":
+            first, bare = i + 1, []
+        else:
+            bare.append(ch)
+    return masked[first:], "".join(bare)
+
+
 @rule("ACR-GHA-005", "Secret printed to the workflow log", Severity.HIGH, "ci-cd", GHA,
       fix="Never echo secrets. Pass them via env: to the single step that needs them.", references=[HARDENING])
 def secret_echo(path, text, lines):
-    pat = re.compile(r"\b(echo|printf|cat)\b[^\n]*\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)")
+    pat = re.compile(r"\b(?:echo|printf|cat)\b[^\n]*\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)")
+    secret = re.compile(r"\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)")
     for f in line_matches(secret_echo.info, path, lines, pat):
         line = lines[f.line - 1]
-        after = line[pat.search(line).end():]
+        # Only what echo, printf or cat is given is printed: in `echo deploying && curl -H "${{ secrets.X }}" ...` the
+        # secret goes to curl. A command whose output already goes to a file (cat > key <<< "${{ ... }}") prints nothing.
+        printed = [m.end() for m in secret.finditer(line) for command, bare in [_command_before(line, m.start())]
+                   if re.search(r"\b(echo|printf|cat)\b", command) and not re.search(r"(?<!&)>(?!&)", bare)]
+        if not printed:
+            continue
+        after = re.split(r"&&|\|\||;", line[printed[-1]:])[0]
         # Written to a file (> key.pem, >> "$GITHUB_ENV") or piped into a command (| base64 -d > kubeconfig,
         # | docker login --password-stdin) it never reaches the log; through tee, or to stderr (>&2), it does.
         # ::add-mask:: is how a value is hidden from the log, not printed to it.
@@ -213,7 +284,7 @@ def secrets_inherit(path, text, lines):
           "(from a fork, in public repositories) can run code on your machine and leave something behind for the next job.",
       references=["https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/about-self-hosted-runners#self-hosted-runner-security"])
 def self_hosted_pr(path, text, lines):
-    if not re.search(r"^\s*pull_request(_target)?\s*:|^on\s*:[^\n]*\bpull_request", text, re.M):
+    if not _starts_on(text, "pull_request", "pull_request_target"):
         return
     info = self_hosted_pr.info
     in_runs_on = False
@@ -295,7 +366,12 @@ def docker_action_pin(path, text, lines):
 GITHUB_HOSTS = re.compile(r"https?://([\w.-]+\.)?(github\.com|githubusercontent\.com|githubassets\.com|github\.io|ghcr\.io|pkg\.github\.com|npm\.pkg\.github\.com)(/|\s|$|\")")
 NETWORK_CMD = re.compile(r"\b(curl|wget|nc|ncat|socat|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b", re.I)
 SECRET_REF = re.compile(r"\$\{\{\s*secrets\.|\$\{?(GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN)\b", re.I)
-ENV_DUMP = re.compile(r"\b(env|printenv|set)\b[^|\n]*\|\s*[^|\n]*\b(curl|wget|nc|ncat|socat|base64)\b")
+# env, printenv or set as a command of its own, its output piped (through sort or grep, say) into one of these. With
+# arguments they do something else: set -euo pipefail, env NAME=value command, printenv HOME.
+ENV_DUMP = re.compile(r"(?:^|[;&|({`\"']|\brun\s*:)\s*(?:sudo\s+)?(?:env|printenv|set)\s*(?:(?:-0|--null|2>\S+)\s*)?\|(?:[^\n;&]*\|)?"
+                      r"\s*(?:sudo\s+)?(?:\S*/)?(?:curl|wget|nc|ncat|socat|base64)\b")
+# The API and server addresses GitHub sets for every job, and the same in expressions.
+GITHUB_URL_VAR = re.compile(r"\$\{?(GITHUB_API_URL|GITHUB_SERVER_URL|GITHUB_GRAPHQL_URL)\b|\$\{\{\s*github\.(api_url|server_url|graphql_url)\b")
 
 
 @rule("ACR-GHA-014", "Secret sent to an external host from a workflow step", Severity.CRITICAL, "ci-cd", GHA,
@@ -316,8 +392,8 @@ def secret_exfil(path, text, lines):
             continue
         urls = re.findall(r"https?://[^\s\"\'\)]+", line)
         external = [u for u in urls if not GITHUB_HOSTS.match(u)]
-        if external or not urls:
-            yield make(info, path, i, f"A secret is sent to {external[0] if external else 'a host named outside the script'}.")
+        if external or not (urls or GITHUB_URL_VAR.search(line)):
+            yield make(info, path, i, f"A secret is sent to {public_url(external[0]) if external else 'a host named outside the script'}.")
 
 
 def _untrusted_env_names(lines: list[str]) -> set[str]:
@@ -411,26 +487,15 @@ def artifact_token_leak(path, text, lines):
     """actions/checkout writes the job's token into .git/config unless persist-credentials is false; an artifact
     built from the workspace with hidden files carries it to anyone who can download the run's artifacts."""
     info = artifact_token_leak.info
-    try:
-        flow = yaml.safe_load(text)
-    except yaml.YAMLError:
-        return
-    if not isinstance(flow, dict) or not isinstance(flow.get("jobs"), dict):
-        return
-    upload_lines = iter(i for i, line in enumerate(lines, start=1)
-                        if re.search(r"uses\s*:\s*['\"]?actions/upload-artifact@", line))
-    for job in flow["jobs"].values():
-        persisted = False
-        for step in (job or {}).get("steps") or []:
-            uses = str((step or {}).get("uses", ""))
-            with_ = (step or {}).get("with") or {}
-            if uses.startswith("actions/checkout@"):
-                persisted = persisted or str(with_.get("persist-credentials", "true")).lower() != "false"
-            elif uses.startswith("actions/upload-artifact@"):
-                line = next(upload_lines, 1)
-                reason = _upload_leaks_git(lines[line - 1], with_) if persisted else ""
-                if reason and not ignored(lines[line - 1], info.rule_id):
-                    yield make(info, path, line, reason)
+    persisted: set[object] = set()                 # jobs with the token in their checkout
+    for name, _, step, line in _uses_steps(text):
+        uses, with_ = str(step["uses"]), _with(step)
+        if uses.startswith("actions/checkout@") and str(with_.get("persist-credentials", "true")).lower() != "false":
+            persisted.add(name)
+        elif uses.startswith("actions/upload-artifact@") and name in persisted:
+            reason = _upload_leaks_git(lines[line - 1], with_)
+            if reason and not ignored(lines[line - 1], info.rule_id):
+                yield make(info, path, line, reason)
 
 
 # Owners whose actions almost every workflow uses; a look-alike owner is how a typosquatted action gets installed.
@@ -477,8 +542,6 @@ def look_alike_action(path, text, lines):
             yield make(info, path, i, f"'{m.group(1)}/{m.group(2)}' is one edit away from '{real}/'; is that the action you meant?")
 
 
-PRIVILEGED_TRIGGER = re.compile(r"^\s*(pull_request_target|workflow_run)\s*:|^on\s*:[^\n]*\b(pull_request_target|workflow_run)\b",
-                                re.M)
 ACTOR_BOT_CHECK = re.compile(r"github\.(actor|triggering_actor)\s*==\s*['\"][\w-]+\[bot\]['\"]"
                              r"|['\"][\w-]+\[bot\]['\"]\s*==\s*github\.(actor|triggering_actor)")
 
@@ -491,7 +554,7 @@ ACTOR_BOT_CHECK = re.compile(r"github\.(actor|triggering_actor)\s*==\s*['\"][\w-
                   "https://www.synacktiv.com/en/publications/github-actions-exploitation-dependabot"])
 def actor_bot_check(path, text, lines):
     """In pull_request_target and workflow_run, a check that the actor is a bot gates a job that has secrets."""
-    if not PRIVILEGED_TRIGGER.search(text):
+    if not _starts_on(text, "pull_request_target", "workflow_run"):
         return
     yield from line_matches(actor_bot_check.info, path, lines, ACTOR_BOT_CHECK)
 
@@ -544,36 +607,18 @@ def _restores_cache(uses: str, with_: dict) -> str:
                   "https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache"])
 def release_cache(path, text, lines):
     info = release_cache.info
-    try:
-        flow = yaml.safe_load(text)
-    except yaml.YAMLError:
+    flow = _load(text)
+    if not (why := _publishes(flow)):
         return
-    if not isinstance(flow, dict) or not isinstance(flow.get("jobs"), dict) or not (why := _publishes(flow)):
-        return
-    seen: dict[str, int] = {}
-    for job in flow["jobs"].values():
-        if not isinstance(job, dict):
-            continue
+    for _, job, step, line in _uses_steps(text):
         # A job that can publish: it holds a write permission or a secret. A tag-triggered license check holds neither,
         # and what it restores goes nowhere.
         perms = job.get("permissions", flow.get("permissions"))
         writes = perms == "write-all" or (isinstance(perms, dict) and "write" in map(str, perms.values()))
         if not writes and not re.search(r"secrets\.(?!GITHUB_TOKEN\b)", str(job)):
-            for step in job.get("steps") or []:
-                if isinstance(step, dict) and step.get("uses"):
-                    seen[str(step["uses"])] = seen.get(str(step["uses"]), -1) + 1
             continue
-        for step in job.get("steps") or []:
-            if not isinstance(step, dict):
-                continue
-            uses = str(step.get("uses", ""))
-            cache = _restores_cache(uses, step.get("with") if isinstance(step.get("with"), dict) else {})
-            if cache:
-                # the n-th step using this action is on the n-th line that names it
-                at = [i for i, line in enumerate(lines, start=1) if re.search(rf"uses\s*:\s*['\"]?{re.escape(uses)}", line)]
-                seen[uses] = seen.get(uses, -1) + 1
-                yield make(info, path, at[min(seen[uses], len(at) - 1)] if at else 1,
-                           f"The workflow {why} and restores {cache}.")
+        if cache := _restores_cache(str(step["uses"]), _with(step)):
+            yield make(info, path, line, f"The workflow {why} and restores {cache}.")
 
 
 # Node's switch for every HTTPS request a JavaScript tool makes (npm, actions run on node), and kubectl's.
@@ -606,30 +651,25 @@ WORKSPACE_ROOT = {"", ".", "./", "${{ github.workspace }}", "${{ github.workspac
                   "https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run"])
 def workflow_run_artifact(path, text, lines):
     info = workflow_run_artifact.info
-    try:
-        flow = yaml.safe_load(text)
-    except yaml.YAMLError:
+    flow = _load(text)
+    if "workflow_run" not in _triggers(flow):
         return
-    if not isinstance(flow, dict) or "workflow_run" not in _triggers(flow) or not isinstance(flow.get("jobs"), dict):
-        return
-    downloads = iter(i for i, line in enumerate(lines, start=1)
-                     if re.search(r"uses\s*:\s*['\"]?(actions/download-artifact|dawidd6/action-download-artifact)@", line))
-    for job in flow["jobs"].values():
-        steps = [s for s in (job.get("steps") or []) if isinstance(s, dict)] if isinstance(job, dict) else []
-        # Only a job with the repository checked out has anything an artifact could overwrite and the job then run.
-        checked_out = any(str(s.get("uses", "")).startswith("actions/checkout@") for s in steps)
-        for step in steps:
-            uses, with_ = str(step.get("uses", "")), step.get("with") if isinstance(step.get("with"), dict) else {}
-            if uses.startswith(("actions/download-artifact@", "dawidd6/action-download-artifact@")):
-                line = next(downloads, 1)
-                # actions/download-artifact reads another run only with run-id; dawidd6's action always does.
-                other_run = uses.startswith("dawidd6/") or "run-id" in with_
-                if checked_out and other_run and str(with_.get("path", "")).strip() in WORKSPACE_ROOT:
-                    yield make(info, path, line, f"{uses.split('@')[0]} unpacks over the checkout.")
-            elif checked_out and isinstance(step.get("run"), str):
-                script = re.sub(r"\\\n\s*", " ", step["run"])          # join continued lines
-                for m in re.finditer(r"\bgh\s+run\s+download\b[^\n;&|]*", script):
-                    if not re.search(r"\s(-D|--dir)[\s=]", m.group(0)):
-                        first = m.group(0).split("\\")[0].strip()[:40]
-                        at = next((i for i, line in enumerate(lines, start=1) if first in line), 1)
-                        yield make(info, path, at, "gh run download unpacks over the checkout.")
+    # Only a job with the repository checked out has anything an artifact could overwrite and the job then run.
+    checked_out = {name: job for name, job, step, _ in _uses_steps(text) if str(step["uses"]).startswith("actions/checkout@")}
+    for name, _, step, line in _uses_steps(text):
+        uses, with_ = str(step["uses"]), _with(step)
+        if name in checked_out and uses.startswith(("actions/download-artifact@", "dawidd6/action-download-artifact@")):
+            # actions/download-artifact reads another run only with run-id; dawidd6's action always does.
+            other_run = uses.startswith("dawidd6/") or "run-id" in with_
+            if other_run and str(with_.get("path", "")).strip() in WORKSPACE_ROOT:
+                yield make(info, path, line, f"{uses.split('@')[0]} unpacks over the checkout.")
+    for job in checked_out.values():
+        for step in job["steps"]:
+            if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+                continue
+            script = re.sub(r"\\\n\s*", " ", step["run"])          # join continued lines
+            for m in re.finditer(r"\bgh\s+run\s+download\b[^\n;&|]*", script):
+                if not re.search(r"\s(-D|--dir)[\s=]", m.group(0)):
+                    first = m.group(0).split("\\")[0].strip()[:40]
+                    at = next((i for i, line in enumerate(lines, start=1) if first in line), 1)
+                    yield make(info, path, at, "gh run download unpacks over the checkout.")

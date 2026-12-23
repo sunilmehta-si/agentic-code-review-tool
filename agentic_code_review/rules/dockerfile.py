@@ -10,14 +10,74 @@ DF = ["dockerfile"]
 CIS = "https://docs.docker.com/build/building/best-practices/"
 
 
+# <<EOF, <<-EOF, <<"EOF"; not the shell's here-string (<<< "x").
+HEREDOC = re.compile(r"(?<!<)<<-?([\"']?)([A-Za-z_]\w*)\1")
+
+
+def _instructions(lines: list[str]):
+    """(first line, last line, joined text) for every instruction, 1-based. One may span several physical lines, with
+    backslashes or as a heredoc (RUN <<EOF ... EOF), so a line inside it that starts with FROM or USER is a program's
+    own text (Python's `from x import y`), not an instruction."""
+    # Windows Dockerfiles make ` the escape character at the top, so a path ending in \ does not continue the line.
+    escape = "`" if any(re.match(r"#\s*escape\s*=\s*`", l, re.I) for l in lines[:2]) else "\\"
+    i = 0
+    while i < len(lines):
+        if not lines[i].strip() or lines[i].lstrip().startswith("#"):
+            i += 1
+            continue
+        start, parts = i, [lines[i]]
+        # Comment and empty lines inside the instruction are dropped by Docker before lines are joined, so one does not
+        # end it even without a backslash, and it is not part of the command.
+        more = lines[i].rstrip().endswith(escape)
+        while more and i + 1 < len(lines):
+            i += 1
+            if lines[i].strip() and not lines[i].lstrip().startswith("#"):
+                parts.append(lines[i])
+                more = lines[i].rstrip().endswith(escape)
+        text = " ".join(x.rstrip().rstrip(escape).strip() for x in parts)
+        if re.match(r"(RUN|COPY|ADD)\b", text, re.I):
+            for m in HEREDOC.finditer(text):
+                end = next((n for n in range(i + 1, len(lines)) if lines[n].strip() == m.group(2)), None)
+                if end is None:                  # no such line: a shift ($((1<<N))), not a heredoc
+                    continue
+                body = [b.strip() for b in lines[i + 1:end]]
+                text = text.replace(m.group(0), "", 1) + " ; " + " ; ".join(b for b in body if b and not b.startswith("#"))
+                i = end
+        yield start + 1, i + 1, text
+        i += 1
+
+
+def _run_blocks(lines: list[str]):
+    """(first line, last line, joined text) for every RUN instruction, 1-based."""
+    return [block for block in _instructions(lines) if re.match(r"RUN\b", block[2], re.I)]
+
+
+def _over_lines(info, path: str, lines: list[str], pattern: re.Pattern[str], what: re.Pattern[str]):
+    """A finding for each instruction over several lines that matches `pattern` only once joined, on the line that holds
+    `what` (the package, the option), which is the one to change."""
+    for start, end, text in _instructions(lines):
+        body = range(start, end + 1)
+        if end == start or not pattern.search(text) or any(pattern.search(lines[i - 1]) for i in body):
+            continue
+        for i in body:
+            if what.search(lines[i - 1]) and not lines[i - 1].lstrip().startswith("#"):
+                yield make(info, path, i)
+                break
+
+
+def _starts(lines: list[str]) -> set[int]:
+    """The lines an instruction starts on."""
+    return {start for start, _end, _text in _instructions(lines)}
+
+
 @rule("ACR-DOCKER-001", "Base image not pinned (latest or no tag)", Severity.MEDIUM, "container", DF,
       fix="Pin the base image to a version and, ideally, a digest: FROM python:3.12-slim@sha256:...", references=[CIS])
 def base_pin(path, text, lines):
     info = base_pin.info
-    stages = set()
+    stages, starts = set(), _starts(lines)
     for i, line in enumerate(lines, start=1):
         m = re.match(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
-        if not m:
+        if not m or i not in starts:
             continue
         ref, alias = m.group(1), m.group(2)
         if alias:
@@ -36,7 +96,10 @@ def root_user(path, text, lines):
     # The user that counts is the final stage's: a USER in a build stage does not carry into a later FROM, unless that
     # FROM starts from the build stage itself.
     stages: list[dict] = []
+    starts = _starts(lines)
     for i, line in enumerate(lines, start=1):
+        if i not in starts:
+            continue
         m = re.match(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
         if m:
             stages.append({"line": i, "ref": m.group(1).lower(), "alias": (m.group(2) or "").lower(), "user": None})
@@ -55,8 +118,9 @@ def root_user(path, text, lines):
         parent = by_alias[parent["ref"]]
         user = parent["user"]
     # distroless's nonroot tags (static:nonroot, cc-debian12:debug-nonroot) are built with USER 65532.
-    if user is None and not re.search(r"[:-]nonroot(@|$)", parent["ref"]):
-        yield make(info, path, final["line"], "The final stage never switches away from root.")
+    if user is None:
+        if not re.search(r"[:-]nonroot(@|$)", parent["ref"]):
+            yield make(info, path, final["line"], "The final stage never switches away from root.")
         return
     i, l = user
     if re.match(r"^\s*USER\s+(root|0)(:|\s|$)", l, re.I):
@@ -98,10 +162,19 @@ def add_url(path, text, lines):
     yield from line_matches(add_url.info, path, lines, re.compile(r"^\s*ADD\s+(--\S+\s+)*https?://", re.I))
 
 
-SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)
+SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN(?!IZ)|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)
 # Names that hold where a secret is or what it is called, not the secret: POSTGRES_PASSWORD_FILE=/run/secrets/pg,
 # TOKEN_URL, SECRET_NAME, API_KEY_HEADER.
 NOT_A_SECRET = re.compile(r"_(FILE|PATH|DIR|URL|URI|ENDPOINT|NAME|HEADER|LENGTH|TTL|EXPIRY|ENABLED|REQUIRED|TYPE|ENV|VAR)$", re.I)
+# A switch (ALLOW_EMPTY_PASSWORD=yes) or, for a model's tokens, a count (MAX_TOKENS=4096).
+SWITCH = re.compile(r"true|false|yes|no|on|off|[01]", re.I)
+
+
+def _is_secret(key: str, value: str) -> bool:
+    names = {n.upper() for n in SECRET_NAME.findall(key)}
+    if not names or NOT_A_SECRET.search(key) or not value or SWITCH.fullmatch(value):
+        return False
+    return not (names == {"TOKEN"} and value.isdigit())
 
 
 @rule("ACR-DOCKER-005", "Secret baked into the image via ENV or ARG", Severity.HIGH, "container", DF,
@@ -109,18 +182,24 @@ NOT_A_SECRET = re.compile(r"_(FILE|PATH|DIR|URL|URI|ENDPOINT|NAME|HEADER|LENGTH|
       references=["https://docs.docker.com/build/building/secrets/"])
 def secret_env(path, text, lines):
     info = secret_env.info
-    for i, line in enumerate(lines, start=1):
-        m = re.match(r"^\s*(ENV|ARG)\s+(.*)$", line, re.I)
-        if not m or ignored(line, info.rule_id):
+    # One ENV often sets many variables, each on a continuation line of its own, and that line is the one to report.
+    settings = [(i, m.group(1).upper(), lines[i - 1][m.end():] if i == start else lines[i - 1])
+                for start, end, _text in _instructions(lines)
+                if (m := re.match(r"^\s*(ENV|ARG)\b", lines[start - 1], re.I)) for i in range(start, end + 1)]
+    for i, keyword, body in settings:
+        if body.lstrip().startswith("#") or ignored(lines[i - 1], info.rule_id):
             continue
-        body = m.group(2).split(" #")[0].strip()
+        body = body.split(" #")[0].strip()
         # ENV KEY=value KEY2="a b" ... or the legacy ENV KEY value (one pair, the rest of the line is the value)
-        pairs = re.findall(r"""([\w.-]+)=("[^"]*"|'[^']*'|\S*)""", body) or \
-            ([tuple(body.split(None, 1))] if m.group(1).upper() == "ENV" and len(body.split(None, 1)) == 2 else [])
+        pairs = re.findall(r"""([\w.-]+)=("[^"]*"|'[^']*'|[^\s\\]*)""", body) or \
+            ([tuple(body.split(None, 1))] if keyword == "ENV" and len(body.split(None, 1)) == 2 else [])
         for key, value in pairs:
-            if SECRET_NAME.search(key) and not NOT_A_SECRET.search(key) and value.strip("\"'"):
+            if _is_secret(key, value.strip("\"'")):
                 yield make(info, path, i, f"{key} is stored in the image's configuration.")
                 break
+
+
+SUDO_INSTALL = re.compile(r"\b(apt-get|apt|apk|yum|dnf)\s+(-\S+\s+)*(install|add)\b[^&|;]*\ssudo(\s|$|=)")
 
 
 @rule("ACR-DOCKER-006", "Package manager cache or sudo left in the image", Severity.LOW, "container", DF,
@@ -136,8 +215,11 @@ def apt_hygiene(path, text, lines):
             continue
         if re.search(r"\bapt(-get)?\s+(-\S+\s+)*install\b", line) and not cleaned:
             yield make(info, path, i, "apt lists are never cleaned, which bloats the image and widens the attack surface.")
-        elif re.search(r"\b(apt-get|apk|yum|dnf)\s+(install|add)\b.*\bsudo\b", line):
+        elif SUDO_INSTALL.search(line):
             yield make(info, path, i, "sudo inside a container is almost never needed.")
+    for f in _over_lines(info, path, lines, SUDO_INSTALL, re.compile(r"^\s*(sudo\b|[^&|;]*\s(install|add)\b[^&|;]*\ssudo\b)")):
+        f.detail = "sudo inside a container is almost never needed."
+        yield f
 
 
 @rule("ACR-DOCKER-007", "World-writable permissions set in the image", Severity.MEDIUM, "container", DF,
@@ -163,16 +245,20 @@ def build_verification_off(path, text, lines):
     yield from line_matches(build_verification_off.info, path, lines, VERIFICATION_OFF)
 
 
+CREDENTIAL_FILE = (r"(?<=[\s/\"\[,])(\.env(?![\w.-]*(example|sample|template))[\w.-]*|id_rsa|id_ecdsa|id_ed25519"
+                   r"|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.aws/?|\.ssh/?|[\w.-]*\.key|credentials\.json"
+                   r"|[\w.-]*\.tfstate)([\"\s,\]]|$)")
+
+
 @rule("ACR-DOCKER-009", "Credential file copied into the image", Severity.HIGH, "container", DF,
       fix="Never COPY credential files: anyone who can pull the image can read every layer. Use RUN --mount=type=secret "
           "for build-time credentials and inject runtime secrets from the platform; add the files to .dockerignore.",
       references=["https://docs.docker.com/build/building/secrets/"])
 def copied_credentials(path, text, lines):
     # Also the JSON form, COPY [".env", "/app/"].
-    pat = re.compile(r"^\s*(COPY|ADD)\s+(--\S+\s+)*[^\n]*?(?<=[\s/\"\[,])(\.env(?![\w.-]*(example|sample|template))[\w.-]*|id_rsa|id_ecdsa|id_ed25519"
-                     r"|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.aws/?|\.ssh/?|[\w.-]*\.key|credentials\.json|[\w.-]*\.tfstate)([\"\s,\]]|$)",
-                     re.I)
+    pat = re.compile(r"^\s*(COPY|ADD)\s+(--\S+\s+)*[^\n;]*?" + CREDENTIAL_FILE, re.I)
     yield from line_matches(copied_credentials.info, path, lines, pat)
+    yield from _over_lines(copied_credentials.info, path, lines, pat, re.compile(CREDENTIAL_FILE, re.I))
 
 
 @rule("ACR-DOCKER-010", "SSH server installed or exposed in the image", Severity.MEDIUM, "container", DF,
@@ -180,9 +266,11 @@ def copied_credentials(path, text, lines):
           "so there are no long-lived keys or passwords in the image.",
       references=[CIS])
 def ssh_in_image(path, text, lines):
-    pat = re.compile(r"\b(apt-get|apt|apk|yum|dnf|microdnf|zypper)\b[^\n]*\b(install|add)\b[^\n]*\bopenssh-server\b"
+    install = r"\b(apt-get|apt|apk|yum|dnf|microdnf|zypper)\b[^\n;&|]*\b(install|add)\b[^\n;&|]*\bopenssh-server\b"
+    pat = re.compile(install +
                      r"|^\s*EXPOSE\s+([^\n#]*\s)?22(/tcp)?(\s|$)", re.I)
     yield from line_matches(ssh_in_image.info, path, lines, pat)
+    yield from _over_lines(ssh_in_image.info, path, lines, re.compile(install), re.compile(r"\bopenssh-server\b"))
 
 
 @rule("ACR-DOCKER-011", "Stage copies from an external image not pinned (latest or no tag)", Severity.MEDIUM, "container", DF,
@@ -204,44 +292,6 @@ def copy_from_pin(path, text, lines):
             yield make(info, path, i, f"'{ref}' can change between builds.")
 
 
-HEREDOC = re.compile(r"<<-?\s*([\"']?)([A-Za-z_]\w*)\1")
-
-
-# A RUN instruction may span several physical lines, with backslashes or as a heredoc (RUN <<EOF ... EOF); join them so
-# one install command is one string.
-def _run_blocks(lines: list[str]):
-    """(first line, last line, joined text) for every RUN instruction, 1-based."""
-    i = 0
-    while i < len(lines):
-        if re.match(r"^\s*RUN\b", lines[i], re.I):
-            start, parts = i, [lines[i]]
-            # Comment lines inside the instruction are dropped by Docker before lines are joined, so one does not end
-            # it even without a backslash, and it is not part of the command.
-            more = lines[i].rstrip().endswith("\\")
-            while more and i + 1 < len(lines):
-                i += 1
-                parts.append(lines[i])
-                if not lines[i].lstrip().startswith("#"):
-                    more = lines[i].rstrip().endswith("\\")
-            text = " ".join(x.rstrip("\\").strip() for x in parts if not x.lstrip().startswith("#"))
-            m = HEREDOC.search(parts[0])
-            if m:
-                body = []
-                while i + 1 < len(lines) and lines[i + 1].strip() != m.group(2):
-                    i += 1
-                    body.append(lines[i].strip())
-                i = min(i + 1, len(lines) - 1)        # the closing delimiter
-                text = HEREDOC.sub("", text) + " ; " + " ; ".join(b for b in body if b and not b.startswith("#"))
-            yield start + 1, i + 1, text
-        i += 1
-
-
-def _run_commands(lines: list[str]):
-    """(first line number, joined text) for every RUN instruction."""
-    for start, _end, text in _run_blocks(lines):
-        yield start, text
-
-
 # pip and npm options whose value is the next word (pip install --help, npm help install).
 OPTIONS_WITH_VALUES = {"-t", "--target", "--platform", "--python-version", "--implementation", "--abi", "--root", "--prefix",
                        "--only-binary", "--no-binary", "--progress-bar", "--cache-dir", "--src", "--log", "--trusted-host",
@@ -249,6 +299,9 @@ OPTIONS_WITH_VALUES = {"-t", "--target", "--platform", "--python-version", "--im
                        "--root-user-action", "--report", "--config-settings", "-C", "--global-option", "--timeout",
                        "--retries", "--proxy", "--cert", "--client-cert", "--exists-action", "--use-feature",
                        "--registry", "--cache", "--loglevel", "--omit", "--include"}
+
+
+NPM_SCOPED = re.compile(r"@[\w.-]+/[\w.-]+(@\S+)?")      # @scope/package, not a path
 
 
 UNPINNED_INSTALL = re.compile(
@@ -268,17 +321,19 @@ def unpinned_install(path, text, lines):
             if m.group("go"):
                 loose_all.append(f"'{m.group('go')}' moves with the branch")
                 continue
-            args = (m.group("pip") or m.group("npm") or "").split()
+            # Without redirections: `> /dev/null 2>&1` is the shell's (">=1.0" inside a quoted requirement is not one).
+            args = re.sub(r"(?<!\S)\d*>>?(?!=)\s*\S*", " ", m.group("pip") or m.group("npm") or "").split()
             # The word after an option that takes a value is that value, not a package: --only-binary :all:,
             # --target vendor, --platform manylinux2014_x86_64, npm's --prefix.
             values = {i + 1 for i, a in enumerate(args) if a in OPTIONS_WITH_VALUES}
             # a local path (".", "..", ".[claude]", "./pkg") is the image's own code, pinned by the build context
-            pkgs = [a for i, a in enumerate(args) if i not in values and not a.strip("\"'").startswith(("-", "."))
-                    and a not in ("install",) and "/" not in a]
+            # and a package or version from a variable ("$PKGS", pnpm@${PNPM_VERSION}) is pinned, or not, where it is set.
+            pkgs = [a for i, a in enumerate(args) if i not in values and not a.strip("\"'").startswith(("-", ".", "$"))
+                    and a not in ("install",) and ("/" not in a or NPM_SCOPED.fullmatch(a.strip("\"'")))]
             # -r/-c files, -e ., URLs and local paths are pinned elsewhere or deliberate; a bare name is the problem
             if any(a in ("-r", "--requirement", "-c", "--constraint", "-e", "--editable") for a in args) or not pkgs:
                 continue
-            loose = [p for p in pkgs if not re.search(r"==|@\d|@v\d|@\^|@~|@[0-9a-f]{7,}", p) and not p.endswith((".whl", ".tar.gz", ".tgz"))]
+            loose = [p for p in pkgs if not re.search(r"==|@\d|@v\d|@v?\$|@\^|@~|@[0-9a-f]{7,}", p) and not p.endswith((".whl", ".tar.gz", ".tgz"))]
             loose_all += [f"'{p}' has a range, not an exact version" if re.search(r"[<>~!]=?", p) else f"'{p}' has no version"
                           for p in loose]
         if loose_all and not any(ignored(l, info.rule_id) for l in lines[line_no - 1:end]):
@@ -296,5 +351,5 @@ def unpinned_install(path, text, lines):
       references=["https://docs.docker.com/build/building/best-practices/#user"])
 def build_password(path, text, lines):
     pat = re.compile(r"\|\s*(sudo\s+)?chpasswd\b|\bchpasswd\b[^\n]*<<<|\|\s*(sudo\s+)?passwd\b|\bpasswd\s+--stdin\b"
-                     r"|\b(useradd|usermod|adduser)\b[^\n#]*\s(-p|--password)[\s=]+\S")
+                     r"|\b(useradd|usermod|adduser)\b[^\n#;&|]*\s(-p|--password)[\s=]+\S")      # not mkdir -p after &&
     yield from line_matches(build_password.info, path, lines, pat)

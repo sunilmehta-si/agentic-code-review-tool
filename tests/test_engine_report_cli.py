@@ -135,9 +135,16 @@ class ScannerParsingTests(unittest.TestCase):
             f = tools.run_hadolint(tools.Path("."), ["Dockerfile"])[0]
         self.assertEqual((f.rule_id, f.severity), ("hadolint:DL3007", Severity.MEDIUM))
 
-    def test_missing_or_garbage_output_is_safe(self):
+    def test_output_that_is_not_a_report_is_a_failure_and_no_output_is_not(self):
         with mock.patch.object(tools, "_exec", return_value="not json"):
+            with self.assertRaisesRegex(tools.ScannerError, "not JSON"):
+                tools.run_checkov(tools.Path("."), ["m.tf"])
+        with mock.patch.object(tools, "_exec", return_value=""):
             self.assertEqual(tools.run_checkov(tools.Path("."), ["m.tf"]), [])
+        errors = json.dumps({"results": [], "errors": [{"level": "error", "message": "invalid configuration file found"}]})
+        with mock.patch.object(tools, "_exec", return_value=errors):
+            with self.assertRaisesRegex(tools.ScannerError, "invalid configuration"):
+                tools.run_semgrep(tools.Path("."), ["a.py"])
 
 
 class GitHubAnnotationTests(unittest.TestCase):
@@ -228,6 +235,17 @@ class SkippedFilesTests(unittest.TestCase):
         result = review(git_repo(files), full=True, use_scanners=False)
         self.assertEqual(sorted({f.path for f in result.findings if f.rule_id == "ACR-APP-003"}), ["src/own.py"])
 
+    def test_the_lock_files_the_dependency_rules_read_are_not_left_out(self):
+        pin = '[[package]]\nname = "certifi"\nversion = "2024.7.4"\n\n[package.dependencies]\ntok' + 'enizers = ">=0.21,<0.22"\n'
+        npm = '{\n  "resolved": "http://registry.example.com/x.tgz"\n}\n'
+        files = {"uv.lock": pin, "svc/poetry.lock": pin, "web/package-lock.json": npm, "vendor/uv.lock": pin,
+                 "node_modules/x/package-lock.json": npm, "Cargo.lock": pin}
+        root = git_repo(files)
+        found = {(f.path, f.rule_id) for f in review(root, full=True, use_scanners=False).findings}
+        self.assertEqual(found, {("uv.lock", "ACR-DEP-001"), ("svc/poetry.lock", "ACR-DEP-001"), ("web/package-lock.json", "ACR-DEP-002")})
+        result = review(root, full=True, use_scanners=False, excludes=("*.lock",))
+        self.assertEqual({f.path for f in result.findings}, {"web/package-lock.json"})  # a team's own exclude still counts
+
 
 
 class IncludeTests(unittest.TestCase):
@@ -254,6 +272,10 @@ class ScannerFailureTests(unittest.TestCase):
         with mock.patch.object(tools.subprocess, "run", return_value=crash):
             with self.assertRaisesRegex(tools.ScannerError, "exited with 2: bad rule file"):
                 tools._exec(["x"], tools.Path("."))
+        fatal = subprocess.CompletedProcess([], 1, stdout="", stderr="FATAL failed to download vulnerability DB")  # trivy
+        with mock.patch.object(tools.subprocess, "run", return_value=fatal):
+            with self.assertRaisesRegex(tools.ScannerError, "exited with 1: FATAL failed to download"):
+                tools._exec(["x"], tools.Path("."))
         with mock.patch.object(tools.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
             with self.assertRaisesRegex(tools.ScannerError, "timed out"):
                 tools._exec(["x"], tools.Path("."))
@@ -271,6 +293,17 @@ class ScannerFailureTests(unittest.TestCase):
             result = review(root)
         self.assertEqual((result.scanners_run, result.scanners_failed), ([], {"semgrep": "timed out after 300s"}))
         self.assertIn("semgrep (timed out after 300s)", report.to_markdown(result))
+
+    def test_output_an_adapter_cannot_read_fails_that_scanner_only(self):
+        odd = json.dumps([{"code": "DL3007", "file": None, "line": "x"}])
+        fake = tools.Scanner("hadolint", "hadolint", frozenset({"*"}), tools.run_hadolint)
+        root = git_repo({"README.md": "x\n"})
+        (root / "a.py").write_text("os.system(cmd)\n")
+        with mock.patch("agentic_code_review.engine.available_scanners", return_value=[fake]), \
+                mock.patch.object(tools, "ALL_SCANNERS", [fake]), mock.patch.object(tools, "_exec", return_value=odd):
+            result = review(root)
+        self.assertEqual([f.rule_id for f in result.findings], ["ACR-APP-002"])
+        self.assertIn("unexpected output", result.scanners_failed["hadolint"])
 
 
 class SarifInvocationTests(unittest.TestCase):
@@ -483,3 +516,30 @@ class HeadWithoutBaseTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()) as err:
             self.assertEqual(main(["review", "--head", "feature", "--no-scanners"]), 2)
         self.assertIn("--head needs --base", err.getvalue())
+
+
+class SarifUriTests(unittest.TestCase):
+    def test_uris_are_valid(self):
+        from agentic_code_review.engine import ReviewResult
+        semgrep = json.dumps({"results": [{"check_id": "x.y", "path": "my docs/50%#1.py", "start": {"line": 4}, "end": {"line": 4},
+                                           "extra": {"message": "m", "severity": "ERROR", "metadata": meta}} for meta in ({}, {"source": None})]})
+        with mock.patch.object(tools, "_exec", return_value=semgrep):
+            found = tools.run_semgrep(tools.Path("."), ["a.py"])
+        run = json.loads(report.to_sarif(ReviewResult(found, {}, {})))["runs"][0]
+        self.assertNotIn("helpUri", run["tool"]["driver"]["rules"][0])  # it was "", which is not a URI
+        location = run["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]
+        self.assertEqual(location["uri"], "my%20docs/50%25%231.py")
+
+
+class BrokenRuleTests(unittest.TestCase):
+    def test_a_rule_that_crashed_is_reported_on_a_change_further_down_the_file(self):
+        from agentic_code_review.rules import base
+
+        def crash(path, text, lines):
+            raise TypeError("cannot unpack")
+        info = base.RuleInfo("ACR-X-001", "x", Severity.HIGH, "other", frozenset({"*"}))
+        root = git_repo({"a.py": "x = 1\ny = 2\n"})
+        (root / "a.py").write_text("x = 1\ny = 2\nz = 3\n")
+        with mock.patch.object(base, "REGISTRY", [(info, crash)]):
+            found = review(root, use_scanners=False).findings
+        self.assertEqual([(f.rule_id, f.title, f.line) for f in found], [("ACR-INTERNAL", "Rule ACR-X-001 failed: TypeError", 3)])

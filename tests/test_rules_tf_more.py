@@ -44,3 +44,115 @@ class GceDefaultAccount(unittest.TestCase):
         own = '  service_account {\n    email  = google_service_account.web.email\n    scopes = ["cloud-platform"]\n  }\n'
         narrow = '  service_account {\n    scopes = ["logging-write", "monitoring-write"]\n  }\n'
         self.assertEqual(found(self.vm(own), "ACR-TF-016") + found(self.vm(narrow), "ACR-TF-016"), [])
+
+
+class BlocksAndComments(unittest.TestCase):
+    KEY = 'resource "aws_iam_access_key" "x" {\n  user = "a"\n}\n'
+
+    def test_a_brace_in_a_comment_or_a_string_does_not_hide_the_blocks_after_it(self):
+        for before in ("# see variables.tf {\n", 'locals {\n  open = "{" // {\n}\n', "/* resource \"x\" \"y\" {\n*/\n",
+                       'resource "null_resource" "a" {\n  triggers = "a}"\n  user_data = <<-EOT\n    if x; then {\n  EOT\n}\n'):
+            found_ = found(before + self.KEY, "ACR-TF-015")
+            self.assertEqual([line for line, _ in found_], [before.count("\n") + 1], before)
+
+    def test_a_setting_inside_a_block_comment_is_not_in_use(self):
+        src = 'resource "aws_db_instance" "x" {\n  /*\n  publicly_accessible = true\n  */\n}\n'
+        self.assertEqual(found(src, "ACR-TF-002"), [])
+        src = 'resource "aws_db_instance" "x" {\n  /* for the demo */ publicly_accessible = true\n}\n'
+        self.assertEqual(found(src, "ACR-TF-002"), [(2, "")])
+
+
+class OpenIngress(unittest.TestCase):
+    def rule(self, cidr, ports="    from_port = 22\n    to_port   = 22\n", protocol='"tcp"'):
+        return ('resource "aws_security_group" "x" {\n  ingress {\n' + ports + f"    protocol = {protocol}\n    {cidr}\n" + "  }\n}\n")
+
+    def lines(self, src):
+        return [line for line, _ in found(src, "ACR-TF-001")]
+
+    def test_the_whole_internet_anywhere_in_the_list(self):
+        self.assertEqual(self.lines(self.rule('cidr_blocks = ["10.0.0.0/8", "0.0.0.0/0"]')), [6])
+        self.assertEqual(self.lines(self.rule('cidr_blocks = [\n      "10.0.0.0/8", # vpn\n      "0.0.0.0/0",\n    ]')), [8])
+        self.assertEqual(self.lines(self.rule('cidr_blocks = [\n      "10.0.0.0/8",\n      # "0.0.0.0/0",\n    ]')), [])
+        self.assertEqual(self.lines(self.rule('cidr_blocks = var.vpn\n    description = "not 0.0.0.0/0"')), [])
+
+    def test_the_other_ways_to_write_the_port_and_the_protocol(self):
+        everyone = 'cidr_blocks = ["0.0.0.0/0"]'
+        self.assertEqual(self.lines(self.rule(everyone, "    from_port = 0\n    to_port = 0\n", "-1")), [6])
+        self.assertEqual(self.lines(self.rule(everyone, "    to_port = 22\n    from_port = 20\n")), [6])
+        self.assertEqual(self.lines(self.rule(everyone, "    from_port = -1\n    to_port = -1\n", '"icmp"')), [])
+        self.assertEqual(self.lines(self.rule(everyone, "    from_port = 443\n    to_port = 443\n")), [])
+
+    def test_the_ipv6_attribute_of_the_standalone_rule(self):
+        src = ('resource "aws_vpc_security_group_ingress_rule" "x" {\n  cidr_ipv6 = "::/0"\n  from_port = 22\n  to_port = 22\n'
+               '  ip_protocol = "tcp"\n}\n')
+        self.assertEqual(self.lines(src), [2])
+
+    def test_port_ranges_on_gcp_and_port_lists_on_azure(self):
+        gcp = ('resource "google_compute_firewall" "x" {\n  allow {\n    protocol = "tcp"\n    ports = ["80", "3000-4000"]\n  }\n'
+               '  source_ranges = ["0.0.0.0/0"]\n}\n')
+        self.assertEqual(self.lines(gcp), [6])
+        self.assertEqual(self.lines(gcp.replace("3000-4000", "8000-9000")), [])
+        azure = ('resource "azurerm_network_security_rule" "x" {\n  direction = "Inbound"\n  access = "Allow"\n'
+                 '  destination_port_ranges = [\n    "443",\n    "22",\n  ]\n  source_address_prefix = "*"\n}\n')
+        self.assertEqual(self.lines(azure), [8])
+        self.assertEqual(self.lines(azure.replace('"22"', '"-"')), [])
+
+    AZURE = ('  security_rule {{\n    direction = "{}"\n    access = "{}"\n    destination_port_range = "{}"\n'
+             '    source_address_prefix = "*"\n  }}\n')
+
+    def test_a_rule_that_denies_lets_nobody_in(self):
+        deny = ('resource "google_compute_firewall" "x" {\n  deny {\n    protocol = "all"\n  }\n  priority = 65000\n'
+                '  source_ranges = ["0.0.0.0/0"]\n}\n')
+        self.assertEqual(self.lines(deny), [])
+        self.assertEqual(self.lines(deny.replace("deny", "allow")), [6])
+        group = 'resource "azurerm_network_security_group" "x" {\n' + self.AZURE.format("Inbound", "Deny", "*") + "}\n"
+        self.assertEqual(self.lines(group), [])
+
+    def test_each_rule_of_a_network_security_group_is_judged_alone(self):
+        group = ('resource "azurerm_network_security_group" "x" {\n' + self.AZURE.format("Outbound", "Allow", "*")
+                 + self.AZURE.format("Inbound", "Allow", "22") + self.AZURE.format("Inbound", "Allow", "443") + "}\n")
+        self.assertEqual(found(group, "ACR-TF-001"), [(12, "Ports [22] are reachable from anywhere.")])
+
+    def test_a_gcp_allow_block_without_ports_opens_them_all(self):
+        allow = ('resource "google_compute_firewall" "x" {\n  allow {\n    protocol = "tcp"\n  }\n  allow {\n    protocol = "udp"\n'
+                 '    ports = ["53"]\n  }\n  source_ranges = ["0.0.0.0/0"]\n}\n')
+        self.assertEqual(found(allow, "ACR-TF-001"), [(9, "Every port is reachable from anywhere.")])
+        self.assertEqual(self.lines(allow.replace('"tcp"', '"icmp"')), [])
+
+
+class PolicyStatements(unittest.TestCase):
+    def policy(self, *statements):
+        return ('resource "aws_s3_bucket_policy" "x" {\n  policy = jsonencode({\n    Statement = [\n'
+                + "".join(f"      {{ {s} }},\n" for s in statements) + "    ]\n  })\n}\n")
+
+    def test_action_star_in_jsonencode_and_in_lists(self):
+        for action in ('Action = "*"', 'Action = ["*"]', 'Action = ["s3:GetObject", "*"]', '"Action": ["*"]'):
+            src = self.policy('Effect = "Allow", Action = "s3:*"', f'Effect = "Allow", {action}, Resource = "*"')
+            self.assertEqual(found(src, "ACR-TF-004"), [(5, "")], action)
+        doc = 'data "aws_iam_policy_document" "x" {\n  statement {\n    actions = [\n      "*",\n    ]\n  }\n}\n'
+        self.assertEqual(found(doc, "ACR-TF-004"), [(4, "")])
+        for action in ('NotAction = "*"', 'Action = ["s3:*"], Resource = ["*"]'):
+            self.assertEqual(found(self.policy(f'Effect = "Allow", {action}'), "ACR-TF-004"), [], action)
+        self.assertEqual(found(doc.replace("actions", "not_actions"), "ACR-TF-004"), [])
+
+    def test_denying_every_action_grants_nothing(self):
+        self.assertEqual(found(self.policy('Effect = "Deny", Action = "*"'), "ACR-TF-004"), [])
+        doc = ('data "aws_iam_policy_document" "x" {\n  statement {\n    effect = "Deny"\n    actions = ["*"]\n  }\n'
+               '  statement {\n    actions = ["*"]\n  }\n}\n')
+        self.assertEqual(found(doc, "ACR-TF-004"), [(7, "")])
+
+    def test_a_deny_or_condition_covers_only_its_own_statement(self):
+        public = 'Effect = "Allow", Principal = "*", Action = "s3:GetObject"'
+        deny = 'Effect = "Deny", Principal = "*", Condition = { Bool = { "aws:SecureTransport" = "false" } }'
+        self.assertEqual(found(self.policy(public, deny), "ACR-TF-009"), [(4, "")])
+        scoped = 'Effect = "Allow", Principal = { AWS = ["*"] }, Condition = { StringEquals = { "aws:PrincipalOrgID" = "o-1" } }'
+        self.assertEqual(found(self.policy(deny, scoped), "ACR-TF-009"), [])
+        doc = ('data "aws_iam_policy_document" "x" {\n  statement {\n    principals {\n      type = "AWS"\n'
+               '      identifiers = ["*"]\n    }\n  }\n  statement {\n    effect = "Deny"\n    principals {\n'
+               '      type = "*"\n      identifiers = ["*"]\n    }\n  }\n}\n')
+        self.assertEqual(found(doc, "ACR-TF-009"), [(5, "")])
+
+    def test_json_in_a_heredoc(self):
+        src = ('resource "aws_sqs_queue_policy" "x" {\n  policy = <<POLICY\n{\n  "Statement": [{\n    "Effect": "Allow",\n'
+               '    "Principal": {\n      "AWS": "*"\n    },\n    "Action": "*"\n  }]\n}\nPOLICY\n}\n')
+        self.assertEqual(found(src, "ACR-TF-009") + found(src, "ACR-TF-004"), [(7, ""), (9, "")])

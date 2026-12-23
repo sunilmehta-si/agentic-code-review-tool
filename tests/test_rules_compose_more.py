@@ -37,3 +37,56 @@ class ComposeUnconfined(unittest.TestCase):
         src = service("    security_opt:\n      - no-new-privileges:true\n      - seccomp=./seccomp.json\n"
                       "      - apparmor=docker-default\n      - label=type:container_t\n")
         self.assertNotIn("ACR-COMPOSE-006", ids("compose.yaml", src, C))
+
+
+class ComposePublishedPorts(unittest.TestCase):
+    def found(self, body):
+        return [(f.line, f.detail.split(" is ")[0]) for f in run_rules("compose.yaml", service(body), C) if f.rule_id == "ACR-COMPOSE-004"]
+
+    def test_flow_lists_defaults_and_ranges(self):
+        redis = "Redis (port 6379)"
+        self.assertEqual(self.found('    ports: ["8080:80", "6379:6379"]\n'), [(4, redis)])
+        for item in ('"${REDIS_PORT:-6379}:6379"', "$REDIS_PORT:6379", "6379-6380:6379-6380", "${BIND:-0.0.0.0}:6379:6379/tcp"):
+            self.assertEqual(self.found(f"    ports:\n      - {item}  # cache\n"), [(5, redis)], item)
+
+    def test_the_long_syntax(self):
+        self.assertEqual(self.found("    ports:\n      - target: 80\n        published: 8080\n      - name: db\n        target: 5432\n"
+                                    "        published: \"5432\"\n        protocol: tcp\n"), [(8, "PostgreSQL (port 5432)")])
+
+    def test_loopback_unpublished_and_other_ports_are_quiet(self):
+        for body in ('    ports: ["127.0.0.1:6379:6379"]\n', "    ports:\n      - ${BIND:-127.0.0.1}:6379:6379\n",
+                     "    ports:\n      - ${BIND}:6379:6379\n", "    ports:\n      - 6379\n", "    expose: ['6379']\n",
+                     "    ports:\n      - target: 6379\n        published: 6379\n        host_ip: 127.0.0.1\n      - target: 80\n"
+                     "        published: 80\n", "    ports:\n      - target: 6379\n",
+                     "    volumes:\n      - type: volume\n        source: x\n        target: /data\n"):
+            self.assertEqual(self.found(body), [], body)
+
+
+class ComposeImagePin(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.detail) for f in run_rules("compose.yaml", src, C) if f.rule_id == "ACR-COMPOSE-003"]
+
+    def test_the_name_given_to_a_service_s_own_build_is_not_pulled(self):
+        src = ("services:\n  app:\n    build:\n      context: .\n    image: myapp\n  web:\n    image: web:latest\n\n"
+               "    # the front end\n    build: ./web\n  db:\n    image: postgres\n")
+        self.assertEqual(self.found(src), [(12, "Image 'postgres' can change between pulls.")])
+
+    def test_an_anchored_image_is_read_after_the_anchor(self):
+        src = ("services:\n  a:\n    image: &app apache/airflow:3.1.0\n  b:\n    image: *app\n  c:\n    image: &db postgres\n")
+        self.assertEqual(self.found(src), [(7, "Image 'postgres' can change between pulls.")])
+
+
+class ComposeHostMount(unittest.TestCase):
+    def found(self, body):
+        return "ACR-COMPOSE-002" in ids("compose.yaml", service(body), C)
+
+    def test_a_path_alone_is_in_the_container_not_on_the_host(self):
+        for body in ("    volumes:\n      - /home\n", "    tmpfs:\n      - /root\n", "    command:\n      - ls\n      - /\n",
+                     "    volumes:\n      - /etc/localtime:/etc/localtime:ro\n      - ${DATA:-./data}:/data\n"):
+            self.assertFalse(self.found(body), body)
+
+    def test_the_socket_or_a_host_directory_in_any_spelling(self):
+        for body in ("    volumes:\n      - ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock\n",
+                     "    volumes:\n      - \"/etc/:/host/etc:ro\"\n", "    volumes:\n      - /:/host\n",
+                     "    volumes:\n      - source: /  # the whole node\n        target: /host\n        type: bind\n"):
+            self.assertTrue(self.found(body), body)

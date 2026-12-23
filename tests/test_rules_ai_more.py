@@ -36,6 +36,13 @@ class JupyterNoAuth(unittest.TestCase):
         for path, src, kinds in cases:
             self.assertIn("ACR-AI-019", ids(path, src, kinds), src)
 
+    def test_a_token_that_is_set_in_a_config_file_is_quiet(self):
+        for src in ("c.ServerApp.token = os.environ['JUPYTER_TOKEN']\n", "c.ServerApp.password = passwd(secret)\n",
+                    "c.IdentityProvider.token = get_token(\n    name)\n", "c.NotebookApp.token = \"\"\"abc\"\"\"\n"):
+            self.assertNotIn("ACR-AI-019", ids("jupyter_server_config.py", src, {"app", "lang:python"}), src)
+        for src in ("jupyter lab --ServerApp.token= --ip=0.0.0.0\n", "jupyter lab --ServerApp.token=\n"):
+            self.assertIn("ACR-AI-019", ids("run.sh", src, {"shell"}), src)
+
     def test_set_tokens_hashed_passwords_and_comments_are_quiet(self):
         for src in ("jupyter lab --ServerApp.token=\"$JUPYTER_TOKEN\"\n",
                     "jupyter lab --ServerApp." + "password='argon2:" + "$argon2id$v=19$m=10240,t=10,p=8$abc'\n",
@@ -59,3 +66,45 @@ class RayAuthDisabled(unittest.TestCase):
     def test_token_mode_and_comments_are_quiet(self):
         for src in ("ENV RAY_AUTH_MODE=token\n", "# RAY_AUTH_MODE=disabled only on a laptop\n"):
             self.assertNotIn("ACR-AI-020", ids("Dockerfile", "FROM x:1\n" + src, {"dockerfile"}), src)
+
+
+class PromptLogging(unittest.TestCase):
+    def found(self, line, path="a.py"):
+        kinds = {"app", "ai-code", "lang:python" if path.endswith(".py") else "lang:javascript"}
+        return "ACR-AI-007" in ids(path, line + "\n", kinds)
+
+    def test_a_logged_prompt_or_answer(self):
+        for line in ('logger.info("prompt: %s", prompt)', 'logging.debug(f"sent {messages}")', "log.info(completion)",
+                     'logger.debug(f"Formatted: {formatted_prompt}")', 'logger.info("got", extra={"text": (a or b), "p": prompt})'):
+            self.assertTrue(self.found(line), line)
+        for line in ("console.log(`answer: ${completion}`)", "console.log('prompt', prompt);"):
+            self.assertTrue(self.found(line, "a.js"), line)
+
+    def test_the_words_in_a_message_and_the_sizes_are_not_the_text(self):
+        for line in ('logging.info(f"All {n} tasks created. Waiting for completion...")', 'logger.error(f"chat completion failed: {e}")',
+                     'logger.info("prompt has %d characters", len(prompt))', 'logger.info("tokens", completion.usage)',
+                     'logger.info("done"); send(prompt)'):
+            self.assertFalse(self.found(line), line)
+        for line in ("console.log('messages sent')", "console.log(`prompt of ${prompt.length}`)"):
+            self.assertFalse(self.found(line, "a.js"), line)
+
+
+class ModelLoading(unittest.TestCase):
+    AI = {"app", "ai-code", "lang:python"}
+
+    def lines(self, src):
+        return [f.line for f in run_rules("load.py", src, self.AI) if f.rule_id == "ACR-AI-004"]
+
+    def test_the_argument_that_makes_a_load_safe_is_found_anywhere_in_the_call(self):
+        for src in ("torch.load(os.path.join(d, 'model.pt'), weights_only=True)\n",
+                    "state = torch.load(\n    path,\n    map_location=dev(),\n    weights_only=True,\n)\n",
+                    "AutoModel.from_pretrained(str(name), revision=SHA)\n", "AutoModel.from_pretrained(\n    name,\n    revision=SHA,\n)\n"):
+            self.assertEqual(self.lines(src), [], src)
+        for src in ("torch.load(os.path.join(d, 'model.pt'))\n", "torch.load(\n    path,\n    weights_only=False,\n)\n",
+                    "AutoModel.from_pretrained(str(name), dtype='auto')\n"):
+            self.assertEqual(self.lines(src), [1], src)
+
+    def test_forwarded_arguments_docstrings_and_comments_are_not_unpinned_models(self):
+        for src in ("AutoModel.from_pretrained(**model_args)\n", "def f():\n    \"\"\"Calls AutoTokenizer.from_pretrained(name) lazily.\"\"\"\n",
+                    "# model = AutoModel.from_pretrained('org/m')\n"):
+            self.assertEqual(self.lines(src), [], src)

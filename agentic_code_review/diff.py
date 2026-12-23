@@ -15,6 +15,18 @@ from pathlib import Path
 from .models import ChangedFile
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+# diff.mnemonicPrefix names the sides i/ (index), w/ (work tree), c/ (commit) and o/ (object) instead of a/ and b/. The two
+# letters differ, which is how such a header is told from a directory that is really called w/.
+MNEMONIC = re.compile(r'^diff --git "?([ciow])/.* "?(?!\1)([ciow])/')
+# The user's git settings must not change what is reviewed: diff.mnemonicPrefix and diff.noprefix change the file names,
+# an external diff or a textconv filter prints something other than the file's own lines. T is a change of type: a
+# symbolic link replaced by a file, whose every line is new.
+DIFF = ("diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+        "--diff-filter=ACMRT")
+# --text for the diff the changed lines are read from: a `*.py -diff` or `binary` line in .gitattributes, which a pull
+# request can add itself, otherwise prints "Binary files differ" and the file's changes go unreviewed. Files that really
+# are binary are told apart by their content later, and listed as skipped.
+LINES = (*DIFF, "--text", "-U0")
 
 
 class NotARepository(RuntimeError):
@@ -29,8 +41,26 @@ def _git(root: Path, *args: str) -> str:
     # Every `git diff` here passes --relative: its paths are otherwise relative to the top of the repository, so with
     # --root a subdirectory (one service of a monorepo) no changed file was found under --root and none was reviewed.
     # quotepath=off prints non-ASCII names as-is; names with quotes, backslashes or control characters stay C-quoted.
-    return subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=off", *args], check=True, capture_output=True,
-                          text=True, encoding="utf-8", errors="surrogateescape").stdout
+    # Decoded here rather than with text=True, which turns a carriage return inside a line into a line end.
+    cmd = ["git", "-C", str(root), "-c", "core.quotepath=off", *args]
+    proc = subprocess.run(cmd, capture_output=True)
+    out, err = (b.decode("utf-8", errors="surrogateescape") for b in (proc.stdout, proc.stderr))
+    if proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, cmd, out, err)
+    return out
+
+
+# Characters str.splitlines() ends a line at and git, editors and compilers do not. A CRLF line end is left alone.
+OTHER_BREAKS = re.compile("[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]|\r(?!\n)")
+
+
+def source_text(data: bytes) -> str:
+    """A file's text with lines that end at "\\n" only. The rules number lines with str.splitlines(), and a form feed (the
+    ^L page break of older C and Python files) or a Unicode line separator in a string put every finding after it on a
+    wrong line, where the changed-line filter dropped it or kept another one."""
+    # utf-8-sig drops the byte order mark some Windows editors write; no pattern for a line that starts with FROM matched it.
+    # A form feed is dropped, not spaced out: it often opens a line, and Python does not count it as indentation.
+    return OTHER_BREAKS.sub(lambda m: "" if m.group() == "\f" else " ", data.decode("utf-8-sig", errors="replace"))
 
 
 def in_work_tree(root: Path) -> bool:
@@ -57,9 +87,14 @@ def parse_unified_diff(text: str) -> dict[str, ChangedFile]:
     files: dict[str, ChangedFile] = {}
     current: ChangedFile | None = None
     new_line, remaining = 0, 0          # position in the new file and lines left in the current hunk
+    prefix = "b/"
     # Lines end at "\n" only. str.splitlines() also breaks at form feeds, vertical tabs and Unicode line separators,
     # which can sit inside a source line (a ^L page break), and the count of the hunk's lines then goes wrong.
     for raw in text.split("\n"):
+        if remaining <= 0 and raw.startswith("diff --git "):
+            m = MNEMONIC.match(raw)
+            prefix = f"{m.group(2)}/" if m else "b/"
+            continue
         if remaining <= 0 and raw.startswith("+++ "):
             # diff -u and other tools write "+++ name<TAB>timestamp"; git quotes a name that holds a tab, so an
             # unquoted name ends at the first tab.
@@ -68,7 +103,7 @@ def parse_unified_diff(text: str) -> dict[str, ChangedFile]:
             if target == "/dev/null":
                 current = None
                 continue
-            path = target[2:] if target.startswith("b/") else target
+            path = target.removeprefix(prefix)
             current = files.setdefault(path, ChangedFile(path))
             continue
         m = HUNK.match(raw)
@@ -86,17 +121,17 @@ def parse_unified_diff(text: str) -> dict[str, ChangedFile]:
     return files
 
 
-def _range_diff(root: Path, base: str, head: str | None, context: str) -> str:
+def _range_diff(root: Path, base: str, head: str | None, options: tuple[str, ...]) -> str:
     """base...head (what the PR adds since it branched). Shallow CI clones often lack the merge base; then fall back
     to base..head, which can also show changes made on the base branch, and say so."""
     try:
-        return _git(root, "diff", "--relative", context, "--no-color", "--diff-filter=ACMR", f"{base}...{head or 'HEAD'}")
+        return _git(root, *options, f"{base}...{head or 'HEAD'}")
     except subprocess.CalledProcessError as exc:
         if "merge base" not in (exc.stderr or ""):
             raise
     print(f"acr: no merge base between {base} and {head or 'HEAD'} (shallow clone?); comparing the two commits directly. "
           "Fetch more history (fetch-depth: 0) for an exact PR diff.", file=sys.stderr)
-    return _git(root, "diff", "--relative", context, "--no-color", "--diff-filter=ACMR", base, head or "HEAD")
+    return _git(root, *options, base, head or "HEAD")
 
 
 def changed_files(root: Path, base: str | None, head: str | None, staged: bool = False) -> dict[str, ChangedFile]:
@@ -108,10 +143,10 @@ def changed_files(root: Path, base: str | None, head: str | None, staged: bool =
 
 def _changed_files(root: Path, base: str | None, head: str | None, staged: bool) -> dict[str, ChangedFile]:
     if staged:
-        return parse_unified_diff(_git(root, "diff", "--relative", "--cached", "-U0", "--no-color", "--diff-filter=ACMR"))
+        return parse_unified_diff(_git(root, *LINES, "--cached"))
     if base:
-        return parse_unified_diff(_range_diff(root, base, head, "-U0"))
-    files = parse_unified_diff(_git(root, "diff", "--relative", "-U0", "--no-color", "--diff-filter=ACMR", "HEAD"))
+        return parse_unified_diff(_range_diff(root, base, head, LINES))
+    files = parse_unified_diff(_git(root, *LINES, "HEAD"))
     # Untracked files count as fully added in workspace mode.
     for path in map(unquote, _git(root, "ls-files", "--others", "--exclude-standard").splitlines()):
         p = root / path
@@ -127,7 +162,7 @@ def staged_text(root: Path, path: str, max_bytes: int) -> str | None:
     data = proc.stdout
     if proc.returncode != 0 or len(data) > max_bytes or b"\x00" in data[:4096]:
         return None
-    return data.decode("utf-8", errors="replace")
+    return source_text(data)
 
 
 def _walk(root: Path) -> list[str]:
@@ -166,15 +201,16 @@ def _line_count(p: Path) -> int:
 def unified_text(root: Path, base: str | None, head: str | None, staged: bool = False) -> str:
     """The human-readable diff (3 lines of context) that the AI reviewer reads."""
     if staged:
-        return _git(root, "diff", "--relative", "--cached", "-U3", "--no-color", "--diff-filter=ACMR")
+        return _git(root, *DIFF, "--cached", "-U3")
     if base:
-        return _range_diff(root, base, head, "-U3")
-    text = _git(root, "diff", "--relative", "-U3", "--no-color", "--diff-filter=ACMR", "HEAD")
+        return _range_diff(root, base, head, (*DIFF, "-U3"))
+    text = _git(root, *DIFF, "-U3", "HEAD")
     for path in map(unquote, _git(root, "ls-files", "--others", "--exclude-standard").splitlines()):
         p = root / path
         try:
             body = p.read_text(errors="replace")
         except OSError:
             continue
-        text += f"\n--- /dev/null\n+++ b/{path}\n" + "".join(f"+{line}\n" for line in body.splitlines())
+        added = body.splitlines()
+        text += f"\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{len(added)} @@\n" + "".join(f"+{line}\n" for line in added)
     return text

@@ -146,3 +146,33 @@ class InitContainerNonRootTests(unittest.TestCase):
         self.assertEqual([(f.line, f.detail) for f in found], [(7, "Container 'setup' may run as root.")])
         pod_level = pod.replace("spec:\n  initContainers", "spec:\n  securityContext:\n    runAsNonRoot: true\n  initContainers")
         self.assertNotIn("ACR-K8S-009", ids("pod.yaml", pod_level, {"kubernetes"}))
+
+
+class ValidSpellingsOfAField(unittest.TestCase):
+    """Flow style, quoted keys and True are the same YAML to the API server as the usual block style."""
+
+    def test_flow_style_quoted_keys_and_capitalised_booleans(self):
+        for sc, rule in (("{capabilities: {drop: [ALL], add: [SYS_ADMIN]}}", "ACR-K8S-004"),
+                         ('{"capabilities": {"add": ["NET_ADMIN"]}}', "ACR-K8S-004"),
+                         ("{runAsUser: 0}", "ACR-K8S-006"), ("{privileged: false, runAsNonRoot: False}", "ACR-K8S-006"),
+                         ("{seccompProfile: {type: Unconfined}}", "ACR-K8S-012"), ('{"procMount": "Unmasked"}', "ACR-K8S-014"),
+                         ("{windowsOptions: {hostProcess: true}}", "ACR-K8S-024"), ('{"privileged": true}', "ACR-K8S-001"),
+                         ("\n        allowPrivilegeEscalation: True", "ACR-K8S-001")):
+            self.assertIn(rule, ids("pod.yaml", pod(container=f"      securityContext: {sc}\n"), K8S), sc)
+        self.assertIn("ACR-K8S-002", ids("pod.yaml", pod("  hostNetwork: True\n"), K8S))
+        ns = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: n\n  labels:\n    \"pod-security.kubernetes.io/enforce\": privileged\n"
+        self.assertIn("ACR-K8S-016", ids("ns.yaml", ns, K8S))
+        ing = ("apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  annotations:\n"
+               "    \"nginx.ingress.kubernetes.io/server-snippet\": |\n      x\n")
+        self.assertIn("ACR-K8S-015", ids("ing.yaml", ing, K8S))
+
+    def test_a_capability_list_closed_on_a_later_line(self):
+        src = pod(container="      securityContext:\n        capabilities:\n          add: [\n            NET_BIND_SERVICE,\n"
+                            "            SYS_ADMIN,\n          ]\n          drop: [ALL]\n")
+        self.assertEqual([(f.line, f.detail) for f in run_rules("pod.yaml", src, K8S) if f.rule_id == "ACR-K8S-004"],
+                         [(13, "Adds SYS_ADMIN, outside the Pod Security baseline set.")])
+
+    def test_the_safe_values_in_the_same_spellings_are_quiet(self):
+        src = pod(container='      securityContext: {"privileged": false, runAsUser: 1000, runAsNonRoot: True, '
+                            'capabilities: {add: [], drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}\n')
+        self.assertEqual([i for i in ids("pod.yaml", src, K8S) if i not in ("ACR-K8S-007", "ACR-K8S-021")], [])

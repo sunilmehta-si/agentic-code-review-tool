@@ -7,7 +7,8 @@ from ..models import Severity
 from .base import make, rule
 
 PROVIDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("AWS access key ID", re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b")),
+    # AWS's documentation keys end in EXAMPLE (AKIAIOSFODNN7..., the one every tutorial and mock uses)
+    ("AWS access key ID", re.compile(r"\b(AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE\b)[0-9A-Z]{16}\b")),
     ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
     ("GitHub fine-grained token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{50,}\b")),
     ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
@@ -22,28 +23,49 @@ PROVIDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Stripe live key", re.compile(r"\b[sr]k_live_[A-Za-z0-9]{16,}\b")),
     ("Private key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY")),
 ]
-GENERIC = re.compile(
-    r"(?i)\b([a-z0-9_.-]*(password|passwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)[a-z0-9_.-]*)"
-    r"\s*[:=]\s*['\"]([^'\"\s]{8,})['\"]")
+# The name's length is bounded: every dot and hyphen starts a new word, so on a long run of them (SVG path data, a list of
+# versions) an unbounded name is scanned to the end of the line again from each one.
+_ASSIGNED = (
+    r"(?i)\b([a-z0-9_.-]{0,80}(password|passwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)[a-z0-9_.-]{0,80})"
+    # the name may be a quoted key ("password": in JSON, os.environ["API_KEY"] =), annotated (password: str = in Python and
+    # TypeScript) or assigned with := (Go) or => (Ruby, PHP)
+    r"['\"]?\]?\s*(?::=|=>|:\s*[a-z][\w.\[\]| ]{0,40}=|[:=])\s*")
+GENERIC = re.compile(_ASSIGNED + r"['\"]([^'\"`\s]{8,})['\"]")
+# What the AI layer masks: a value with a backtick is most often a code span in prose, not worth a finding, but it can be a
+# password, and then it must not be sent.
+GENERIC_TO_MASK = re.compile(_ASSIGNED + r"['\"]([^'\"\s]{8,})['\"]")
 # Plural "tokens" names are settings, not credentials: max_tokens, http_tokens = "required", tokens_per_minute. A name
 # that ends in name, ref, key-name, path, flag and the like holds where a secret lives, not the secret: a
 # secret_name set to aws-creds, an initialPasswordSecretName naming a Kubernetes Secret, a TokenKey naming a key in it,
-# or a field of such a reference reached by a dot (Spec.SecretStoreRef.Name, secretRef.kind).
-NOT_A_SECRET_NAME = re.compile(r"(?i)tokens\b|tokens_|(_|\.|[a-z])(names?|ref|refs|path|file|flag|flagname|header|field|label|prefix|suffix|"
+# or a field of such a reference reached by a dot (Spec.SecretStoreRef.Name, secretRef.kind). A tokenizer is a
+# model file, a page token the place a listing stopped, a list of secrets holds their names, and detect-secrets' baseline
+# records a hashed_secret.
+NOT_A_SECRET_NAME = re.compile(r"(?i)tokens(\b|_|Per)|tokeni[sz]|page[_-]?token|hashed[_-]|secrets$|(_|\.|[a-z])(names?|ref|refs|path|file|flag|flagname|header|field|label|prefix|suffix|"
                                r"type|kind|mode|url|uri|env|var|id|interval|ttl|count|length|len|endpoint|audience|annotation|"
-                               r"format|version|subject|claims|keykey|param|pattern|mtime)$|"
+                               r"format|version|subject|claims|keykey|param|pattern|mtime|address)$|"
                                r"(secret|token|password|passwd)[_-]?key$|(secret|token|password)key$")
 # A value made of lower-case words joined by separators is a setting, a reference or a fixture label, not a credential
-# (a dotted settings key, a snake_case constant, a hyphenated label). Credentials mix cases and digits.
-SLUG_VALUE = re.compile(r"^[a-z][a-z0-9]*([._/-][a-z0-9]+)+$")
+# (a dotted settings key, a snake_case constant, a hyphenated label, a model's token_id:9707). Credentials mix cases and
+# digits.
+SLUG_VALUE = re.compile(r"^[a-z][a-z0-9]*([._/:-][a-z0-9]+)+$")
 # An UPPER_SNAKE value is the name of the environment variable the secret is read from; a URL is where to get one
 # (an OAuth token endpoint).
 NAME_OR_URL_VALUE = re.compile(r"^[A-Z][A-Z0-9_]{6,}$|^[a-z][a-z0-9+.-]*://")
 # A single word with no digit, lower-case or camelCase, is an identifier (a parameter name, an auth method, a key inside
 # a Secret), and a value that is just the secret word itself names a field: the password field is called "password".
-# Credentials mix letters with digits or symbols.
-CAMEL_WORD_VALUE = re.compile(r"^[a-z]+(?:[A-Z][a-z]+)*$")
-PLACEHOLDER = re.compile(r"(?i)(example|changeme|placeholder|dummy|sample|test|your[_-]|<[^>]+>|^\$|\$\{|\$\(|\{\{|x{4,}|\*{4,}|redacted|env\[|getenv)")
+# Credentials mix letters with digits or symbols. A dotted or comma-separated number is a version, an address or a list, and
+# letters joined by dots alone name a translation or a class.
+CAMEL_WORD_VALUE = re.compile(r"^[A-Za-z][a-z]+(?:[A-Z][a-z]+)*$|^[A-Za-z]+(?:\.[A-Za-z]+)+$|^[~^]?\d+(?:[.,:]\d+)+$")
+PLACEHOLDER = re.compile(r"(?i)(example|changeme|placeholder|dummy|sample|test|your[_-]|<[^>]+>|^\$|\$\{|\$\(|\{\{|x{4,}|\*{4,}|\.\.\.|redacted|env\[|getenv)")
+# A key's own base64, on the header's line (\\n-escaped in JSON) or on the lines under it. A header alone is a form's
+# placeholder, a pattern that looks for keys, or a sample with the body left out.
+KEY_BODY = re.compile(r"[A-Za-z0-9+/]{40,}")
+
+
+def public_url(url: str) -> str:
+    """The URL as a finding may show it: no user:token@ and no query string, which is where credentials travel."""
+    return re.sub(r"(://)[^/\s@]*@", r"\1", url).split("?", 1)[0]
+
 
 FIX = ("Remove the value from the code, rotate it immediately (it is already in git history), and load it at runtime "
        "from a secret manager or an injected environment variable.")
@@ -55,7 +77,9 @@ def provider_secret(path, text, lines):
     info = provider_secret.info
     for i, line in enumerate(lines, start=1):
         for name, pat in PROVIDER_PATTERNS:
-            if pat.search(line):
+            if m := pat.search(line):
+                if name == "Private key" and not KEY_BODY.search("\n".join([line[m.end():], *lines[i:i + 6]])):
+                    continue
                 yield make(info, path, i, f"Looks like a {name}. The value is not shown here on purpose.")
                 break
 
@@ -64,9 +88,10 @@ def provider_secret(path, text, lines):
 def generic_secret(path, text, lines):
     info = generic_secret.info
     for i, line in enumerate(lines, start=1):
-        m = GENERIC.search(line)
-        if (m and not PLACEHOLDER.search(m.group(3)) and not NOT_A_SECRET_NAME.search(m.group(1))
-                and not SLUG_VALUE.match(m.group(3)) and not NAME_OR_URL_VALUE.match(m.group(3))
-                and not CAMEL_WORD_VALUE.match(m.group(3))
-                and re.sub(r"[_-]", "", m.group(3).lower()) != re.sub(r"[_-]", "", m.group(2).lower())):
-            yield make(info, path, i, f"A value is assigned to a '{m.group(2).lower()}'-like name in source.")
+        for m in GENERIC.finditer(line):               # a setting named like one can come first on the line
+            if (not PLACEHOLDER.search(m.group(3)) and not NOT_A_SECRET_NAME.search(m.group(1))
+                    and not SLUG_VALUE.match(m.group(3)) and not NAME_OR_URL_VALUE.match(m.group(3))
+                    and not CAMEL_WORD_VALUE.match(m.group(3)) and m.group(3).isascii()       # translated text is not
+                    and re.sub(r"[_-]", "", m.group(3).lower()) != re.sub(r"[_-]", "", m.group(2).lower())):
+                yield make(info, path, i, f"A value is assigned to a '{m.group(2).lower()}'-like name in source.")
+                break

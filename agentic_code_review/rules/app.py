@@ -42,22 +42,26 @@ def sql_formatting(path, text, lines):
       references=["https://cwe.mitre.org/data/definitions/78.html"])
 def shell_injection(path, text, lines):
     py = re.compile(r"\b(subprocess\.(run|call|Popen|check_output|check_call)\(.*shell\s*=\s*True|os\.system\(|os\.popen\()")
-    js = re.compile(r"""\b(child_process\.)?exec(Sync)?\(\s*(`[^`]*\$\{|[^)]*\+)""")  # acr:ignore - rule pattern, not a call
+    # child_process's exec, by its module or by its bare name; /re/.exec(a + b) matches a string and session.exec(...) runs a
+    # query, and in Python the bare name is the builtin that ACR-APP-003 reports
+    js = re.compile(r"""(\b(child_process|childProcess|cp)\.|child_process["']\)\.|(?<![\w.$]))exec(Sync)?\(\s*(`[^`]*\$\{|[^)]*\+)""")  # acr:ignore
     # a shell asked to parse a command that is not one literal closing the call: the third argument starts with
     # something other than a quote (a variable, a Sprintf), or is a literal followed by a + rather than the )
     go = re.compile(r"""\bexec\.Command(Context)?\(\s*(ctx,\s*)?"(/bin/)?(sh|bash|zsh|dash|cmd|powershell)(\.exe)?",\s*"(-c|/[cC])",\s*"""
                     r"""(?:[^\s"]|"[^"]*"\s*[^\s)])""")
     yield from line_matches(shell_injection.info, path, lines, py)
-    yield from line_matches(shell_injection.info, path, lines, js)
+    if not path.endswith((".py", ".pyi", ".go")):
+        yield from line_matches(shell_injection.info, path, lines, js)
     yield from line_matches(shell_injection.info, path, lines, go)
 
 
 @rule("ACR-APP-003", "Dynamic code execution", Severity.HIGH, "app-security", PY + JS,
       fix="Remove eval/exec/new Function. Parse data with a real parser (json.loads, ast.literal_eval) instead.")
 def dynamic_exec(path, text, lines):
-    pat = re.compile(r"(?<![\w.])(eval|exec)\(|\bnew Function\(")
+    pat = re.compile(r"(?<![\w.])(?<!\bdef )(eval|exec)\(")
     if not path.endswith((".py", ".pyi")):
-        yield from line_matches(dynamic_exec.info, path, lines, pat)
+        # JavaScript has no exec: a bare one is child_process's, which starts a program and is ACR-APP-002's to judge
+        yield from line_matches(dynamic_exec.info, path, lines, re.compile(r"(?<![\w.$])eval\(|\bnew Function\("))
         return
     # A Python file can give the names its own meaning (`from inspect_ai import eval`, `def exec(...)`), and a
     # docstring or message can show a call without making one: neither runs the builtin.
@@ -78,13 +82,15 @@ def dynamic_exec(path, text, lines):
 
 
 def _rebound_builtins(text: str) -> set[str]:
-    """`eval` and `exec` when the file imports, defines or assigns a name of its own, so a bare call is not the builtin."""
-    names: set[str] = set()
-    for m in re.finditer(r"^\s*(?:async\s+)?def\s+(eval|exec)\b|^\s*(eval|exec)\s*=[^=]|^\s*(?:import|from)\s[^\n(]*\b(eval|exec)\b",
-                         text, re.MULTILINE):
-        names.add(next(g for g in m.groups() if g))
-    for block in re.findall(r"^\s*from\s+[\w.]+\s+import\s*\(([^)]*)\)", text, re.MULTILINE):
-        names |= {n for n in re.findall(r"\b(eval|exec)\b", block)}
+    """`eval` and `exec` when the file imports, defines or assigns a name of its own, so a bare call is not the builtin.
+    A method of that name is only reached through its object, and `from pkg.eval import run` binds run."""
+    names = {m.group(1) or m.group(2) for m in
+             re.finditer(r"^(?![ \t]+(?:async\s+)?def\s+\w+\s*\(\s*(?:self|cls)\b)[ \t]*(?:async\s+)?def\s+(eval|exec)\b"
+                         r"|^\s*(eval|exec)\s*=[^=]", text, re.MULTILINE)}
+    for m in re.finditer(r"^\s*(?:from\s+[\w.]+\s+)?import\s*(\([^)]*\)|(?:[^\n\\]|\\.)*)", text, re.MULTILINE | re.DOTALL):
+        for item in re.sub(r"#[^\n]*|[()\\]", "", m.group(1)).split(","):
+            bound = item.split(";")[0].split()             # name, or name as other
+            names |= {"eval", "exec"} & set(bound[-1:])
     return names
 
 
@@ -93,10 +99,25 @@ def _rebound_builtins(text: str) -> set[str]:
           "safetensors or ONNX over pickle-based joblib/.pkl files.",
       references=["https://cwe.mitre.org/data/definitions/502.html"])
 def unsafe_deserialise(path, text, lines):
-    pat = re.compile(r"\b(pickle|cPickle|dill|shelve)\.(loads?|Unpickler)\(|\byaml\.load\((?![^)]*SafeLoader)|\byaml\.unsafe_load\("
-                     # joblib, pandas and numpy pickles run arbitrary code on load as well
-                     r"|\bjoblib\.load\(|\b(pd|pandas)\.read_pickle\(|\b(np|numpy)\.load\([^)]*allow_pickle\s*=\s*True")
+    pat = re.compile(r"\b(pickle|cPickle|dill|shelve)\.(loads?|Unpickler)\(|\byaml\.unsafe_load\("
+                     # joblib and pandas pickles run arbitrary code on load as well
+                     r"|\bjoblib\.load\(|\b(pd|pandas)\.read_pickle\(")
     yield from line_matches(unsafe_deserialise.info, path, lines, pat)
+    # These two depend on an argument, which can come after a nested call or on a later line: yaml.load(open(p), Loader=...)
+    spans = []
+    for m in re.finditer(r"\byaml\.load\(|\b(np|numpy)\.load\(", text):
+        args = _bracketed(text, m.start(), "(", ")")
+        if m.group(1):
+            unsafe = re.search(r"\ballow_pickle\s*=\s*True\b", args)
+        else:
+            # ruamel.yaml's `yaml = YAML()` is safe or round-trip unless told otherwise, and its load takes no Loader
+            unsafe = not re.search(r"SafeLoader|BaseLoader", args) and not RUAMEL.search(text)
+        if unsafe:
+            spans.append(m.start())
+    yield from _report_spans(unsafe_deserialise.info, path, text, lines, spans, "")
+
+
+RUAMEL = re.compile(r"""^\s*yaml\s*=\s*(\w+\.)*YAML\((?![^)\n]*["']unsafe["'])""", re.M)
 
 
 @rule("ACR-APP-005", "TLS certificate verification disabled", Severity.MEDIUM, "app-security", PY + JS + GO,
@@ -462,13 +483,24 @@ def world_writable_mode(path, text, lines):
       references=["https://cwe.mitre.org/data/definitions/617.html",
                   "https://docs.python.org/3/reference/simple_stmts.html#the-assert-statement"])
 def assert_for_authorisation(path, text, lines):
-    """An assert that names a user, role, permission, token or ownership is a security check written as a debug aid."""
+    """An assert that names a user, role, permission, token or ownership is a security check written as a debug aid.
+    The names count in the code of the condition: not in its message or in other text, not as a chat message's role
+    (user, assistant), and not for a tokenizer's token, whose shape or presence is checked."""
     if _is_test(path):
         return
     pat = re.compile(r"^\s*assert\b[^\n]*\b(is_(authenticated|admin|staff|superuser|owner|active|verified)|has_(perm|perms|role|permission|access)|"
                      r"can_(read|write|edit|delete|view|access)|permissions?|authoriz\w*|authent\w*|is_allowed|allowed|roles?|token|api_key|owner_id|user_id"
                      r"|current_user|request\.user|scopes?)\b", re.I)
-    yield from line_matches(assert_for_authorisation.info, path, lines, pat)
+    text_or_message = re.compile(r"""(\[\s*|\.get\(\s*)?[a-zA-Z]{0,2}("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""")
+    chat = r"""\s*["'](user|assistant|system|tool|function|human|gpt%s)["']\s*"""
+    one = chat % "|developer"
+    not_a_check = re.compile(rf"""\brole\b["'\])]*\s*([!=]={chat % ""}|(not\s+)?in\s*[\[({{]{one}(,{one})*(,\s*)?[\])}}])"""
+                             r"""|\btoken(\.(shape|ndim|dtype|size)\b|\s+is\s+(not\s+)?None\b)|\bscope\s+is\s+(not\s+)?None\b""", re.I)
+    for f in line_matches(assert_for_authorisation.info, path, lines, pat):
+        # a key, session["role"], is part of the code; any other string is a value or the message
+        code = text_or_message.sub(lambda m: m.group(0) if m.group(1) else "''", not_a_check.sub("''", lines[f.line - 1]))
+        if pat.search(code):
+            yield f
 
 
 @rule("ACR-APP-027", "Broken cipher or ECB mode used for encryption", Severity.MEDIUM, "app-security", PY + JS + GO,

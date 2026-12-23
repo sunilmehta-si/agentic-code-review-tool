@@ -53,6 +53,22 @@ class AiImportDetectionTests(unittest.TestCase):
         self.assertIn("ai-code", kinds("b.ts", 'import Client from "@anthropic-ai/sdk"\n'))
         self.assertIn("ai-code", kinds("c.ts", 'import { ChatOpenAI } from "@langchain/openai"\n'))
 
+    def test_aliases_comments_and_the_vercel_sdk(self):
+        for path, text in (("a.py", "import openai as oai\n"), ("a.py", "import os, litellm as llm\n"), ("a.py", "import vllm  # noqa\n"),
+                           ("a.py", "import torch; import transformers\n"), ("a.ts", 'import { generateText } from "ai"\n')):
+            self.assertIn("ai-code", kinds(path, text), text)
+        for path, text in (("a.py", "import os as openai\n"), ("a.py", "from ai import rules\n"), ("a.py", "x = 'import openai'\n")):
+            self.assertNotIn("ai-code", kinds(path, text), text)
+
+    def test_other_names_of_javascript_and_dockerfiles(self):
+        for path in ("server.mjs", "server.cjs"):
+            self.assertIn("lang:javascript", kinds(path, ""), path)
+        for path in ("server.mts", "server.cts"):
+            self.assertIn("lang:typescript", kinds(path, ""), path)
+        for path in ("api.Dockerfile", "Containerfile.dev", "docker/web.dockerfile"):
+            self.assertIn("dockerfile", kinds(path, ""), path)
+        self.assertNotIn("dockerfile", kinds("Dockerfile.dockerignore", ""))
+
 
 class StagedModeTests(unittest.TestCase):
     def test_only_staged_content_is_reviewed(self):
@@ -167,7 +183,7 @@ class DiffFileTests(unittest.TestCase):
 
         def paths(*extra, stdin=None):
             buf = io.StringIO()
-            with redirect_stdout(buf), mock.patch("sys.stdin", io.StringIO(stdin or "")):
+            with redirect_stdout(buf), mock.patch("sys.stdin", io.TextIOWrapper(io.BytesIO((stdin or "").encode()))):
                 main(["review", "--root", str(root), "--no-scanners", "--format", "json", "--fail-on", "never", *extra])
             return [(f["path"], f["line"]) for f in json.loads(buf.getvalue())["findings"]]
         self.assertEqual(paths("--diff-file", str(root / "change.patch")), [("a.py", 2)])  # b.py is not in the patch
@@ -346,3 +362,117 @@ class SubdirectoryRootTests(unittest.TestCase):
         text = unified_text(self.repo / "svc", None, None)
         self.assertIn("+++ b/app.py", text)
         self.assertNotIn("other/app.py", text)
+
+
+class GitDiffSettingsTests(unittest.TestCase):
+    """What the user's git configuration does to `git diff` must not decide which files are reviewed."""
+
+    def found(self, *config):
+        import subprocess
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        root = git_repo({"b/app.py": "x = 1\n"})
+        subprocess.run(["git", "-C", str(root), "config", *config], check=True)
+        (root / "b" / "app.py").write_text("x = 1\nos.system(cmd)\n")
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        return [[(f.path, f.line) for f in review(root, use_scanners=False, staged=staged).findings] for staged in (False, True)]
+
+    def test_other_path_prefixes_and_an_external_diff_change_nothing(self):
+        want = [[("b/app.py", 2)]] * 2
+        for config in (("diff.mnemonicPrefix", "true"), ("diff.noprefix", "true"), ("diff.external", "true")):
+            self.assertEqual(self.found(*config), want, config)
+
+    def test_a_piped_diff_with_mnemonic_prefixes(self):
+        body = "--- {}\n+++ w/app.py\n@@ -1,0 +2 @@\n+os.system(cmd)\n"
+        for old in ("i/app.py", "/dev/null"):
+            files = parse_unified_diff("diff --git i/app.py w/app.py\n" + body.format(old))
+            self.assertEqual(list(files), ["app.py"])
+        # the same letter on both sides is a directory of that name (diff.noprefix)
+        files = parse_unified_diff("diff --git w/app.py w/app.py\n" + body.format("w/app.py"))
+        self.assertEqual(list(files), ["w/app.py"])
+
+
+class GitAttributesTests(unittest.TestCase):
+    def test_a_source_file_marked_binary_is_still_reviewed(self):
+        import subprocess
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        root = git_repo({"app.py": "x = 1\n", "weights.bin": "x\n"})
+        git = lambda *a: subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)  # noqa: E731
+        git("branch", "-m", "main")
+        git("checkout", "-qb", "feature")
+        (root / ".gitattributes").write_text("*.py -diff\n")
+        (root / "app.py").write_text("x = 1\nos.system(cmd)\n")
+        (root / "weights.bin").write_bytes(b"\x00\x01\n@@ -1 +1 @@\n+x\n")
+        git("add", ".")
+        for mode in ({}, {"staged": True}):
+            result = review(root, use_scanners=False, **mode)
+            self.assertEqual([(f.path, f.line) for f in result.findings], [("app.py", 2)], mode)
+            self.assertEqual(result.skipped, ["weights.bin"], mode)
+        git("commit", "-qm", "feature")
+        self.assertEqual([(f.path, f.line) for f in review(root, base="main", use_scanners=False).findings], [("app.py", 2)])
+
+    def test_a_link_replaced_by_a_file_is_reviewed(self):
+        import subprocess
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        root = git_repo({"real.py": "x = 1\n"})
+        (root / "app.py").symlink_to("real.py")
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(root), "commit", "-qm", "link"], check=True)
+        (root / "app.py").unlink()
+        (root / "app.py").write_text("os.system(cmd)\n")
+        self.assertEqual([(f.path, f.line) for f in review(root, use_scanners=False).findings], [("app.py", 1)])
+
+
+class OtherLineBreakTests(unittest.TestCase):
+    """A line ends at a newline only: git, the diff parser and the rules must agree on every line's number."""
+
+    def test_findings_after_a_page_break_are_on_the_changed_line(self):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        for name, mark in (("form feed", b"\x0c\n"), ("separator in a string", "s = 'a\u2028b'\n".encode()),
+                           ("carriage return", b"s = 'a\rb'\n"), ("windows line ends", b"s = 1\r\n")):
+            root = git_repo({"README.md": "x\n"})
+            (root / "app.py").write_bytes(b"import os\n" + mark + b"os.popen(old)\nx = 1\n")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-qm", "app"], check=True)
+            (root / "app.py").write_bytes(b"import os\n" + mark + b"os.popen(old)\nx = 1\ny = 2\nos.system(cmd)\n" + mark + b"z = 3\n")
+            patch = subprocess.run(["git", "-C", str(root), "diff"], capture_output=True).stdout
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            for mode in ({}, {"staged": True}):
+                found = [(f.rule_id, f.line) for f in review(root, use_scanners=False, **mode).findings]
+                self.assertEqual(found, [("ACR-APP-002", 6)], (name, mode))
+            with tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "p.diff").write_bytes(patch)
+                self.assertEqual(self.cli_lines(root, str(Path(tmp, "p.diff"))), [6], name)
+
+    def cli_lines(self, root, patch):
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        from agentic_code_review.cli import main
+        with redirect_stdout(io.StringIO()) as out:
+            main(["review", "--root", str(root), "--no-scanners", "--format", "json", "--diff-file", patch])
+        return [f["line"] for f in json.loads(out.getvalue())["findings"]]
+
+
+class ByteOrderMarkTests(unittest.TestCase):
+    def test_the_first_line_of_a_file_saved_with_a_byte_order_mark_is_read(self):
+        import subprocess
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        root = git_repo({"README.md": "x\n"})
+        (root / "Dockerfile").write_bytes(b"\xef\xbb\xbfFROM python:latest\nUSER 1000\n")
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        for mode in ({}, {"staged": True}, {"full": True}):
+            self.assertEqual([(f.rule_id, f.line) for f in review(root, use_scanners=False, **mode).findings], [("ACR-DOCKER-001", 1)], mode)

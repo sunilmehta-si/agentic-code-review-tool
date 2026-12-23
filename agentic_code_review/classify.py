@@ -5,7 +5,8 @@ import fnmatch
 import re
 from pathlib import Path
 
-APP_EXT = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
+APP_EXT = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+           ".ts": "typescript", ".tsx": "typescript", ".mts": "typescript", ".cts": "typescript",
            ".go": "go", ".java": "java", ".rb": "ruby", ".php": "php", ".cs": "csharp", ".rs": "rust", ".kt": "kotlin"}
 
 AI_IMPORT_HINTS = ("openai", "anthropic", "langchain", "llama_index", "llamaindex", "transformers", "vllm", "litellm",
@@ -18,7 +19,7 @@ def kinds(path: str, text: str) -> set[str]:
     p = Path(path)
     name, lower = p.name, path.lower()
     out: set[str] = set()
-    if name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".dockerfile") or name == "Containerfile":
+    if DOCKERFILE.fullmatch(name) and p.suffix != ".dockerignore":
         out.add("dockerfile")
     if lower.startswith(".github/workflows/") and p.suffix in (".yml", ".yaml"):
         out.add("github-actions")
@@ -60,15 +61,18 @@ def kinds(path: str, text: str) -> set[str]:
 
 _MODULE_REFS = (
     re.compile(r"^\s*from\s+([\w.]+)\s+import\b", re.M),             # python: from x import y
-    re.compile(r"^\s*import\s+([\w.]+(?:\s*,\s*[\w.]+)*)\s*$", re.M),  # python: import x, y
     re.compile(r"""\bfrom\s+['"]([^'"]+)['"]"""),                   # js/ts: import ... from "x"
     re.compile(r"""\brequire\(\s*['"]([^'"]+)['"]"""),              # js: require("x")
     re.compile(r"""^\s*import\s+['"]([^'"]+)['"]""", re.M),          # js: import "x"
 )
 
 
+# python: import x, y as z  # comment
+_IMPORT = re.compile(r"(?:^|;)[ \t]*import[ \t]+([\w.]+(?:[ \t]+as[ \t]+\w+)?(?:[ \t]*,[ \t]*[\w.]+(?:[ \t]+as[ \t]+\w+)?)*)[ \t]*(?=[\r\n;#]|\Z)", re.M)
+
+
 def _module_refs(text: str) -> set[str]:
-    refs: set[str] = set()
+    refs = {part.split()[0].lower() for m in _IMPORT.finditer(text) for part in m.group(1).split(",")}
     for pat in _MODULE_REFS:
         for m in pat.finditer(text):
             refs.update(part.strip().lower() for part in m.group(1).split(","))
@@ -81,11 +85,15 @@ def _matches_hint(module: str, hint: str) -> bool:
     return module == hint or module.startswith(hint + ".") or module.startswith(hint + "/")
 
 
+VERCEL_AI = re.compile(r"""(?:\bfrom\s+|\brequire\(\s*)(['"])ai\1""")  # quoted, so not a Python package of one's own named ai
+
+
 def _imports_ai(text: str) -> bool:
     """True only when an LLM/agent library is actually imported (a mention in a string or comment is not enough)."""
-    return any(_matches_hint(m, h) for m in _module_refs(text) for h in AI_IMPORT_HINTS)
+    return bool(VERCEL_AI.search(text)) or any(_matches_hint(m, h) for m in _module_refs(text) for h in AI_IMPORT_HINTS)
 
 
+DOCKERFILE = re.compile(r"(Dockerfile|Containerfile)(\..+)?|.+\.[Dd]ockerfile")  # Dockerfile.gpu, api.Dockerfile, ...
 COMPOSE = re.compile(r"(docker-)?compose(\.[\w.-]+)?\.ya?ml")  # compose.yaml, docker-compose.prod.yml, ...
 # Files that pin exact dependency versions: what a CVE or a compromised release is checked against.
 LOCKFILES = {"uv.lock", "poetry.lock", "pipfile.lock", "pdm.lock", "package-lock.json", "npm-shrinkwrap.json"}

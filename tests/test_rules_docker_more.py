@@ -20,7 +20,9 @@ class BuildPassword(unittest.TestCase):
         for line in ("RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app",
                      "RUN passwd -l root",
                      "RUN usermod -L app && adduser --disabled-password --gecos '' web",
-                     "RUN apt-get install -y passwd"):
+                     "RUN apt-get install -y passwd",
+                     "RUN useradd -m app && mkdir -p /data && chown app /data",
+                     "RUN adduser -D app; mkdir -p /home/app/.cache"):
             self.assertNotIn("ACR-DOCKER-013", ids("Dockerfile", f"FROM debian:13\n{line}\n", DF), line)
 
 
@@ -104,6 +106,18 @@ class InstallOptionValues(unittest.TestCase):
                     "npm install -g --prefix tools typescript@5.9.3"):
             self.assertNotIn("ACR-DOCKER-012", ids("Dockerfile", f"FROM python:3.13-slim\nRUN {cmd}\nUSER 10001\n", DF), cmd)
 
+    def test_a_redirection_or_a_variable_is_not_a_loose_package(self):
+        for cmd in ("pip install flask==3.1.2 > /dev/null 2>&1", "pip install -q flask==3.1.2 2>/tmp/err >>/tmp/log",
+                    "npm install -g pnpm@${PNPM_VERSION}", "npm i -g @scope/tool@$V", "pip install --no-cache-dir ${PACKAGES}",
+                    "pip install \"$TORCH_WHEEL\""):
+            self.assertNotIn("ACR-DOCKER-012", ids("Dockerfile", f"FROM python:3.13-slim\nRUN {cmd}\nUSER 10001\n", DF), cmd)
+
+    def test_a_scoped_npm_package_without_a_version(self):
+        for cmd, loose in (("npm install -g @anthropic-ai/claude-code", True), ("npm install -g @scope/tool@latest", True),
+                           ("npm install -g @scope/tool@1.2.3", False), ("npm install -g build/tool", False),
+                           ("pip install 'flask>=3' > /dev/null", True)):
+            self.assertEqual("ACR-DOCKER-012" in ids("Dockerfile", f"FROM node:22.1\nRUN {cmd}\nUSER 10001\n", DF), loose, cmd)
+
     def test_a_loose_package_after_an_option_value_is_still_reported(self):
         f = ids("Dockerfile", "FROM python:3.13-slim\nRUN pip install --target vendor requests\nUSER 10001\n", DF)
         self.assertIn("ACR-DOCKER-012", f)
@@ -123,6 +137,20 @@ class SecretInEnv(unittest.TestCase):
                      "ENV VAULT_SECRET_NAME=db-creds API_KEY_HEADER=X-Api-Key", 'ENV DB_PASSWORD=""', "ARG GITHUB_TOKEN",
                      "ENV PORT=8080 LANG=C.UTF-8"):
             self.assertFalse(self.found(line), line)
+
+    def test_each_variable_of_an_env_over_several_lines_is_read_on_its_own_line(self):
+        from agentic_code_review.rules.base import run_rules
+        df = ("FROM python:3.13-slim\nENV LANG=C.UTF-8 \\\n    # for the registry\n    NPM_TOKEN=npm_abc123 \\\n"
+              "    # API_KEY=old \\\n    DB_PASSWORD=\\\n    PORT=8080\nUSER 10001\n")
+        found = [(f.line, f.detail) for f in run_rules("Dockerfile", df, DF) if f.rule_id == "ACR-DOCKER-005"]
+        self.assertEqual(found, [(4, "NPM_TOKEN is stored in the image's configuration.")])
+
+    def test_tokenizers_token_counts_and_switches_are_not_secrets(self):
+        for line in ("ENV TOKENIZERS_PARALLELISM=false", "ENV TOKENIZER=meta-llama/Llama-3.1-8B", "ENV MAX_TOKENS=4096",
+                     "ENV VLLM_MAX_TOKEN_LEN 512", "ENV ALLOW_EMPTY_PASSWORD=yes", 'ENV DISABLE_AUTH_TOKEN="1"'):
+            self.assertFalse(self.found(line), line)
+        for line in ("ENV DB_PASSWORD=12345678", "ENV API_KEY=4096", "ENV HF_TOKEN=hf_4096", "ENV TOKENIZER=x HF_TOKEN=hf_a"):
+            self.assertTrue(self.found(line), line)
 
 
 class AptLists(unittest.TestCase):
@@ -164,3 +192,64 @@ class CopiedCredentials(unittest.TestCase):
             self.assertIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
         for line in ('COPY [".env.example", "/app/"]', 'COPY ["app.py", "/app/"]'):
             self.assertNotIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
+
+
+class NonrootBaseImage(unittest.TestCase):
+    def test_the_rule_runs_on_a_distroless_nonroot_image(self):
+        for ref in ("gcr.io/distroless/static:nonroot", "gcr.io/distroless/cc-debian12:debug-nonroot"):
+            self.assertEqual(ids("Dockerfile", f"FROM golang:1.27 AS b\nFROM {ref} AS run\nFROM run\n", DF), [], ref)
+            self.assertEqual(ids("Dockerfile", f"FROM {ref}\nUSER root\n", DF), ["ACR-DOCKER-002"], ref)
+
+
+class LinesInsideAnInstruction(unittest.TestCase):
+    """A line of a script that happens to start with an instruction's name is not one."""
+
+    def test_python_imports_in_a_run_are_not_base_images(self):
+        for script in ("RUN python3 <<EOF\nfrom pathlib import Path\nEOF\n",
+                       "RUN python -c \"\\\nfrom transformers import AutoModel; \\\nAutoModel.from_pretrained('x')\"\n",
+                       "COPY <<'PY' /app/main.py\nfrom flask import Flask\nPY\n"):
+            self.assertEqual(ids("Dockerfile", f"FROM python:3.13-slim\nUSER 10001\n{script}", DF), [], script)
+
+    def test_a_config_file_does_not_set_the_user(self):
+        df = "FROM nginx:1.29\nCOPY <<EOF /etc/nginx/nginx.conf\nuser  nginx;\nEOF\n"
+        self.assertEqual(ids("Dockerfile", df, DF), ["ACR-DOCKER-002"])
+
+    def test_a_here_string_or_a_shift_does_not_hide_what_follows(self):
+        for run in ('RUN cat <<< "hello"', "RUN echo $((1 <<N))", "RUN echo $((1<<N))"):
+            df = f"FROM python:3.13-slim AS a\n{run}\nFROM debian\nRUN pip install flask\n"
+            self.assertEqual(ids("Dockerfile", df, DF), ["ACR-DOCKER-001", "ACR-DOCKER-002", "ACR-DOCKER-012"], run)
+
+    def test_an_empty_line_does_not_end_a_continued_run(self):
+        df = "FROM python:3.13-slim\nRUN set -e; \\\n\n    pip install flask\nUSER 10001\n"
+        self.assertEqual(ids("Dockerfile", df, DF), ["ACR-DOCKER-012"])
+
+    def test_a_backslash_at_the_end_of_a_windows_path(self):
+        df = "# escape=`\nFROM mcr.microsoft.com/windows/nanoserver:ltsc2025\nCOPY app C:\\app\\\nUSER ContainerUser\n"
+        self.assertEqual(ids("Dockerfile", df, DF), [])
+        self.assertEqual(ids("Dockerfile", df + "RUN pip install `\n    flask\n", DF), ["ACR-DOCKER-012"])
+
+
+class PackagesAndFilesOnContinuationLines(unittest.TestCase):
+    def found(self, body, *rules):
+        from agentic_code_review.rules.base import run_rules
+        df = f"FROM debian:13\n{body}\nUSER 10001\n"
+        return [(f.rule_id, f.line) for f in run_rules("Dockerfile", df, DF) if f.rule_id in rules]
+
+    def test_one_package_per_line(self):
+        run = ("RUN apt-get update && apt-get install -y --no-install-recommends \\\n    ca-certificates \\\n    openssh-server \\\n"
+               "    sudo \\\n  && rm -rf /var/lib/apt/lists/*")
+        self.assertEqual(self.found(run, "ACR-DOCKER-006", "ACR-DOCKER-010"), [("ACR-DOCKER-006", 5), ("ACR-DOCKER-010", 4)])
+
+    def test_a_credential_file_on_the_second_line_of_a_copy(self):
+        self.assertEqual(self.found("COPY --chown=app:app \\\n    .env config.yaml /app/", "ACR-DOCKER-009"), [("ACR-DOCKER-009", 3)])
+        self.assertEqual(self.found("COPY --chown=app:app \\\n    .env.example /app/", "ACR-DOCKER-009"), [])
+
+    def test_the_text_of_a_heredoc_and_a_later_command_are_not_the_list(self):
+        self.assertEqual(self.found("COPY <<EOF /entry.sh\n. /app/.env\nEOF", "ACR-DOCKER-009"), [])
+        purge = "RUN apt-get install -y curl \\\n  && apt-get purge -y openssh-server"
+        self.assertEqual(self.found(purge, "ACR-DOCKER-010"), [])
+
+    def test_using_sudo_after_an_install_is_not_installing_it(self):
+        for run in ("RUN apt-get install -y curl && rm -rf /var/lib/apt/lists/* && sudo -u app true",
+                    "RUN apt-get install -y \\\n    curl \\\n  && rm -rf /var/lib/apt/lists/* \\\n  && sudo -u app true"):
+            self.assertEqual(self.found(run, "ACR-DOCKER-006"), [], run)

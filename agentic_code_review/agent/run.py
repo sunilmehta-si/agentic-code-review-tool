@@ -4,10 +4,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from .. import diff as diff_mod
-from ..engine import ReviewResult
-from ..models import Finding, Severity
+from ..engine import ReviewResult, order
+from ..models import CATEGORIES, Finding, Severity, fingerprint
+from ..rules.base import suppressed
 from .review import AgentError, build_user_message
-from .tools import RepoTools
+from .tools import RepoTools, hide_secret_files
 
 PROVIDERS = ("claude", "openai")
 
@@ -35,7 +36,13 @@ def build_request(result: ReviewResult, root: Path, base: str | None = None, hea
         payload = payload[:max_findings]
     diff_text = "(full-repository audit: no diff; use the tools to inspect files)" if full else \
         (diff_text if diff_text is not None else diff_mod.unified_text(root, base, head, staged=staged))
-    return build_user_message(payload, diff_text)
+    return build_user_message(payload, hide_secret_files(diff_text))
+
+
+def _entries(data: dict, key: str) -> list[dict]:
+    """The objects in one list of the model's answer; endpoints without structured output return null, or a mix."""
+    value = data.get(key) if isinstance(data, dict) else None
+    return [e for e in value if isinstance(e, dict)] if isinstance(value, list) else []
 
 
 def apply_ai(result: ReviewResult, root: Path, reviewer, base: str | None = None, head: str | None = None,
@@ -50,27 +57,40 @@ def apply_ai(result: ReviewResult, root: Path, reviewer, base: str | None = None
     except AgentError as exc:
         result.ai_error = str(exc)
         return result
+    except Exception as exc:  # an HTML error page, a dropped connection: whatever it is, the review goes out without the AI
+        result.ai_error = f"{type(exc).__name__}: {exc}"[:300]
+        return result
 
-    for v in data.get("verdicts", []):
-        try:
-            f = result.findings[int(v.get("id"))]
-        except (TypeError, ValueError, IndexError):
+    sent = result.findings[:max_findings]
+    for v in _entries(data, "verdicts"):
+        number = str(v.get("id"))  # digits only: findings[-1] would hand the last finding a verdict meant for none of them
+        if not (number.isascii() and number.isdigit() and int(number) < len(sent)):
             continue
+        f = sent[int(number)]
         if v.get("verdict") in ("confirmed", "false_positive", "uncertain"):
             f.ai_verdict = v["verdict"]
         f.ai_explanation = str(v.get("explanation") or "")[:1500]
         f.ai_fix = str(v.get("fix") or "")[:3000]
 
-    for n in data.get("new_findings", [])[:5]:
-        path, line = str(n.get("path", "")), int(n.get("line") or 0)
+    for n in _entries(data, "new_findings")[:5]:
+        path, line = str(n.get("path", "")), n.get("line")
+        if not isinstance(line, int):
+            continue
         changed = result.files.get(path)
         if not changed or not changed.touches(line):
             continue  # the agent may only add findings on lines this PR changes
-        result.findings.append(Finding(rule_id="ACR-AGENT", title=str(n.get("title", "Issue found by the AI reviewer"))[:200],
-                                       severity=Severity.parse(n.get("severity"), Severity.MEDIUM), path=path, line=line,
-                                       tool="agent", category=str(n.get("category") or "other"), ai_verdict="confirmed",
-                                       ai_explanation=str(n.get("explanation") or "")[:1500], ai_fix=str(n.get("fix") or "")[:3000]))
-    result.findings.sort(key=lambda f: (-f.severity, f.path, f.line, f.rule_id))
-    result.ai_summary = str(data.get("summary") or "")[:2000]
+        category = n.get("category") if n.get("category") in CATEGORIES else "other"
+        found = Finding(rule_id="ACR-AGENT", title=str(n.get("title", "Issue found by the AI reviewer"))[:200],
+                        severity=Severity.parse(n.get("severity"), Severity.MEDIUM), path=path, line=line, tool="agent",
+                        category=category, ai_verdict="confirmed", ai_explanation=str(n.get("explanation") or "")[:1500],
+                        ai_fix=str(n.get("fix") or "")[:3000])
+        lines = result.file_lines.get(path) or []
+        if suppressed(lines, found):  # acr:ignore silences the line for the reviewer too
+            continue
+        # Without a fingerprint its inline comment was posted again on every push.
+        found.fingerprint = fingerprint(found.rule_id, path, lines[line - 1] if 0 < line <= len(lines) else "")
+        result.findings.append(found)
+    result.findings.sort(key=order)
+    result.ai_summary = str(data.get("summary") or "")[:2000] if isinstance(data, dict) else ""
     result.ai_usage = dict(getattr(reviewer, "usage", {}) or {})
     return result

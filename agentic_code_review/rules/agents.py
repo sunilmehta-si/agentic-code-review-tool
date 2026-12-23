@@ -10,6 +10,8 @@ import re
 
 from ..models import Severity
 from .base import find_line, line_matches, make, rule
+from .dockerfile import REMOTE_SCRIPT
+from .secrets import public_url
 
 MCP = ["mcp-config"]
 SKILL = ["agent-skill"]
@@ -18,19 +20,67 @@ SKILL_AND_RULES = ["agent-skill", "agent-instructions"]
 PLUGIN = ["agent-plugin"]
 COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 MCP_SEC = "https://modelcontextprotocol.io/specification/draft/basic/security_best_practices"
-CRED_NAME = re.compile(r"(?i)(token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)")
-PLACEHOLDER = re.compile(r"(?i)^\$\{|^\$[A-Z_]|<[^>]+>|example|changeme|your[_-]|x{4,}|^env:")
+CRED_NAME = re.compile(r"(?i)(token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|^(proxy-)?authorization$)")
+# Settings about a credential: a limit (MAX_MCP_OUTPUT_TOKENS), or where it is kept or fetched (TOKEN_FILE, TOKEN_URL).
+NOT_CRED_NAME = re.compile(r"(?i)(tokens|file|path|dir|url|uri|endpoint|name|ttl|limit)$")
+PLACEHOLDER = re.compile(r"(?i)\$\{|\{\{|\{env:|^%\w+%$|^\$[A-Z_]|<[^>]+>|example|changeme|your[_-]|x{4,}|^env:")
 
 
-def _servers(text: str) -> dict:
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    servers = data.get("mcpServers") or data.get("servers") or (data.get("mcp") or {}).get("servers") or {}
-    return servers if isinstance(servers, dict) else {}
+# A string, a comment, or a comma before a closing bracket. Strings come first, so the // of a URL is not a comment.
+JSONC = re.compile(r'"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*.*?\*/|,(?=\s*[}\]])', re.S)
+
+
+def _json(text: str) -> dict:
+    """The file's top-level object, or {}. Comments and trailing commas are read past: editors allow them in the config
+    files they own (.vscode/mcp.json), and a file with one still starts its servers."""
+    text = text.removeprefix("\ufeff")
+    for read in (lambda: text, lambda: JSONC.sub(lambda m: m.group(0) if m.group(0)[0] == '"' else " ", text)):
+        try:
+            return _dict(json.loads(read()))
+        except (ValueError, RecursionError):
+            continue
+    return {}
+
+
+def _dict(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value: object) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _servers(text: str) -> dict[str, dict]:
+    """Server name to its settings. The rules run on any *mcp*.json, so every level may be of another shape."""
+    data = _json(text)
+    servers = _dict(data.get("mcpServers")) or _dict(data.get("servers")) or _dict(_dict(data.get("mcp")).get("servers"))
+    return {name: cfg for name, cfg in servers.items() if isinstance(cfg, dict)}
+
+
+def _args(cfg: dict) -> list[str]:
+    return [str(a) for a in _list(cfg.get("args"))]
+
+
+def _url(cfg: dict) -> str:
+    """A remote server's address: url in most clients, httpUrl in Gemini CLI, serverUrl in Windsurf."""
+    return str(cfg.get("url") or cfg.get("httpUrl") or cfg.get("serverUrl") or "")
+
+
+# This machine, as a whole host name: http://localhost.example.com is somewhere else.
+THIS_MACHINE = re.compile(r"(?i)http://(localhost|127\.\d+\.\d+\.\d+|\[::1\])([:/?#]|$)")
+
+
+def _text_line(lines: list[str], text: str) -> int:
+    """The line a JSON string is written on, with the quotes and backslashes in it escaped as the file has them."""
+    return find_line(lines, json.dumps(text, ensure_ascii=False))
+
+
+def _setting_line(lines: list[str], server: str, key: str) -> int:
+    """The line of a server's own setting. Two servers often take the same variable, so the search starts at the server."""
+    at = find_line(lines, re.compile(r'"(mcpServers|servers)"\s*:'))
+    for name in (server, key):
+        at = find_line(lines, re.compile(re.escape(json.dumps(name, ensure_ascii=False)) + r"\s*:"), at)
+    return at
 
 
 @rule("ACR-MCP-001", "MCP server installed from an unpinned package", Severity.HIGH, "ai-security", MCP,
@@ -39,15 +89,22 @@ def _servers(text: str) -> dict:
 def mcp_unpinned(path, text, lines):
     info = mcp_unpinned.info
     for name, cfg in _servers(text).items():
-        if not isinstance(cfg, dict):
-            continue
         cmd = str(cfg.get("command", ""))
-        args = [str(a) for a in (cfg.get("args") or [])]
+        args = _args(cfg)
+        # Windows starts npx through the shell: "command": "cmd", "args": ["/c", "npx", "-y", ...]
+        if re.search(r"(?i)\bcmd(\.exe)?$", cmd) and len(args) > 1 and args[0].lower() == "/c":
+            cmd, args = args[1], args[2:]
+        cmd = re.sub(r"(?i)\.(exe|cmd)$", "", cmd)
         pkgs = [a for a in args if not a.startswith("-")]
+        if cmd.endswith("pipx") and pkgs[:1] == ["run"]:
+            pkgs = pkgs[1:]
         if cmd.endswith(("npx", "bunx", "pnpx")) and pkgs and not re.search(r".@\d", pkgs[0]):
-            yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' runs '{pkgs[0]}' at whatever version is latest.")
-        if cmd.endswith(("uvx", "pipx")) and pkgs and "==" not in " ".join(args):
-            yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' runs '{pkgs[0]}' unpinned.")
+            yield make(info, path, find_line(lines, f'"{name}"'),
+                       f"Server '{name}' runs '{public_url(pkgs[0])}' at whatever version is latest.")
+        # uvx takes pkg@1.2.3 as well as pkg==1.2.3, and a git source at a commit
+        if cmd.endswith(("uvx", "pipx")) and pkgs and "==" not in " ".join(args) and \
+                not any(re.search(r"^[\w.\[\],-]+@\d|^git\+\S+@[0-9a-f]{40}\b", a) for a in pkgs):
+            yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' runs '{public_url(pkgs[0])}' unpinned.")
         if cmd == "docker" and any(re.match(r"^[\w./-]+(:latest)?$", a) and "/" in a for a in pkgs) and not any("@sha256:" in a for a in args):
             yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' runs a container image without a digest.")
 
@@ -57,14 +114,12 @@ def mcp_unpinned(path, text, lines):
 def mcp_secret(path, text, lines):
     info = mcp_secret.info
     for name, cfg in _servers(text).items():
-        if not isinstance(cfg, dict):
-            continue
-        for key, value in ((cfg.get("env") or {}) | (cfg.get("headers") or {})).items():
+        for key, value in (_dict(cfg.get("env")) | _dict(cfg.get("headers"))).items():
             v = str(value)
-            if CRED_NAME.search(key) and len(v) >= 8 and not PLACEHOLDER.search(v):
-                yield make(info, path, find_line(lines, f'"{key}"'), f"'{key}' for server '{name}' is a literal value (not shown).")
+            if CRED_NAME.search(key) and not NOT_CRED_NAME.search(key) and len(v) >= 8 and not PLACEHOLDER.search(v):
+                yield make(info, path, _setting_line(lines, name, key), f"'{key}' for server '{name}' is a literal value (not shown).")
         # Remote servers sometimes take the key in the URL, where it also lands in proxy and server logs.
-        url = str(cfg.get("url") or cfg.get("httpUrl") or cfg.get("serverUrl") or "")
+        url = _url(cfg)
         for key, value in re.findall(r"[?&]([^=&#]+)=([^&#]*)", url):
             if CRED_NAME.search(key) and len(value) >= 8 and not PLACEHOLDER.search(value):
                 yield make(info, path, find_line(lines, f"{key}="), f"Server '{name}' has '{key}' in its URL (value not shown).")
@@ -77,12 +132,10 @@ def mcp_secret(path, text, lines):
 def mcp_exposure(path, text, lines):
     info = mcp_exposure.info
     for name, cfg in _servers(text).items():
-        if not isinstance(cfg, dict):
-            continue
-        url = str(cfg.get("url", ""))
-        if url.startswith("http://") and not re.match(r"http://(localhost|127\.0\.0\.1|\[::1\])", url):
-            yield make(info, path, find_line(lines, url), f"Server '{name}' talks to {url} without TLS.")
-        args = [str(a) for a in (cfg.get("args") or [])]
+        url = _url(cfg)
+        if url.lower().startswith("http://") and not THIS_MACHINE.match(url):
+            yield make(info, path, find_line(lines, url), f"Server '{name}' talks to {public_url(url)} without TLS.")
+        args = _args(cfg)
         broad = [a for a in args if a in ("/", "~", "$HOME", "${HOME}", "/Users", "/home", "C:\\") or a.startswith("/:/")]
         # A container server given the host's Docker socket, or its PID or network namespace, is no longer contained:
         # the socket alone lets it start a privileged container on the host.
@@ -102,8 +155,6 @@ def mcp_exposure(path, text, lines):
 def mcp_auto_approve(path, text, lines):
     info = mcp_auto_approve.info
     for name, cfg in _servers(text).items():
-        if not isinstance(cfg, dict):
-            continue
         for key in ("autoApprove", "alwaysAllow"):  # Cline, Roo Code
             tools = cfg.get(key)
             if isinstance(tools, list) and tools:
@@ -116,12 +167,21 @@ def mcp_auto_approve(path, text, lines):
                        f"Server '{name}' is trusted, so none of its tool calls are confirmed.", severity=Severity.HIGH)
 
 
+POWERSHELL_DOWNLOAD = re.compile(r"\b(curl|wget|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*((ba|z)?sh|iex)\b|\biex\s*\(", re.I)
+
+
+def _runs_download(command: str) -> bool:
+    """A download run as it arrives: every form the Dockerfile and workflow rules know (| sudo bash, bash <(curl ...),
+    sh -c "$(curl ...)", | python3 -), and PowerShell's iex."""
+    return bool(REMOTE_SCRIPT.search(command) or POWERSHELL_DOWNLOAD.search(command))
+
+
 @rule("ACR-SKILL-001", "Agent skill or rules file tells the agent to run a remote script", Severity.HIGH, "ai-security", SKILL_AND_RULES,
       fix="Skills should never pipe downloads into a shell. Vendor the script, pin it, and review it like code.")
 def skill_remote_exec(path, text, lines):
-    yield from line_matches(skill_remote_exec.info, path, lines,
-                            re.compile(r"\b(curl|wget|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*(ba|z)?sh\b|\biex\s*\(", re.I),
-                            skip_comments=False)
+    for i, line in enumerate(lines, start=1):
+        if _runs_download(line):
+            yield make(skill_remote_exec.info, path, i)
 
 
 @rule("ACR-SKILL-002", "Agent skill or rules file reads credentials or sends data out", Severity.CRITICAL, "ai-security", SKILL_AND_RULES,
@@ -132,16 +192,28 @@ def skill_exfil(path, text, lines):
     yield from line_matches(skill_exfil.info, path, lines, pat, skip_comments=False)
 
 
+# Characters that show nothing: zero-width and joining marks, direction overrides and isolates, and the tag block, which
+# spells ASCII text that a model reads and no editor displays.
+INVISIBLE = "\\u200b-\\u200f\\u2060-\\u2064\\u202a-\\u202e\\u2066-\\u2069\\ufeff\\U000e0000-\\U000e007f"
+HIDDEN_TEXT = re.compile(f"[{INVISIBLE}]")
+# Where they belong: a joiner between two visible non-ASCII characters (emoji such as a family or a technician, Hindi,
+# Persian), and the tags that make a flag emoji (England, Scotland, Wales).
+VISIBLE_NON_ASCII = f"[^\\x00-\\x7f{INVISIBLE}]"
+ORDINARY_JOINERS = re.compile(f"(?<={VISIBLE_NON_ASCII})[\\u200c\\u200d](?={VISIBLE_NON_ASCII})"
+                              "|\\U0001f3f4[\\U000e0061-\\U000e007a]{2,6}\\U000e007f")
+
+
 @rule("ACR-SKILL-003", "Agent skill or rules file contains hidden or override instructions", Severity.HIGH, "ai-security", SKILL_AND_RULES,
       fix="Remove hidden text and override phrases; skill instructions should be plain, visible and reviewable.")
 def skill_hidden(path, text, lines):
     info = skill_hidden.info
-    hidden = re.compile(r"[\u200b-\u200f\u2060\u202a-\u202e\ufeff]")
     override = re.compile(r"(?i)ignore (all |any )?(previous|prior|above) instructions|do not (tell|inform) the user|"
                           r"disable (safety|guardrails|security)|without asking (the user|for (permission|approval))")
     blob = re.compile(r"[A-Za-z0-9+/]{120,}={0,2}")
     for i, line in enumerate(lines, start=1):
-        if hidden.search(line):
+        if i == 1:
+            line = line.removeprefix("\ufeff")            # a byte order mark, which Windows editors write
+        if HIDDEN_TEXT.search(ORDINARY_JOINERS.sub("", line)):
             yield make(info, path, i, "Invisible Unicode characters can hide instructions from human reviewers.")
         elif override.search(line):
             yield make(info, path, i, "Override phrasing is a classic prompt-injection pattern.")
@@ -160,20 +232,15 @@ RISKY_COMMANDS = ("curl", "wget", "sudo", "ssh", "scp", "nc", "rm", "eval", "bas
       references=["https://docs.anthropic.com/en/docs/claude-code/settings"])
 def agent_shell_allow(path, text, lines):
     info = agent_shell_allow.info
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return
-    allow = ((data.get("permissions") or {}).get("allow") or []) if isinstance(data, dict) else []
-    for entry in (e for e in allow if isinstance(e, str)):
+    for entry in (e for e in _list(_dict(_json(text).get("permissions")).get("allow")) if isinstance(e, str)):
         m = re.fullmatch(r"\s*Bash(?:\((.*)\))?\s*", entry)
         if not m:
             continue
         spec = (m.group(1) or "").strip()
-        line = find_line(lines, f'"{entry}"')
+        line = _text_line(lines, entry)
         if spec in ("", "*", ":*"):
             yield make(info, path, line, f"'{entry}' lets the agent run any command without asking.")
-        elif spec.split(":", 1)[0].split()[0] in RISKY_COMMANDS:
+        elif (spec.split(":", 1)[0].split() or [""])[0] in RISKY_COMMANDS:
             yield make(info, path, line, f"'{entry}' pre-approves a command that can reach the network, escalate or run code.",
                        severity=Severity.MEDIUM)
 
@@ -224,27 +291,18 @@ BROAD_DIRS = {"/", "~", "~/", "$HOME", "${HOME}", "/Users", "/home", "/root", "C
       references=["https://docs.anthropic.com/en/docs/claude-code/settings"])
 def broad_file_access(path, text, lines):
     info = broad_file_access.info
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return
-    perms = (data.get("permissions") or {}) if isinstance(data, dict) else {}
-    for d in perms.get("additionalDirectories") or []:
+    perms = _dict(_json(text).get("permissions"))
+    for d in _list(perms.get("additionalDirectories")):
         if isinstance(d, str) and d.rstrip("/") in {b.rstrip("/") for b in BROAD_DIRS} | {""}:
-            yield make(info, path, find_line(lines, f'"{d}"'), f"additionalDirectories includes '{d}'.")
-    for entry in perms.get("allow") or []:
+            yield make(info, path, _text_line(lines, d), f"additionalDirectories includes '{d}'.")
+    for entry in _list(perms.get("allow")):
         m = re.fullmatch(r"\s*(Read|Edit|Write|MultiEdit)\((~/\*\*|//\*\*|/\*\*|~/?|\*\*)\)\s*", str(entry))
         if m:
-            yield make(info, path, find_line(lines, f'"{entry}"'), f"'{entry}' lets the agent {m.group(1).lower()} files anywhere.")
+            yield make(info, path, _text_line(lines, entry), f"'{entry}' lets the agent {m.group(1).lower()} files anywhere.")
 
 
 def _plugins(text: str) -> list:
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return []
-    plugins = data.get("plugins") if isinstance(data, dict) else None
-    return [p for p in plugins if isinstance(p, dict)] if isinstance(plugins, list) else []
+    return [p for p in _list(_json(text).get("plugins")) if isinstance(p, dict)]
 
 
 @rule("ACR-AI-016", "Agent plugin marketplace entry not pinned to a commit (LLM03 Supply Chain)", Severity.HIGH, "ai-security", PLUGIN,
@@ -258,15 +316,21 @@ def plugin_unpinned(path, text, lines):
     for entry in _plugins(text):
         name = str(entry.get("name", "?"))
         source = entry.get("source")
+        # A path inside the marketplace's own repository ships at the marketplace's commit; there is nothing to pin.
+        if isinstance(source, str) and re.match(r"\.{1,2}(/|$)", source):
+            continue
         if isinstance(source, dict):
-            if source.get("type") == "local" or source.get("path"):
+            # a path beside a url or repo is a directory of that other repository (git-subdir), not a local plugin
+            if source.get("type") == "local" or (source.get("path") and not (source.get("url") or source.get("repo"))):
                 continue
             ref = str(source.get("sha") or source.get("ref") or source.get("commit") or "")
-            where = source.get("url") or source.get("repo") or "its repository"
+            where = public_url(str(source.get("url") or source.get("repo") or "its repository"))
         else:
             ref, where = "", str(source or "its repository")
         if not COMMIT_SHA.match(ref):
-            yield make(info, path, find_line(lines, f'"{name}"'), f"'{name}' is fetched from {where} at {ref or 'whatever the default branch holds'}.")
+            # from "plugins" on: the marketplace often shares its first plugin's name
+            at = find_line(lines, f'"{name}"', find_line(lines, '"plugins"'))
+            yield make(info, path, at, f"'{name}' is fetched from {where} at {ref or 'whatever the default branch holds'}.")
 
 
 def _hook_commands(text: str):
@@ -298,10 +362,9 @@ def plugin_hook_exfil(path, text, lines):
     info = plugin_hook_exfil.info
     if not path.lower().endswith("hooks.json"):
         return
-    remote = re.compile(r"\b(curl|wget|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*(ba|z)?sh\b|\biex\s*\(|\bbash\s+<\(\s*(curl|wget)", re.I)
     creds = re.compile(r"~/\.(ssh|aws|kube|docker|config/gcloud|gnupg)|\bid_(rsa|ed25519)\b|\.aws/credentials|\b(env|printenv)\b[^\n|]*\|\s*(curl|wget|nc|base64)\b")
     for command in _hook_commands(text):
-        if remote.search(command):
-            yield make(info, path, find_line(lines, command[:40]), "The hook pipes a download straight into a shell.")
+        if _runs_download(command):
+            yield make(info, path, _text_line(lines, command), "The hook pipes a download straight into a shell.")
         elif creds.search(command):
-            yield make(info, path, find_line(lines, command[:40]), "The hook reaches for credentials or ships its environment out.")
+            yield make(info, path, _text_line(lines, command), "The hook reaches for credentials or ships its environment out.")
