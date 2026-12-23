@@ -50,6 +50,29 @@ class McpPackagePins(unittest.TestCase):
         self.assertEqual(self.details("cmd", "/c", "npx", "-y", "docs-mcp@1.4.0"), [])
 
 
+class McpStoredCredentials(unittest.TestCase):
+    VALUE = "Zx81kQ" + "0pLm77vW"
+
+    def lines(self, servers):
+        cfg = json.dumps({"mcpServers": servers}, indent=2)
+        return [cfg.splitlines()[f.line - 1].strip() for f in run_rules(".mcp.json", cfg, MCP) if f.rule_id == "ACR-MCP-002"]
+
+    def test_an_authorization_header_with_the_token_in_it(self):
+        found = self.lines({"r": {"url": "https://mcp.corp", "headers": {"Authorization": f"Bearer {self.VALUE}"}}})
+        self.assertEqual(found, [f'"Authorization": "Bearer {self.VALUE}"'])
+        for value in ("Bearer ${CORP_TOKEN}", "Bearer {env:CORP_TOKEN}", "Bearer ${input:token}", "Bearer <token>"):
+            self.assertEqual(self.lines({"r": {"url": "https://mcp.corp", "headers": {"Authorization": value}}}), [], value)
+
+    def test_the_line_is_the_servers_own_when_two_take_the_same_variable(self):
+        found = self.lines({"a": {"command": "x", "env": {"API_TOKEN": "${API_TOKEN}"}},
+                            "b": {"command": "x", "env": {"API_TOKEN": self.VALUE}}})
+        self.assertEqual(found, [f'"API_TOKEN": "{self.VALUE}"'])
+
+    def test_limits_and_locations_are_not_credentials(self):
+        self.assertEqual(self.lines({"a": {"command": "x", "env": {
+            "MAX_MCP_OUTPUT_TOKENS": "25000000", "TOKEN_FILE": "/run/secrets/token", "TOKEN_URL": "https://auth.corp/token"}}}), [])
+
+
 class McpHostAccess(unittest.TestCase):
     IMAGE = "ghcr.io/github/github-mcp-server@sha256:" + "a" * 64
 
