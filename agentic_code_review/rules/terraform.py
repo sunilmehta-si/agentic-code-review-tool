@@ -122,6 +122,11 @@ def _nested(lines: list[str], start: int, end: int, name: str):
         i += 1
 
 
+# Rules that let nothing in: outbound ones, and Azure's access = "Deny".
+NOT_LET_IN = re.compile(r'\b(type|direction)\s*=\s*"(egress|Outbound)"|\baccess\s*=\s*"Deny"', re.I)
+GCP_TCP = re.compile(r'\bprotocol\s*=\s*"(tcp|6)"', re.I)          # an allow block with a protocol and no ports: all of them
+
+
 @rule("ACR-TF-001", "Sensitive port open to the whole internet", Severity.CRITICAL, "iac", TF,
       fix="Restrict the source to known CIDRs, a bastion, or a private endpoint/VPN. Never expose SSH, RDP, databases or the Kubernetes API to 0.0.0.0/0.")
 def open_ingress(path, text, lines):
@@ -130,19 +135,25 @@ def open_ingress(path, text, lines):
     for start, end, header in _blocks(lines):
         if not re.search(r"security_group|firewall|network_security|nsg|security_rule", header, re.I):
             continue
-        block = "\n".join(code[start - 1:end])
-        if re.search(r'(type|direction)\s*=\s*"(egress|Outbound)"', block, re.I) or "egress_rule" in header:
+        if "egress_rule" in header:
             continue
-        # Inline ingress blocks are judged one by one, so an open egress block never counts against them.
-        units = list(_nested(lines, start, end, "ingress")) or [(start, end)]
+        # Inline ingress blocks, and a network security group's rules, are judged one by one, so an open egress block or
+        # an outbound rule never counts for or against them.
+        units = list(_nested(code, start, end, "ingress")) or list(_nested(code, start, end, "security_rule")) or [(start, end)]
         for s, e in units:
-            unit = "\n".join(code[s - 1:e])
-            exposed = SENSITIVE_PORTS if ALL_PORTS.search(unit) else _ports(unit) & SENSITIVE_PORTS
+            unit = ports = "\n".join(code[s - 1:e])
+            if NOT_LET_IN.search(unit):
+                continue
+            allow = ["\n".join(code[a - 1:b]) for a, b in _nested(code, s, e, "allow")]
+            if "google_compute_firewall" in header and (allow or any(_nested(code, s, e, "deny"))):
+                ports = "\n".join(allow)               # what the rule denies is closed
+            every = ALL_PORTS.search(ports) or any(GCP_TCP.search(a) and not re.search(r"\bports\s*=", a) for a in allow)
+            exposed = SENSITIVE_PORTS if every else _ports(ports) & SENSITIVE_PORTS
             if not exposed:
                 continue
-            what = "Every port is" if ALL_PORTS.search(unit) else f"Ports {sorted(exposed)[:6]} are"
+            what = "Every port is" if every else f"Ports {sorted(exposed)[:6]} are"
             for i in (s + n for n in _open_sources(unit)):
-                if not (units == [(start, end)] and _in_egress(lines, start, end, i)):
+                if not (units == [(start, end)] and _in_egress(code, start, end, i)):
                     yield make(info, path, i, f"{what} reachable from anywhere.")
 
 

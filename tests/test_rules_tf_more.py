@@ -96,3 +96,25 @@ class OpenIngress(unittest.TestCase):
                  '  destination_port_ranges = [\n    "443",\n    "22",\n  ]\n  source_address_prefix = "*"\n}\n')
         self.assertEqual(self.lines(azure), [8])
         self.assertEqual(self.lines(azure.replace('"22"', '"-"')), [])
+
+    AZURE = ('  security_rule {{\n    direction = "{}"\n    access = "{}"\n    destination_port_range = "{}"\n'
+             '    source_address_prefix = "*"\n  }}\n')
+
+    def test_a_rule_that_denies_lets_nobody_in(self):
+        deny = ('resource "google_compute_firewall" "x" {\n  deny {\n    protocol = "all"\n  }\n  priority = 65000\n'
+                '  source_ranges = ["0.0.0.0/0"]\n}\n')
+        self.assertEqual(self.lines(deny), [])
+        self.assertEqual(self.lines(deny.replace("deny", "allow")), [6])
+        group = 'resource "azurerm_network_security_group" "x" {\n' + self.AZURE.format("Inbound", "Deny", "*") + "}\n"
+        self.assertEqual(self.lines(group), [])
+
+    def test_each_rule_of_a_network_security_group_is_judged_alone(self):
+        group = ('resource "azurerm_network_security_group" "x" {\n' + self.AZURE.format("Outbound", "Allow", "*")
+                 + self.AZURE.format("Inbound", "Allow", "22") + self.AZURE.format("Inbound", "Allow", "443") + "}\n")
+        self.assertEqual(found(group, "ACR-TF-001"), [(12, "Ports [22] are reachable from anywhere.")])
+
+    def test_a_gcp_allow_block_without_ports_opens_them_all(self):
+        allow = ('resource "google_compute_firewall" "x" {\n  allow {\n    protocol = "tcp"\n  }\n  allow {\n    protocol = "udp"\n'
+                 '    ports = ["53"]\n  }\n  source_ranges = ["0.0.0.0/0"]\n}\n')
+        self.assertEqual(found(allow, "ACR-TF-001"), [(9, "Every port is reachable from anywhere.")])
+        self.assertEqual(self.lines(allow.replace('"tcp"', '"icmp"')), [])
