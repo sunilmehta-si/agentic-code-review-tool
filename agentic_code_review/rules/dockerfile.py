@@ -160,14 +160,17 @@ NOT_A_SECRET = re.compile(r"_(FILE|PATH|DIR|URL|URI|ENDPOINT|NAME|HEADER|LENGTH|
       references=["https://docs.docker.com/build/building/secrets/"])
 def secret_env(path, text, lines):
     info = secret_env.info
-    for i, line in enumerate(lines, start=1):
-        m = re.match(r"^\s*(ENV|ARG)\s+(.*)$", line, re.I)
-        if not m or ignored(line, info.rule_id):
+    # One ENV often sets many variables, each on a continuation line of its own, and that line is the one to report.
+    settings = [(i, m.group(1).upper(), lines[i - 1][m.end():] if i == start else lines[i - 1])
+                for start, end, _text in _instructions(lines)
+                if (m := re.match(r"^\s*(ENV|ARG)\b", lines[start - 1], re.I)) for i in range(start, end + 1)]
+    for i, keyword, body in settings:
+        if body.lstrip().startswith("#") or ignored(lines[i - 1], info.rule_id):
             continue
-        body = m.group(2).split(" #")[0].strip()
+        body = body.split(" #")[0].strip()
         # ENV KEY=value KEY2="a b" ... or the legacy ENV KEY value (one pair, the rest of the line is the value)
-        pairs = re.findall(r"""([\w.-]+)=("[^"]*"|'[^']*'|\S*)""", body) or \
-            ([tuple(body.split(None, 1))] if m.group(1).upper() == "ENV" and len(body.split(None, 1)) == 2 else [])
+        pairs = re.findall(r"""([\w.-]+)=("[^"]*"|'[^']*'|[^\s\\]*)""", body) or \
+            ([tuple(body.split(None, 1))] if keyword == "ENV" and len(body.split(None, 1)) == 2 else [])
         for key, value in pairs:
             if SECRET_NAME.search(key) and not NOT_A_SECRET.search(key) and value.strip("\"'"):
                 yield make(info, path, i, f"{key} is stored in the image's configuration.")

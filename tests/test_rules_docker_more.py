@@ -124,6 +124,13 @@ class SecretInEnv(unittest.TestCase):
                      "ENV PORT=8080 LANG=C.UTF-8"):
             self.assertFalse(self.found(line), line)
 
+    def test_each_variable_of_an_env_over_several_lines_is_read_on_its_own_line(self):
+        from agentic_code_review.rules.base import run_rules
+        df = ("FROM python:3.13-slim\nENV LANG=C.UTF-8 \\\n    # for the registry\n    NPM_TOKEN=npm_abc123 \\\n"
+              "    # API_KEY=old \\\n    DB_PASSWORD=\\\n    PORT=8080\nUSER 10001\n")
+        found = [(f.line, f.detail) for f in run_rules("Dockerfile", df, DF) if f.rule_id == "ACR-DOCKER-005"]
+        self.assertEqual(found, [(4, "NPM_TOKEN is stored in the image's configuration.")])
+
 
 class AptLists(unittest.TestCase):
     def found(self, run):
