@@ -219,6 +219,12 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
 
     findings = apply_policy(findings, disable, severity_overrides or {})
 
+    # A rule that crashed says nothing about a line, so it is placed on one that is kept: at line 1 the note was dropped
+    # from every review whose change starts further down, and the check was missing without a word.
+    for f in findings:
+        if f.rule_id == "ACR-INTERNAL" and f.path in files:
+            f.line = min(files[f.path].added_lines, default=1)
+
     # Keep only findings on lines this change touches (every line counts in full mode).
     kept = [f for f in findings if f.path in files and files[f.path].touches(f.line, f.end_line)]
     for f in kept:

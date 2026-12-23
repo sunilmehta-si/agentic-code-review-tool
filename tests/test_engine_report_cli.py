@@ -529,3 +529,17 @@ class SarifUriTests(unittest.TestCase):
         self.assertNotIn("helpUri", run["tool"]["driver"]["rules"][0])  # it was "", which is not a URI
         location = run["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]
         self.assertEqual(location["uri"], "my%20docs/50%25%231.py")
+
+
+class BrokenRuleTests(unittest.TestCase):
+    def test_a_rule_that_crashed_is_reported_on_a_change_further_down_the_file(self):
+        from agentic_code_review.rules import base
+
+        def crash(path, text, lines):
+            raise TypeError("cannot unpack")
+        info = base.RuleInfo("ACR-X-001", "x", Severity.HIGH, "other", frozenset({"*"}))
+        root = git_repo({"a.py": "x = 1\ny = 2\n"})
+        (root / "a.py").write_text("x = 1\ny = 2\nz = 3\n")
+        with mock.patch.object(base, "REGISTRY", [(info, crash)]):
+            found = review(root, use_scanners=False).findings
+        self.assertEqual([(f.rule_id, f.title, f.line) for f in found], [("ACR-INTERNAL", "Rule ACR-X-001 failed: TypeError", 3)])
