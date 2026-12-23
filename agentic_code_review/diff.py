@@ -15,6 +15,13 @@ from pathlib import Path
 from .models import ChangedFile
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+# diff.mnemonicPrefix names the sides i/ (index), w/ (work tree), c/ (commit) and o/ (object) instead of a/ and b/. The two
+# letters differ, which is how such a header is told from a directory that is really called w/.
+MNEMONIC = re.compile(r'^diff --git "?([ciow])/.* "?(?!\1)([ciow])/')
+# The user's git settings must not change what is reviewed: diff.mnemonicPrefix and diff.noprefix change the file names,
+# an external diff or a textconv filter prints something other than the file's own lines.
+DIFF = ("diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+        "--diff-filter=ACMR")
 
 
 class NotARepository(RuntimeError):
@@ -57,9 +64,14 @@ def parse_unified_diff(text: str) -> dict[str, ChangedFile]:
     files: dict[str, ChangedFile] = {}
     current: ChangedFile | None = None
     new_line, remaining = 0, 0          # position in the new file and lines left in the current hunk
+    prefix = "b/"
     # Lines end at "\n" only. str.splitlines() also breaks at form feeds, vertical tabs and Unicode line separators,
     # which can sit inside a source line (a ^L page break), and the count of the hunk's lines then goes wrong.
     for raw in text.split("\n"):
+        if remaining <= 0 and raw.startswith("diff --git "):
+            m = MNEMONIC.match(raw)
+            prefix = f"{m.group(2)}/" if m else "b/"
+            continue
         if remaining <= 0 and raw.startswith("+++ "):
             # diff -u and other tools write "+++ name<TAB>timestamp"; git quotes a name that holds a tab, so an
             # unquoted name ends at the first tab.
@@ -68,7 +80,7 @@ def parse_unified_diff(text: str) -> dict[str, ChangedFile]:
             if target == "/dev/null":
                 current = None
                 continue
-            path = target[2:] if target.startswith("b/") else target
+            path = target.removeprefix(prefix)
             current = files.setdefault(path, ChangedFile(path))
             continue
         m = HUNK.match(raw)
@@ -90,13 +102,13 @@ def _range_diff(root: Path, base: str, head: str | None, context: str) -> str:
     """base...head (what the PR adds since it branched). Shallow CI clones often lack the merge base; then fall back
     to base..head, which can also show changes made on the base branch, and say so."""
     try:
-        return _git(root, "diff", "--relative", context, "--no-color", "--diff-filter=ACMR", f"{base}...{head or 'HEAD'}")
+        return _git(root, *DIFF, context, f"{base}...{head or 'HEAD'}")
     except subprocess.CalledProcessError as exc:
         if "merge base" not in (exc.stderr or ""):
             raise
     print(f"acr: no merge base between {base} and {head or 'HEAD'} (shallow clone?); comparing the two commits directly. "
           "Fetch more history (fetch-depth: 0) for an exact PR diff.", file=sys.stderr)
-    return _git(root, "diff", "--relative", context, "--no-color", "--diff-filter=ACMR", base, head or "HEAD")
+    return _git(root, *DIFF, context, base, head or "HEAD")
 
 
 def changed_files(root: Path, base: str | None, head: str | None, staged: bool = False) -> dict[str, ChangedFile]:
@@ -108,10 +120,10 @@ def changed_files(root: Path, base: str | None, head: str | None, staged: bool =
 
 def _changed_files(root: Path, base: str | None, head: str | None, staged: bool) -> dict[str, ChangedFile]:
     if staged:
-        return parse_unified_diff(_git(root, "diff", "--relative", "--cached", "-U0", "--no-color", "--diff-filter=ACMR"))
+        return parse_unified_diff(_git(root, *DIFF, "--cached", "-U0"))
     if base:
         return parse_unified_diff(_range_diff(root, base, head, "-U0"))
-    files = parse_unified_diff(_git(root, "diff", "--relative", "-U0", "--no-color", "--diff-filter=ACMR", "HEAD"))
+    files = parse_unified_diff(_git(root, *DIFF, "-U0", "HEAD"))
     # Untracked files count as fully added in workspace mode.
     for path in map(unquote, _git(root, "ls-files", "--others", "--exclude-standard").splitlines()):
         p = root / path
@@ -166,10 +178,10 @@ def _line_count(p: Path) -> int:
 def unified_text(root: Path, base: str | None, head: str | None, staged: bool = False) -> str:
     """The human-readable diff (3 lines of context) that the AI reviewer reads."""
     if staged:
-        return _git(root, "diff", "--relative", "--cached", "-U3", "--no-color", "--diff-filter=ACMR")
+        return _git(root, *DIFF, "--cached", "-U3")
     if base:
         return _range_diff(root, base, head, "-U3")
-    text = _git(root, "diff", "--relative", "-U3", "--no-color", "--diff-filter=ACMR", "HEAD")
+    text = _git(root, *DIFF, "-U3", "HEAD")
     for path in map(unquote, _git(root, "ls-files", "--others", "--exclude-standard").splitlines()):
         p = root / path
         try:

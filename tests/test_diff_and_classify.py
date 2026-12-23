@@ -346,3 +346,32 @@ class SubdirectoryRootTests(unittest.TestCase):
         text = unified_text(self.repo / "svc", None, None)
         self.assertIn("+++ b/app.py", text)
         self.assertNotIn("other/app.py", text)
+
+
+class GitDiffSettingsTests(unittest.TestCase):
+    """What the user's git configuration does to `git diff` must not decide which files are reviewed."""
+
+    def found(self, *config):
+        import subprocess
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        root = git_repo({"b/app.py": "x = 1\n"})
+        subprocess.run(["git", "-C", str(root), "config", *config], check=True)
+        (root / "b" / "app.py").write_text("x = 1\nos.system(cmd)\n")
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        return [[(f.path, f.line) for f in review(root, use_scanners=False, staged=staged).findings] for staged in (False, True)]
+
+    def test_other_path_prefixes_and_an_external_diff_change_nothing(self):
+        want = [[("b/app.py", 2)]] * 2
+        for config in (("diff.mnemonicPrefix", "true"), ("diff.noprefix", "true"), ("diff.external", "true")):
+            self.assertEqual(self.found(*config), want, config)
+
+    def test_a_piped_diff_with_mnemonic_prefixes(self):
+        body = "--- {}\n+++ w/app.py\n@@ -1,0 +2 @@\n+os.system(cmd)\n"
+        for old in ("i/app.py", "/dev/null"):
+            files = parse_unified_diff("diff --git i/app.py w/app.py\n" + body.format(old))
+            self.assertEqual(list(files), ["app.py"])
+        # the same letter on both sides is a directory of that name (diff.noprefix)
+        files = parse_unified_diff("diff --git w/app.py w/app.py\n" + body.format("w/app.py"))
+        self.assertEqual(list(files), ["w/app.py"])
