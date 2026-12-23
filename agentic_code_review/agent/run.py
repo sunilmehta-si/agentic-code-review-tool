@@ -7,7 +7,7 @@ from .. import diff as diff_mod
 from ..engine import ReviewResult
 from ..models import Finding, Severity
 from .review import AgentError, build_user_message
-from .tools import RepoTools
+from .tools import RepoTools, hide_secret_files
 
 PROVIDERS = ("claude", "openai")
 
@@ -35,7 +35,7 @@ def build_request(result: ReviewResult, root: Path, base: str | None = None, hea
         payload = payload[:max_findings]
     diff_text = "(full-repository audit: no diff; use the tools to inspect files)" if full else \
         (diff_text if diff_text is not None else diff_mod.unified_text(root, base, head, staged=staged))
-    return build_user_message(payload, diff_text)
+    return build_user_message(payload, hide_secret_files(diff_text))
 
 
 def apply_ai(result: ReviewResult, root: Path, reviewer, base: str | None = None, head: str | None = None,

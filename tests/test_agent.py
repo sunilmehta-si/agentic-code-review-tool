@@ -251,3 +251,29 @@ class DryRunTests(unittest.TestCase):
         self.assertIn('"rule": "ACR-APP-002"', out)
         self.assertNotIn(key, out)
         self.assertIn("[REDACTED Anthropic API key]", out)
+
+
+class SecretFileDiffTests(unittest.TestCase):
+    def test_the_lines_of_a_credentials_file_are_not_in_the_request(self):
+        import subprocess
+
+        from agentic_code_review.agent.run import build_request
+        root = git_repo({"app.py": "x = 1\n", ".env": "DB=old-value\nB=1\n", "notes.sql": "-- first\n"})
+        (root / ".env").write_text("DB=changed-value\nB=1\n")                    # tracked
+        (root / "deploy").mkdir()
+        (root / "deploy" / "prod.tfvars").write_text("db = \"untracked-value\"\n")
+        (root / "notes.sql").write_text("-- second\n")                           # its diff has a "--- first" line
+        (root / "app.py").write_text("x = 1\ny = 2\n")
+        for staged in (False, True):
+            sent = build_request(review(root, use_scanners=False), root, staged=staged)
+            for value in ("old-value", "changed-value", "untracked-value"):
+                self.assertNotIn(value, sent)
+            for shown in ("+++ b/.env", "+++ b/deploy/prod.tfvars", "--- first", "+-- second", "+y = 2"):
+                self.assertIn(shown, sent)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+
+    def test_a_piped_diff_and_a_renamed_file(self):
+        from agentic_code_review.agent.tools import hide_secret_files
+        text = "--- .env\t2026-01-01\n+++ settings.txt\t2026-01-02\n@@ -1 +1 @@\n-A=one\n+A=two\n--- a.py\n+++ a.py\n@@ -1 +1 @@\n-a\n+b\n"
+        self.assertEqual(hide_secret_files(text), "--- .env\t2026-01-01\n+++ settings.txt\t2026-01-02\n"
+                         "[lines not shown: this file usually holds credentials]\n--- a.py\n+++ a.py\n@@ -1 +1 @@\n-a\n+b\n")

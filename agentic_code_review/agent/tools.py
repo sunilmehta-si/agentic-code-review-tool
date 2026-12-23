@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import re
 import subprocess
 from pathlib import Path
 
+from ..diff import unquote
 from .redact import redact
 
 MAX_FILE_LINES = 400
@@ -26,6 +28,36 @@ SAFE_TEMPLATES = (".env.example", ".env.sample", ".env.template", ".env.dist")
 def is_secret_file(rel: str) -> bool:
     name = Path(rel).name.lower()
     return name not in SAFE_TEMPLATES and any(fnmatch.fnmatch(name, pat) for pat in SECRET_FILES)
+
+
+HUNK_SIZES = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def hide_secret_files(diff_text: str) -> str:
+    """The diff with the lines of files such as .env left out, as read_file refuses them: redaction knows the shape of
+    provider keys and quoted passwords, not that every line of these files is a value to keep."""
+    out: list[str] = []
+    secret, old, new = False, 0, 0        # in a credentials file; old and new lines left in the current hunk
+    for line in diff_text.split("\n"):
+        if old > 0 or new > 0:            # counted, so that a removed "-- x" is not taken for a "--- x" header
+            if not line.startswith("\\"):
+                old, new = old - (line[:1] != "+"), new - (line[:1] != "-")
+            if not secret:
+                out.append(line)
+            continue
+        if line.startswith(("diff --git ", "--- ")):
+            secret = False
+        if line.startswith(("--- ", "+++ ")):
+            name = line[4:].strip()
+            secret = secret or is_secret_file(unquote(name) if name.startswith('"') else name.split("\t", 1)[0].strip())
+        elif m := HUNK_SIZES.match(line):
+            old, new = int(m.group(1) or 1), int(m.group(2) or 1)
+            if secret:
+                line = "[lines not shown: this file usually holds credentials]"
+        elif secret:
+            continue
+        out.append(line)
+    return "\n".join(out)
 
 # Provider-neutral JSON Schemas; each provider wraps them in its own tool format.
 TOOL_SPECS = [

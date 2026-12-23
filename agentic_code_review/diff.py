@@ -210,5 +210,6 @@ def unified_text(root: Path, base: str | None, head: str | None, staged: bool = 
             body = p.read_text(errors="replace")
         except OSError:
             continue
-        text += f"\n--- /dev/null\n+++ b/{path}\n" + "".join(f"+{line}\n" for line in body.splitlines())
+        added = body.splitlines()
+        text += f"\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{len(added)} @@\n" + "".join(f"+{line}\n" for line in added)
     return text
