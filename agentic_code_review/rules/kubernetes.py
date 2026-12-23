@@ -60,9 +60,19 @@ def host_namespaces(path, text, lines):
 def host_path(path, text, lines):
     info = host_path.info
     sock = re.compile(r"\b(docker|containerd|crio|cri-dockerd)\.sock\b")
-    for f in line_matches(info, path, lines, re.compile(r"(^\s*|[{,]\s*)hostPath\s*:")):
+    # hostPath may open the volume's list entry. It is a mapping there; the plain path a kind cluster's extraMounts and
+    # kubeadm's extraVolumes take under the same name configures the node itself, not a pod.
+    pat = re.compile(r"(^\s*(-\s+)*|[{,]\s*)(?P<key>hostPath)\s*:\s*($|[#{&*])")
+    for f in line_matches(info, path, lines, pat):
+        m = pat.search(lines[f.line - 1])
+        # Its value: the rest of the line and the lines indented below the key, not the volume after it.
+        value = [lines[f.line - 1][m.end("key"):]]
+        for line in lines[f.line:]:
+            if line.strip() and len(line) - len(line.lstrip()) <= m.start("key"):
+                break
+            value.append(line)
         # Mounting the container runtime's socket hands the pod the whole node, so it is critical.
-        if sock.search("\n".join(lines[f.line - 1:f.line + 3])):
+        if sock.search("\n".join(value)):
             f.severity = Severity.CRITICAL
             f.detail = "The container runtime socket is mounted: anything in this pod can start privileged containers on the node."
         yield f

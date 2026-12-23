@@ -215,3 +215,24 @@ class StructuralLineTests(unittest.TestCase):
     def test_an_empty_ingress_rule_in_flow_style(self):
         policy = "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: n\nspec:\n  ingress: [{}]\n"
         self.assertEqual(self.lines(policy, "ACR-K8S-019"), [14])
+
+
+class HostPathTests(unittest.TestCase):
+    def found(self, volumes):
+        src = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  volumes:\n" + volumes
+        return [(f.line, f.severity.name) for f in run_rules("p.yaml", src, K8S) if f.rule_id == "ACR-K8S-003"]
+
+    def test_a_volume_entry_that_starts_with_host_path(self):
+        self.assertEqual(self.found("  - hostPath:\n      path: /var/run/docker.sock\n    name: sock\n"
+                                    "  - hostPath: {path: /etc}\n    name: etc\n"), [(7, "CRITICAL"), (10, "HIGH")])
+        self.assertEqual(self.found("  - emptyDir: {}\n    name: hostPath\n"), [])
+
+    def test_only_the_volume_with_the_socket_is_critical(self):
+        self.assertEqual(self.found("  - name: etc\n    hostPath: {path: /etc}\n  - name: sock\n"
+                                    "    hostPath: {path: /run/containerd/containerd.sock}\n"),
+                         [(8, "HIGH"), (10, "CRITICAL")])
+
+    def test_a_kind_cluster_mount_is_not_a_pod_volume(self):
+        src = ("apiVersion: kind.x-k8s.io/v1alpha4\nkind: Cluster\nnodes:\n- role: worker\n  extraMounts:\n"
+               "  - hostPath: /dev/null\n    containerPath: /x\n  - containerPath: /models\n    hostPath: /srv/models\n")
+        self.assertNotIn("ACR-K8S-003", ids("kind.yaml", src, K8S))
