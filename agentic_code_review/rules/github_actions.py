@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from typing import Iterator
 
 import yaml
 
@@ -56,6 +57,32 @@ def _load(text: str) -> dict:
     except (yaml.YAMLError, ValueError, RecursionError):       # ValueError: a date that does not exist
         return {}
     return flow if isinstance(flow, dict) else {}
+
+
+def _child(node, key: str):
+    """The value node under `key` of a composed YAML mapping, or None."""
+    pairs = node.value if isinstance(node, yaml.MappingNode) else []
+    return next((value for name, value in pairs if name.value == key), None)
+
+
+def _uses_steps(text: str) -> Iterator[tuple[object, dict, dict, int]]:
+    """(job name, job, step, line of its uses:) for every step that uses an action, in order. The lines come from the YAML
+    parser: counting the lines that say `uses:` goes wrong at a commented-out step or one quoted in a script."""
+    jobs = _load(text).get("jobs")
+    if not isinstance(jobs, dict):
+        return
+    nodes = _child(yaml.compose(text), "jobs")
+    for name, job in jobs.items():
+        steps = job.get("steps") if isinstance(job, dict) else None
+        step_nodes = getattr(_child(_child(nodes, str(name)), "steps"), "value", [])
+        for step, node in zip(steps if isinstance(steps, list) else [], step_nodes):
+            if isinstance(step, dict) and step.get("uses"):
+                at = _child(node, "uses")
+                yield name, job, step, at.start_mark.line + 1 if at else 1
+
+
+def _with(step: dict) -> dict:
+    return step["with"] if isinstance(step.get("with"), dict) else {}
 
 
 def _starts_on(text: str, *events: str) -> bool:
@@ -460,26 +487,15 @@ def artifact_token_leak(path, text, lines):
     """actions/checkout writes the job's token into .git/config unless persist-credentials is false; an artifact
     built from the workspace with hidden files carries it to anyone who can download the run's artifacts."""
     info = artifact_token_leak.info
-    try:
-        flow = yaml.safe_load(text)
-    except yaml.YAMLError:
-        return
-    if not isinstance(flow, dict) or not isinstance(flow.get("jobs"), dict):
-        return
-    upload_lines = iter(i for i, line in enumerate(lines, start=1)
-                        if re.search(r"uses\s*:\s*['\"]?actions/upload-artifact@", line))
-    for job in flow["jobs"].values():
-        persisted = False
-        for step in (job or {}).get("steps") or []:
-            uses = str((step or {}).get("uses", ""))
-            with_ = (step or {}).get("with") or {}
-            if uses.startswith("actions/checkout@"):
-                persisted = persisted or str(with_.get("persist-credentials", "true")).lower() != "false"
-            elif uses.startswith("actions/upload-artifact@"):
-                line = next(upload_lines, 1)
-                reason = _upload_leaks_git(lines[line - 1], with_) if persisted else ""
-                if reason and not ignored(lines[line - 1], info.rule_id):
-                    yield make(info, path, line, reason)
+    persisted: set[object] = set()                 # jobs with the token in their checkout
+    for name, _, step, line in _uses_steps(text):
+        uses, with_ = str(step["uses"]), _with(step)
+        if uses.startswith("actions/checkout@") and str(with_.get("persist-credentials", "true")).lower() != "false":
+            persisted.add(name)
+        elif uses.startswith("actions/upload-artifact@") and name in persisted:
+            reason = _upload_leaks_git(lines[line - 1], with_)
+            if reason and not ignored(lines[line - 1], info.rule_id):
+                yield make(info, path, line, reason)
 
 
 # Owners whose actions almost every workflow uses; a look-alike owner is how a typosquatted action gets installed.
@@ -591,36 +607,18 @@ def _restores_cache(uses: str, with_: dict) -> str:
                   "https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache"])
 def release_cache(path, text, lines):
     info = release_cache.info
-    try:
-        flow = yaml.safe_load(text)
-    except yaml.YAMLError:
+    flow = _load(text)
+    if not (why := _publishes(flow)):
         return
-    if not isinstance(flow, dict) or not isinstance(flow.get("jobs"), dict) or not (why := _publishes(flow)):
-        return
-    seen: dict[str, int] = {}
-    for job in flow["jobs"].values():
-        if not isinstance(job, dict):
-            continue
+    for _, job, step, line in _uses_steps(text):
         # A job that can publish: it holds a write permission or a secret. A tag-triggered license check holds neither,
         # and what it restores goes nowhere.
         perms = job.get("permissions", flow.get("permissions"))
         writes = perms == "write-all" or (isinstance(perms, dict) and "write" in map(str, perms.values()))
         if not writes and not re.search(r"secrets\.(?!GITHUB_TOKEN\b)", str(job)):
-            for step in job.get("steps") or []:
-                if isinstance(step, dict) and step.get("uses"):
-                    seen[str(step["uses"])] = seen.get(str(step["uses"]), -1) + 1
             continue
-        for step in job.get("steps") or []:
-            if not isinstance(step, dict):
-                continue
-            uses = str(step.get("uses", ""))
-            cache = _restores_cache(uses, step.get("with") if isinstance(step.get("with"), dict) else {})
-            if cache:
-                # the n-th step using this action is on the n-th line that names it
-                at = [i for i, line in enumerate(lines, start=1) if re.search(rf"uses\s*:\s*['\"]?{re.escape(uses)}", line)]
-                seen[uses] = seen.get(uses, -1) + 1
-                yield make(info, path, at[min(seen[uses], len(at) - 1)] if at else 1,
-                           f"The workflow {why} and restores {cache}.")
+        if cache := _restores_cache(str(step["uses"]), _with(step)):
+            yield make(info, path, line, f"The workflow {why} and restores {cache}.")
 
 
 # Node's switch for every HTTPS request a JavaScript tool makes (npm, actions run on node), and kubectl's.
@@ -653,30 +651,25 @@ WORKSPACE_ROOT = {"", ".", "./", "${{ github.workspace }}", "${{ github.workspac
                   "https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run"])
 def workflow_run_artifact(path, text, lines):
     info = workflow_run_artifact.info
-    try:
-        flow = yaml.safe_load(text)
-    except yaml.YAMLError:
+    flow = _load(text)
+    if "workflow_run" not in _triggers(flow):
         return
-    if not isinstance(flow, dict) or "workflow_run" not in _triggers(flow) or not isinstance(flow.get("jobs"), dict):
-        return
-    downloads = iter(i for i, line in enumerate(lines, start=1)
-                     if re.search(r"uses\s*:\s*['\"]?(actions/download-artifact|dawidd6/action-download-artifact)@", line))
-    for job in flow["jobs"].values():
-        steps = [s for s in (job.get("steps") or []) if isinstance(s, dict)] if isinstance(job, dict) else []
-        # Only a job with the repository checked out has anything an artifact could overwrite and the job then run.
-        checked_out = any(str(s.get("uses", "")).startswith("actions/checkout@") for s in steps)
-        for step in steps:
-            uses, with_ = str(step.get("uses", "")), step.get("with") if isinstance(step.get("with"), dict) else {}
-            if uses.startswith(("actions/download-artifact@", "dawidd6/action-download-artifact@")):
-                line = next(downloads, 1)
-                # actions/download-artifact reads another run only with run-id; dawidd6's action always does.
-                other_run = uses.startswith("dawidd6/") or "run-id" in with_
-                if checked_out and other_run and str(with_.get("path", "")).strip() in WORKSPACE_ROOT:
-                    yield make(info, path, line, f"{uses.split('@')[0]} unpacks over the checkout.")
-            elif checked_out and isinstance(step.get("run"), str):
-                script = re.sub(r"\\\n\s*", " ", step["run"])          # join continued lines
-                for m in re.finditer(r"\bgh\s+run\s+download\b[^\n;&|]*", script):
-                    if not re.search(r"\s(-D|--dir)[\s=]", m.group(0)):
-                        first = m.group(0).split("\\")[0].strip()[:40]
-                        at = next((i for i, line in enumerate(lines, start=1) if first in line), 1)
-                        yield make(info, path, at, "gh run download unpacks over the checkout.")
+    # Only a job with the repository checked out has anything an artifact could overwrite and the job then run.
+    checked_out = {name: job for name, job, step, _ in _uses_steps(text) if str(step["uses"]).startswith("actions/checkout@")}
+    for name, _, step, line in _uses_steps(text):
+        uses, with_ = str(step["uses"]), _with(step)
+        if name in checked_out and uses.startswith(("actions/download-artifact@", "dawidd6/action-download-artifact@")):
+            # actions/download-artifact reads another run only with run-id; dawidd6's action always does.
+            other_run = uses.startswith("dawidd6/") or "run-id" in with_
+            if other_run and str(with_.get("path", "")).strip() in WORKSPACE_ROOT:
+                yield make(info, path, line, f"{uses.split('@')[0]} unpacks over the checkout.")
+    for job in checked_out.values():
+        for step in job["steps"]:
+            if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+                continue
+            script = re.sub(r"\\\n\s*", " ", step["run"])          # join continued lines
+            for m in re.finditer(r"\bgh\s+run\s+download\b[^\n;&|]*", script):
+                if not re.search(r"\s(-D|--dir)[\s=]", m.group(0)):
+                    first = m.group(0).split("\\")[0].strip()[:40]
+                    at = next((i for i, line in enumerate(lines, start=1) if first in line), 1)
+                    yield make(info, path, at, "gh run download unpacks over the checkout.")
