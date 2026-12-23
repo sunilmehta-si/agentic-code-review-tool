@@ -181,3 +181,37 @@ class ContainerLineTests(unittest.TestCase):
         pod = ("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  initContainers:\n  - &base\n    name: base\n    image: a:1\n"
                "    securityContext: {runAsNonRoot: true}\n  containers:\n  - <<: *base\n    name: app\n    securityContext: {}\n")
         self.assertEqual(self.found(pod, "009"), [("009", 12)])
+
+
+class StructuralLineTests(unittest.TestCase):
+    """The line of the field in the document it is in, not of the first line in the file that looks like it."""
+
+    HEAD = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\ndata:\n  port: '1'\n  LOG_TOKEN: x\n---\n"
+
+    def lines(self, src, rule_id):
+        return [f.line for f in run_rules("x.yaml", self.HEAD + src, K8S) if f.rule_id == rule_id]
+
+    def test_rbac_rules_with_the_star_in_a_block_list(self):
+        role = ("apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: {}\nrules:\n- apiGroups:\n  - ''\n"
+                "  resources:\n  - pods\n  - '*'\n  verbs:\n  - get\n")
+        self.assertEqual(self.lines(role.format("a") + "---\n" + role.format("b"), "ACR-K8S-010"), [18, 31])
+        bind = ("apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: ops-cluster-admin\n"
+                "roleRef:\n  kind: ClusterRole\n  name: cluster-admin\n")
+        self.assertEqual(self.lines(bind, "ACR-K8S-010"), [15])
+
+    def test_an_escalation_verb_is_found_in_its_own_rule(self):
+        role = ("apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: secrets-reader\nrules:\n"
+                "- resources: [secrets]\n  verbs: [create]\n- resources:\n  - secrets\n  verbs:\n  - list\n")
+        self.assertEqual(self.lines(role, "ACR-K8S-020"), [17])
+
+    def test_the_field_of_the_second_document(self):
+        secret = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\nstringData:\n  p: hunter2hunter2\n"
+        self.assertEqual(self.lines(secret, "ACR-K8S-011"), [13])
+        config = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: d\ndata:\n  LOG_TOKEN: hunter2hunter2\n"
+        self.assertEqual(self.lines(config, "ACR-K8S-018"), [14])
+        svc = ("apiVersion: v1\nkind: Service\nmetadata: {{name: {}}}\nspec:\n  type: {}\n  ports:\n  - port: 6379\n---\n")
+        self.assertEqual(self.lines(svc.format("a", "ClusterIP") + svc.format("b", "NodePort"), "ACR-K8S-017"), [23])
+
+    def test_an_empty_ingress_rule_in_flow_style(self):
+        policy = "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: n\nspec:\n  ingress: [{}]\n"
+        self.assertEqual(self.lines(policy, "ACR-K8S-019"), [14])
