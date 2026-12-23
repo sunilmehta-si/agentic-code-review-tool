@@ -70,6 +70,11 @@ def _url(cfg: dict) -> str:
 THIS_MACHINE = re.compile(r"(?i)http://(localhost|127\.\d+\.\d+\.\d+|\[::1\])([:/?#]|$)")
 
 
+def _text_line(lines: list[str], text: str) -> int:
+    """The line a JSON string is written on, with the quotes and backslashes in it escaped as the file has them."""
+    return find_line(lines, json.dumps(text, ensure_ascii=False))
+
+
 def _setting_line(lines: list[str], server: str, key: str) -> int:
     """The line of a server's own setting. Two servers often take the same variable, so the search starts at the server."""
     at = find_line(lines, re.compile(r'"(mcpServers|servers)"\s*:'))
@@ -232,7 +237,7 @@ def agent_shell_allow(path, text, lines):
         if not m:
             continue
         spec = (m.group(1) or "").strip()
-        line = find_line(lines, f'"{entry}"')
+        line = _text_line(lines, entry)
         if spec in ("", "*", ":*"):
             yield make(info, path, line, f"'{entry}' lets the agent run any command without asking.")
         elif (spec.split(":", 1)[0].split() or [""])[0] in RISKY_COMMANDS:
@@ -289,11 +294,11 @@ def broad_file_access(path, text, lines):
     perms = _dict(_json(text).get("permissions"))
     for d in _list(perms.get("additionalDirectories")):
         if isinstance(d, str) and d.rstrip("/") in {b.rstrip("/") for b in BROAD_DIRS} | {""}:
-            yield make(info, path, find_line(lines, f'"{d}"'), f"additionalDirectories includes '{d}'.")
+            yield make(info, path, _text_line(lines, d), f"additionalDirectories includes '{d}'.")
     for entry in _list(perms.get("allow")):
         m = re.fullmatch(r"\s*(Read|Edit|Write|MultiEdit)\((~/\*\*|//\*\*|/\*\*|~/?|\*\*)\)\s*", str(entry))
         if m:
-            yield make(info, path, find_line(lines, f'"{entry}"'), f"'{entry}' lets the agent {m.group(1).lower()} files anywhere.")
+            yield make(info, path, _text_line(lines, entry), f"'{entry}' lets the agent {m.group(1).lower()} files anywhere.")
 
 
 def _plugins(text: str) -> list:
@@ -360,6 +365,6 @@ def plugin_hook_exfil(path, text, lines):
     creds = re.compile(r"~/\.(ssh|aws|kube|docker|config/gcloud|gnupg)|\bid_(rsa|ed25519)\b|\.aws/credentials|\b(env|printenv)\b[^\n|]*\|\s*(curl|wget|nc|base64)\b")
     for command in _hook_commands(text):
         if _runs_download(command):
-            yield make(info, path, find_line(lines, command[:40]), "The hook pipes a download straight into a shell.")
+            yield make(info, path, _text_line(lines, command), "The hook pipes a download straight into a shell.")
         elif creds.search(command):
-            yield make(info, path, find_line(lines, command[:40]), "The hook reaches for credentials or ships its environment out.")
+            yield make(info, path, _text_line(lines, command), "The hook reaches for credentials or ships its environment out.")
