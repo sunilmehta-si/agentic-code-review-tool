@@ -58,13 +58,41 @@ EXPOSED_PORTS = {**UNAUTHENTICATED_PORTS, 5432: "PostgreSQL", 3306: "MySQL", 143
       references=["https://docs.docker.com/engine/network/packet-filtering-firewalls/"])
 def compose_exposed_port(path, text, lines):
     info = compose_exposed_port.info
-    entry = re.compile(r"""^\s*-\s*['"]?(?:(\[?[0-9a-fA-F.:]*\]?):)?(\d+)(?:-\d+)?:(\d+)(?:/\w+)?['"]?\s*(#.*)?$""")
-    for f in line_matches(info, path, lines, entry):
-        m = entry.match(lines[f.line - 1])
-        ip, target = m.group(1), int(m.group(3))
-        if target in EXPOSED_PORTS and ip in (None, "", "0.0.0.0", "[::]", "::"):
-            f.detail = f"{EXPOSED_PORTS[target]} (port {target}) is published on every interface of the host."
-            yield f
+    for i, line in enumerate(lines, start=1):
+        code = re.sub(r"(^|\s)#.*$", "", line)
+        flow = re.match(r"^\s*ports\s*:\s*\[(.*)\]\s*$", code)
+        item = re.match(r"^\s*-\s*(\S+)\s*$", code)
+        for ip, targets in map(_published, flow.group(1).split(",") if flow else [item.group(1)] if item else _long_port(lines, i)):
+            hit = [t for t in targets if t in EXPOSED_PORTS]
+            if hit and ip in ("", "0.0.0.0", "[::]", "::"):
+                yield make(info, path, i, f"{EXPOSED_PORTS[hit[0]]} (port {hit[0]}) is published on every interface of the host.")
+
+
+PORT = re.compile(r"(?:(?P<ip>\[?[0-9a-fA-F.:]*\]?|\$\{?\w+\}?):)?(\d+(-\d+)?|\$\{?\w+\}?):(?P<first>\d+)(-(?P<last>\d+))?(/\w+)?")
+
+
+def _published(item: str) -> tuple[str, range]:
+    """The address and the container ports of a short-syntax entry; ("", no ports) for anything else."""
+    item = re.sub(r"\$\{\w+:?-([^}]*)\}", r"\1", item.strip().strip("'\""))      # "${REDIS_PORT:-6379}:6379": the default
+    m = PORT.fullmatch(item)
+    if not m:
+        return "", range(0)
+    first = int(m.group("first"))
+    return m.group("ip") or "", range(first, min(int(m.group("last") or first), 65535) + 1)
+
+
+def _long_port(lines: list[str], i: int) -> list[str]:
+    """The long syntax (target:, published:, host_ip: on lines of their own) at its target: line, as a short entry."""
+    if not re.match(r"^\s*(-\s+)?target\s*:\s*['\"]?\d+['\"]?\s*(#.*)?$", lines[i - 1]):
+        return []
+    indent = [len(l) - len(l.lstrip(" -")) if l.strip() and not l.lstrip().startswith("#") else None for l in lines]
+    start = end = i - 1
+    while start > 0 and not lines[start].lstrip().startswith("-") and indent[start - 1] in (None, indent[i - 1]):
+        start -= 1
+    while end + 1 < len(lines) and indent[end + 1] in (None, indent[i - 1]) and not lines[end + 1].lstrip().startswith("-"):
+        end += 1
+    entry = dict(re.findall(r"^[\s-]*(target|published|host_ip)\s*:\s*['\"]?([^\s'\"#]+)", "\n".join(lines[start:end + 1]), re.M))
+    return [f"{entry.get('host_ip', '0.0.0.0')}:{entry['published']}:{entry['target']}"] if "published" in entry else []
 
 
 @rule("ACR-COMPOSE-005", "Compose service adds a dangerous Linux capability", Severity.HIGH, "container", COMPOSE,

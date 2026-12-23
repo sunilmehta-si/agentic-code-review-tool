@@ -37,3 +37,26 @@ class ComposeUnconfined(unittest.TestCase):
         src = service("    security_opt:\n      - no-new-privileges:true\n      - seccomp=./seccomp.json\n"
                       "      - apparmor=docker-default\n      - label=type:container_t\n")
         self.assertNotIn("ACR-COMPOSE-006", ids("compose.yaml", src, C))
+
+
+class ComposePublishedPorts(unittest.TestCase):
+    def found(self, body):
+        return [(f.line, f.detail.split(" is ")[0]) for f in run_rules("compose.yaml", service(body), C) if f.rule_id == "ACR-COMPOSE-004"]
+
+    def test_flow_lists_defaults_and_ranges(self):
+        redis = "Redis (port 6379)"
+        self.assertEqual(self.found('    ports: ["8080:80", "6379:6379"]\n'), [(4, redis)])
+        for item in ('"${REDIS_PORT:-6379}:6379"', "$REDIS_PORT:6379", "6379-6380:6379-6380", "${BIND:-0.0.0.0}:6379:6379/tcp"):
+            self.assertEqual(self.found(f"    ports:\n      - {item}  # cache\n"), [(5, redis)], item)
+
+    def test_the_long_syntax(self):
+        self.assertEqual(self.found("    ports:\n      - target: 80\n        published: 8080\n      - name: db\n        target: 5432\n"
+                                    "        published: \"5432\"\n        protocol: tcp\n"), [(8, "PostgreSQL (port 5432)")])
+
+    def test_loopback_unpublished_and_other_ports_are_quiet(self):
+        for body in ('    ports: ["127.0.0.1:6379:6379"]\n', "    ports:\n      - ${BIND:-127.0.0.1}:6379:6379\n",
+                     "    ports:\n      - ${BIND}:6379:6379\n", "    ports:\n      - 6379\n", "    expose: ['6379']\n",
+                     "    ports:\n      - target: 6379\n        published: 6379\n        host_ip: 127.0.0.1\n      - target: 80\n"
+                     "        published: 80\n", "    ports:\n      - target: 6379\n",
+                     "    volumes:\n      - type: volume\n        source: x\n        target: /data\n"):
+            self.assertEqual(self.found(body), [], body)
