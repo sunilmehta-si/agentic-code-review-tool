@@ -131,6 +131,13 @@ class SecretInEnv(unittest.TestCase):
         found = [(f.line, f.detail) for f in run_rules("Dockerfile", df, DF) if f.rule_id == "ACR-DOCKER-005"]
         self.assertEqual(found, [(4, "NPM_TOKEN is stored in the image's configuration.")])
 
+    def test_tokenizers_token_counts_and_switches_are_not_secrets(self):
+        for line in ("ENV TOKENIZERS_PARALLELISM=false", "ENV TOKENIZER=meta-llama/Llama-3.1-8B", "ENV MAX_TOKENS=4096",
+                     "ENV VLLM_MAX_TOKEN_LEN 512", "ENV ALLOW_EMPTY_PASSWORD=yes", 'ENV DISABLE_AUTH_TOKEN="1"'):
+            self.assertFalse(self.found(line), line)
+        for line in ("ENV DB_PASSWORD=12345678", "ENV API_KEY=4096", "ENV HF_TOKEN=hf_4096", "ENV TOKENIZER=x HF_TOKEN=hf_a"):
+            self.assertTrue(self.found(line), line)
+
 
 class AptLists(unittest.TestCase):
     def found(self, run):

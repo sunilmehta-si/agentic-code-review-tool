@@ -149,10 +149,19 @@ def add_url(path, text, lines):
     yield from line_matches(add_url.info, path, lines, re.compile(r"^\s*ADD\s+(--\S+\s+)*https?://", re.I))
 
 
-SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)
+SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN(?!IZ)|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)
 # Names that hold where a secret is or what it is called, not the secret: POSTGRES_PASSWORD_FILE=/run/secrets/pg,
 # TOKEN_URL, SECRET_NAME, API_KEY_HEADER.
 NOT_A_SECRET = re.compile(r"_(FILE|PATH|DIR|URL|URI|ENDPOINT|NAME|HEADER|LENGTH|TTL|EXPIRY|ENABLED|REQUIRED|TYPE|ENV|VAR)$", re.I)
+# A switch (ALLOW_EMPTY_PASSWORD=yes) or, for a model's tokens, a count (MAX_TOKENS=4096).
+SWITCH = re.compile(r"true|false|yes|no|on|off|[01]", re.I)
+
+
+def _is_secret(key: str, value: str) -> bool:
+    names = {n.upper() for n in SECRET_NAME.findall(key)}
+    if not names or NOT_A_SECRET.search(key) or not value or SWITCH.fullmatch(value):
+        return False
+    return not (names == {"TOKEN"} and value.isdigit())
 
 
 @rule("ACR-DOCKER-005", "Secret baked into the image via ENV or ARG", Severity.HIGH, "container", DF,
@@ -172,7 +181,7 @@ def secret_env(path, text, lines):
         pairs = re.findall(r"""([\w.-]+)=("[^"]*"|'[^']*'|[^\s\\]*)""", body) or \
             ([tuple(body.split(None, 1))] if keyword == "ENV" and len(body.split(None, 1)) == 2 else [])
         for key, value in pairs:
-            if SECRET_NAME.search(key) and not NOT_A_SECRET.search(key) and value.strip("\"'"):
+            if _is_secret(key, value.strip("\"'")):
                 yield make(info, path, i, f"{key} is stored in the image's configuration.")
                 break
 
