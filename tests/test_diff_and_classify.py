@@ -53,6 +53,13 @@ class AiImportDetectionTests(unittest.TestCase):
         self.assertIn("ai-code", kinds("b.ts", 'import Client from "@anthropic-ai/sdk"\n'))
         self.assertIn("ai-code", kinds("c.ts", 'import { ChatOpenAI } from "@langchain/openai"\n'))
 
+    def test_aliases_comments_and_the_vercel_sdk(self):
+        for path, text in (("a.py", "import openai as oai\n"), ("a.py", "import os, litellm as llm\n"), ("a.py", "import vllm  # noqa\n"),
+                           ("a.py", "import torch; import transformers\n"), ("a.ts", 'import { generateText } from "ai"\n')):
+            self.assertIn("ai-code", kinds(path, text), text)
+        for path, text in (("a.py", "import os as openai\n"), ("a.py", "from ai import rules\n"), ("a.py", "x = 'import openai'\n")):
+            self.assertNotIn("ai-code", kinds(path, text), text)
+
 
 class StagedModeTests(unittest.TestCase):
     def test_only_staged_content_is_reviewed(self):
