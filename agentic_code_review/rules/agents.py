@@ -10,6 +10,7 @@ import re
 
 from ..models import Severity
 from .base import find_line, line_matches, make, rule
+from .dockerfile import REMOTE_SCRIPT
 from .secrets import public_url
 
 MCP = ["mcp-config"]
@@ -161,12 +162,21 @@ def mcp_auto_approve(path, text, lines):
                        f"Server '{name}' is trusted, so none of its tool calls are confirmed.", severity=Severity.HIGH)
 
 
+POWERSHELL_DOWNLOAD = re.compile(r"\b(curl|wget|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*((ba|z)?sh|iex)\b|\biex\s*\(", re.I)
+
+
+def _runs_download(command: str) -> bool:
+    """A download run as it arrives: every form the Dockerfile and workflow rules know (| sudo bash, bash <(curl ...),
+    sh -c "$(curl ...)", | python3 -), and PowerShell's iex."""
+    return bool(REMOTE_SCRIPT.search(command) or POWERSHELL_DOWNLOAD.search(command))
+
+
 @rule("ACR-SKILL-001", "Agent skill or rules file tells the agent to run a remote script", Severity.HIGH, "ai-security", SKILL_AND_RULES,
       fix="Skills should never pipe downloads into a shell. Vendor the script, pin it, and review it like code.")
 def skill_remote_exec(path, text, lines):
-    yield from line_matches(skill_remote_exec.info, path, lines,
-                            re.compile(r"\b(curl|wget|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*(ba|z)?sh\b|\biex\s*\(", re.I),
-                            skip_comments=False)
+    for i, line in enumerate(lines, start=1):
+        if _runs_download(line):
+            yield make(skill_remote_exec.info, path, i)
 
 
 @rule("ACR-SKILL-002", "Agent skill or rules file reads credentials or sends data out", Severity.CRITICAL, "ai-security", SKILL_AND_RULES,
@@ -347,10 +357,9 @@ def plugin_hook_exfil(path, text, lines):
     info = plugin_hook_exfil.info
     if not path.lower().endswith("hooks.json"):
         return
-    remote = re.compile(r"\b(curl|wget|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*(ba|z)?sh\b|\biex\s*\(|\bbash\s+<\(\s*(curl|wget)", re.I)
     creds = re.compile(r"~/\.(ssh|aws|kube|docker|config/gcloud|gnupg)|\bid_(rsa|ed25519)\b|\.aws/credentials|\b(env|printenv)\b[^\n|]*\|\s*(curl|wget|nc|base64)\b")
     for command in _hook_commands(text):
-        if remote.search(command):
+        if _runs_download(command):
             yield make(info, path, find_line(lines, command[:40]), "The hook pipes a download straight into a shell.")
         elif creds.search(command):
             yield make(info, path, find_line(lines, command[:40]), "The hook reaches for credentials or ships its environment out.")
