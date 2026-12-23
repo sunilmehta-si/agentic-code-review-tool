@@ -141,11 +141,17 @@ class RepoTools:
     def search_repo(self, pattern: str) -> str:
         if not pattern or len(pattern) > MAX_PATTERN:
             return f"Pattern must be 1-{MAX_PATTERN} characters."
-        proc = subprocess.run(["git", "-C", str(self.root), "grep", "-n", "-I", "-E", "--max-count", "5", "-e", pattern],
-                              capture_output=True, text=True, timeout=30)
-        hits = [h for h in proc.stdout.splitlines() if not is_secret_file(h.split(":", 1)[0])]
+        # -z prints names as they are: git otherwise quotes one with a non-ASCII letter, and `"caf\303\251/.env"` or a name
+        # with a colon in it did not look like a credentials file. The settings stop the user's git config adding to a line.
+        proc = subprocess.run(["git", "-C", str(self.root), "-c", "color.grep=false", "-c", "grep.column=false", "grep", "-z", "-n",
+                               "-I", "-E", "--max-count", "5", "-e", pattern], capture_output=True, timeout=30)
         if proc.returncode not in (0, 1):
-            return f"Search failed: {proc.stderr.strip()[:200]}"
+            return f"Search failed: {proc.stderr.decode(errors='replace').strip()[:200]}"
+        hits = []
+        for hit in proc.stdout.decode(errors="replace").split("\n"):
+            name, _, rest = hit.partition("\0")
+            if rest and not is_secret_file(name):
+                hits.append(f"{name}:{rest.replace(chr(0), ':', 1)}")          # name, line number, text
         shown = [h[:300] for h in hits[:MAX_SEARCH_RESULTS]]
         more = f"\n... {len(hits) - len(shown)} more" if len(hits) > len(shown) else ""
         return redact("\n".join(shown) + more) if shown else "No matches."

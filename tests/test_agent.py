@@ -291,3 +291,16 @@ class HiddenSecretPathTests(unittest.TestCase):
             self.assertTrue(err, path)
             self.assertIn("Refused", text)
         self.assertIn("x = 1", tools.call("read_file", {"path": "main.py", "start_line": 1, "end_line": 5})[0])
+
+    def test_a_credentials_file_in_a_folder_git_quotes_is_not_searched(self):
+        import subprocess
+        root = git_repo({"café/.env": "needle=kept-value\n", "a:b/.env": "needle=kept-value\n", "café/app.py": "needle = 1\n"})
+        (root / "latin.py").write_bytes(b"needle = 'caf\xe9'\n")
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        for setting in ("color.grep", "grep.column"):
+            subprocess.run(["git", "-C", str(root), "config", setting, "always" if setting == "color.grep" else "true"], check=True)
+            hits, err = RepoTools(root, {}).call("search_repo", {"pattern": "needle"})
+            self.assertFalse(err, hits)
+            self.assertNotIn("kept-value", hits)
+            self.assertIn("café/app.py:1:needle = 1", hits)
+            self.assertIn("latin.py:1:", hits)
