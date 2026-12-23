@@ -118,3 +118,41 @@ class OpenIngress(unittest.TestCase):
                  '    ports = ["53"]\n  }\n  source_ranges = ["0.0.0.0/0"]\n}\n')
         self.assertEqual(found(allow, "ACR-TF-001"), [(9, "Every port is reachable from anywhere.")])
         self.assertEqual(self.lines(allow.replace('"tcp"', '"icmp"')), [])
+
+
+class PolicyStatements(unittest.TestCase):
+    def policy(self, *statements):
+        return ('resource "aws_s3_bucket_policy" "x" {\n  policy = jsonencode({\n    Statement = [\n'
+                + "".join(f"      {{ {s} }},\n" for s in statements) + "    ]\n  })\n}\n")
+
+    def test_action_star_in_jsonencode_and_in_lists(self):
+        for action in ('Action = "*"', 'Action = ["*"]', 'Action = ["s3:GetObject", "*"]', '"Action": ["*"]'):
+            src = self.policy('Effect = "Allow", Action = "s3:*"', f'Effect = "Allow", {action}, Resource = "*"')
+            self.assertEqual(found(src, "ACR-TF-004"), [(5, "")], action)
+        doc = 'data "aws_iam_policy_document" "x" {\n  statement {\n    actions = [\n      "*",\n    ]\n  }\n}\n'
+        self.assertEqual(found(doc, "ACR-TF-004"), [(4, "")])
+        for action in ('NotAction = "*"', 'Action = ["s3:*"], Resource = ["*"]'):
+            self.assertEqual(found(self.policy(f'Effect = "Allow", {action}'), "ACR-TF-004"), [], action)
+        self.assertEqual(found(doc.replace("actions", "not_actions"), "ACR-TF-004"), [])
+
+    def test_denying_every_action_grants_nothing(self):
+        self.assertEqual(found(self.policy('Effect = "Deny", Action = "*"'), "ACR-TF-004"), [])
+        doc = ('data "aws_iam_policy_document" "x" {\n  statement {\n    effect = "Deny"\n    actions = ["*"]\n  }\n'
+               '  statement {\n    actions = ["*"]\n  }\n}\n')
+        self.assertEqual(found(doc, "ACR-TF-004"), [(7, "")])
+
+    def test_a_deny_or_condition_covers_only_its_own_statement(self):
+        public = 'Effect = "Allow", Principal = "*", Action = "s3:GetObject"'
+        deny = 'Effect = "Deny", Principal = "*", Condition = { Bool = { "aws:SecureTransport" = "false" } }'
+        self.assertEqual(found(self.policy(public, deny), "ACR-TF-009"), [(4, "")])
+        scoped = 'Effect = "Allow", Principal = { AWS = ["*"] }, Condition = { StringEquals = { "aws:PrincipalOrgID" = "o-1" } }'
+        self.assertEqual(found(self.policy(deny, scoped), "ACR-TF-009"), [])
+        doc = ('data "aws_iam_policy_document" "x" {\n  statement {\n    principals {\n      type = "AWS"\n'
+               '      identifiers = ["*"]\n    }\n  }\n  statement {\n    effect = "Deny"\n    principals {\n'
+               '      type = "*"\n      identifiers = ["*"]\n    }\n  }\n}\n')
+        self.assertEqual(found(doc, "ACR-TF-009"), [(5, "")])
+
+    def test_json_in_a_heredoc(self):
+        src = ('resource "aws_sqs_queue_policy" "x" {\n  policy = <<POLICY\n{\n  "Statement": [{\n    "Effect": "Allow",\n'
+               '    "Principal": {\n      "AWS": "*"\n    },\n    "Action": "*"\n  }]\n}\nPOLICY\n}\n')
+        self.assertEqual(found(src, "ACR-TF-009") + found(src, "ACR-TF-004"), [(7, ""), (9, "")])

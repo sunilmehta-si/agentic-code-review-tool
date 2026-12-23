@@ -16,7 +16,7 @@ SOURCES = re.compile(r"(cidr_blocks|source_ranges|source_address_prefix(es)?|cid
 ANYWHERE = re.compile(r'"(0\.0\.0\.0/0|::/0|\*|Internet)"')
 
 
-STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 HEREDOC = re.compile(r"<<[-~]?\s*\"?([A-Za-z_]\w*)\"?\s*$")
 TOKEN = re.compile(STRING.pattern + r"|/\*|#|//")
 
@@ -178,11 +178,44 @@ def encryption(path, text, lines):
     yield from line_matches(encryption.info, path, lines, pat)
 
 
+DENY = re.compile(r'\beffect"?\s*[:=]\s*"Deny"', re.I)
+CONDITION = re.compile(r'\bcondition"?\s*[:={]', re.I)
+
+
+def _statement(text: str, pos: int) -> str:
+    """The policy statement around `pos`: the innermost braces that set an effect or belong to a `statement` block, or
+    the outermost ones when there are none. Another statement's Deny or condition says nothing about this one."""
+    blank = STRING.sub(lambda m: '"' * len(m.group(0)), text)       # a brace inside a string is text
+    outer, i = "", pos
+    while True:
+        depth = 0
+        for i in range(i - 1, -1, -1):
+            depth += (blank[i] == "}") - (blank[i] == "{")
+            if depth < 0:
+                break
+        else:
+            return outer
+        depth, end = 0, len(text)
+        for n in range(i, len(text)):
+            depth += (blank[n] == "{") - (blank[n] == "}")
+            if depth == 0:
+                end = n + 1
+                break
+        outer = text[i:end]
+        if re.search(r'\beffect"?\s*[:=]', outer, re.I) or re.search(r"\bstatement\s*$", text[:i]):
+            return outer
+
+
 @rule("ACR-TF-004", "Wildcard or owner-level IAM permission", Severity.HIGH, "iac", TF,
       fix="Grant specific actions on specific resources; avoid Owner/Contributor and '*' at subscription or account scope.")
 def iam_wildcard(path, text, lines):
-    pat = re.compile(r'"Action"\s*:\s*"\*"|\bactions\s*=\s*\[\s*"\*"\s*\]|role_definition_name\s*=\s*"Owner"|role\s*=\s*"roles/(owner|editor)"')
-    yield from line_matches(iam_wildcard.info, path, lines, pat)
+    yield from line_matches(iam_wildcard.info, path, lines,
+                            re.compile(r'role_definition_name\s*=\s*"Owner"|role\s*=\s*"roles/(owner|editor)"'))
+    # Action "*" in JSON, in jsonencode({ Action = "*" }) and in an aws_iam_policy_document, alone or in a list.
+    text = "\n".join(_code(lines)[0])
+    for m in re.finditer(r'(?<!\w)("?Action"?\s*[:=]|actions\s*=)\s*(\[[^\]]*?)?(?P<star>"\*")', text):
+        if not DENY.search(_statement(text, m.start())):
+            yield make(iam_wildcard.info, path, text.count("\n", 0, m.start("star")) + 1)
 
 
 @rule("ACR-TF-005", "Kubernetes control plane reachable from the internet or legacy auth on", Severity.MEDIUM, "iac", TF,
@@ -234,15 +267,14 @@ def instance_metadata(path, text, lines):
       references=["https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html"])
 def public_principal(path, text, lines):
     info = public_principal.info
-    wildcard = re.compile(r'"?Principal"?\s*[:=]\s*("\*"|\{\s*"?AWS"?\s*[:=]\s*"\*")|identifiers\s*=\s*\[\s*"\*"\s*\]')
-    for start, end, _header in _blocks(lines):
-        block = "\n".join(lines[start - 1:end])
+    wildcard = re.compile(r'(?<!\w)"?Principal"?\s*[:=]\s*(\{\s*"?AWS"?\s*[:=]\s*)?(\[[^\]]*?)?(?P<star>"\*")'
+                          r'|\bidentifiers\s*=\s*\[[^\]]*?(?P<id>"\*")')
+    text = "\n".join(_code(lines)[0])
+    for m in wildcard.finditer(text):
+        statement = _statement(text, m.start())
         # Deny statements with "*" are the safe idiom (e.g. deny insecure transport); conditions may scope "*" down.
-        if re.search(r"\bcondition\b|\bDeny\b", block, re.I):
-            continue
-        for i in range(start, end + 1):
-            if wildcard.search(lines[i - 1]):
-                yield make(info, path, i)
+        if not DENY.search(statement) and not CONDITION.search(statement):
+            yield make(info, path, text.count("\n", 0, m.start("star" if m.group("star") else "id")) + 1)
 
 
 @rule("ACR-TF-010", "Encryption key rotation turned off", Severity.MEDIUM, "iac", TF,
