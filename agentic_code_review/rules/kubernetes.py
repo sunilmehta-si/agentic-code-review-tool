@@ -5,6 +5,7 @@ use PyYAML when installed and are skipped quietly when it is not.
 """
 from __future__ import annotations
 
+import functools
 import re
 
 from ..models import Severity
@@ -192,16 +193,45 @@ def psa_privileged(path, text, lines):
     yield from line_matches(psa_privileged.info, path, lines, pat)
 
 
-def _workloads(text: str):
+@functools.lru_cache(maxsize=2)      # every structural rule reads the same file in turn
+def _load(text: str) -> list[dict] | None:
+    """The mappings among a file's YAML documents, or None when it cannot be parsed (a template) or PyYAML is absent."""
     try:
         import yaml  # optional dependency
     except ImportError:
-        return []
+        return None
+
+    class Loader(yaml.SafeLoader):
+        pass
+    # An impossible date (2026-13-45) and a bare = are strings to Kubernetes, not a reason to give up on the file.
+    for tag in ("timestamp", "value"):
+        Loader.add_constructor(f"tag:yaml.org,2002:{tag}", yaml.SafeLoader.construct_yaml_str)
     try:
-        docs = [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
-    except yaml.YAMLError:
-        return []
-    return [d for d in docs if d.get("kind") in WORKLOADS]
+        return [d for d in yaml.load_all(text, Loader) if isinstance(d, dict)]  # noqa: S506 (a SafeLoader)
+    except (yaml.YAMLError, ValueError, RecursionError):
+        return None
+
+
+def _map(value) -> dict:
+    """The value when it is a mapping, else an empty one: `spec: oops` is malformed input, not a rule's crash."""
+    return value if isinstance(value, dict) else {}
+
+
+def _seq(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _strings(value) -> set[str]:
+    """The strings of a list such as an RBAC rule's verbs; a lone string counts as a list of one."""
+    return {v for v in ([value] if isinstance(value, str) else _seq(value)) if isinstance(v, str)}
+
+
+def _docs(text: str, kinds: set[str]) -> list[dict]:
+    return [d for d in _load(text) or [] if isinstance(d.get("kind"), str) and d["kind"] in kinds]
+
+
+def _workloads(text: str) -> list[dict]:
+    return _docs(text, WORKLOADS)
 
 
 def _container_line(lines: list[str], name) -> int:
@@ -213,36 +243,24 @@ def _containers(spec: dict, init: bool = False) -> list[dict]:
     """The containers (and initContainers) of a pod spec that are mappings. A manifest with `containers:` written as a
     mapping instead of a list, or a template placeholder in its place, is malformed input, not a rule's crash."""
     keys = ("containers", "initContainers") if init else ("containers",)
-    out = []
-    for key in keys:
-        value = spec.get(key)
-        if isinstance(value, list):
-            out += [c for c in value if isinstance(c, dict)]
-    return out
+    return [c for key in keys for c in _seq(spec.get(key)) if isinstance(c, dict)]
 
 
 def _parsed_without_workloads(text: str) -> bool:
     """True when the text is YAML whose documents all name a kind and none is a workload: a kind cluster config, a
     CRD, a Kustomization. Templates that do not parse, and fragments with no kind, return False so line rules still
     read them."""
-    try:
-        import yaml
-    except ImportError:
-        return False
-    try:
-        docs = [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
-    except yaml.YAMLError:
-        return False
-    return bool(docs) and all(d.get("kind") for d in docs) and not any(d.get("kind") in WORKLOADS for d in docs)
+    docs = _load(text)
+    return bool(docs) and all(d.get("kind") for d in docs) and not _workloads(text)
 
 
 def _pod_spec(doc: dict) -> dict:
-    spec = doc.get("spec") or {}
+    spec = _map(doc.get("spec"))
     if doc.get("kind") == "Pod":
         return spec
     if doc.get("kind") == "CronJob":
-        spec = ((spec.get("jobTemplate") or {}).get("spec") or {})
-    return ((spec.get("template") or {}).get("spec") or {})
+        spec = _map(_map(spec.get("jobTemplate")).get("spec"))
+    return _map(_map(spec.get("template")).get("spec"))
 
 
 @rule("ACR-K8S-007", "Container has no CPU/memory limits", Severity.MEDIUM, "kubernetes", ["kubernetes"],
@@ -252,8 +270,8 @@ def limits(path, text, lines):
         return
     for doc in _workloads(text):
         for c in _containers(_pod_spec(doc)):
-            res = c.get("resources") or {}
-            if not (res.get("limits") or {}).get("memory"):
+            res = _map(c.get("resources"))
+            if not _map(res.get("limits")).get("memory"):
                 yield make(limits.info, path, _container_line(lines, c.get('name')),
                            f"Container '{c.get('name')}' has no memory limit.")
 
@@ -265,9 +283,9 @@ def limits(path, text, lines):
 def gpu(path, text, lines):
     for doc in _workloads(text):
         for c in _containers(_pod_spec(doc)):
-            res = c.get("resources") or {}
-            req = {k for k in (res.get("requests") or {}) if k.endswith("/gpu")}
-            lim = {k for k in (res.get("limits") or {}) if k.endswith("/gpu")}
+            res = _map(c.get("resources"))
+            req = {k for k in _map(res.get("requests")) if str(k).endswith("/gpu")}
+            lim = {k for k in _map(res.get("limits")) if str(k).endswith("/gpu")}
             if req - lim:
                 # The container's own request line, not the first GPU line in the file (another container's limit).
                 yield make(gpu.info, path, find_line(lines, re.compile(r"/gpu\s*:"), _container_line(lines, c.get("name"))),
@@ -281,23 +299,12 @@ def non_root_missing(path, text, lines):
         return
     for doc in _workloads(text):
         spec = _pod_spec(doc)
-        pod_ok = (spec.get("securityContext") or {}).get("runAsNonRoot") is True
+        pod_ok = _map(spec.get("securityContext")).get("runAsNonRoot") is True
         # Init containers run on the same node with the same rights; Pod Security's restricted profile checks them too.
         for c in _containers(spec, init=True):
-            if not pod_ok and (c.get("securityContext") or {}).get("runAsNonRoot") is not True:
+            if not pod_ok and _map(c.get("securityContext")).get("runAsNonRoot") is not True:
                 yield make(non_root_missing.info, path, _container_line(lines, c.get('name')),
                            f"Container '{c.get('name')}' may run as root.")
-
-
-def _docs(text: str, kinds: set[str]):
-    try:
-        import yaml
-    except ImportError:
-        return []
-    try:
-        return [d for d in yaml.safe_load_all(text) if isinstance(d, dict) and d.get("kind") in kinds]
-    except yaml.YAMLError:
-        return []
 
 
 @rule("ACR-K8S-010", "RBAC grants wildcard permissions or cluster-admin", Severity.HIGH, "kubernetes", ["kubernetes"],
@@ -308,16 +315,16 @@ def rbac_wildcard(path, text, lines):
         return
     info = rbac_wildcard.info
     for doc in _docs(text, {"Role", "ClusterRole"}):
-        name = (doc.get("metadata") or {}).get("name", "")
-        for r in doc.get("rules") or []:
-            wild = [k for k in ("verbs", "resources", "apiGroups") if "*" in (r.get(k) or [])]
+        name = _map(doc.get("metadata")).get("name", "")
+        for r in map(_map, _seq(doc.get("rules"))):
+            wild = [k for k in ("verbs", "resources", "apiGroups") if "*" in _strings(r.get(k))]
             if wild and wild != ["apiGroups"]:
                 yield make(info, path, find_line(lines, re.compile(r"^\s*-?\s*(verbs|resources)\s*:.*\*")),
                            f"{doc['kind']} '{name}' uses '*' in {', '.join(wild)}.")
     for doc in _docs(text, {"ClusterRoleBinding", "RoleBinding"}):
-        if (doc.get("roleRef") or {}).get("name") == "cluster-admin":
+        if _map(doc.get("roleRef")).get("name") == "cluster-admin":
             yield make(info, path, find_line(lines, "cluster-admin"),
-                       f"{doc['kind']} '{(doc.get('metadata') or {}).get('name', '')}' hands out cluster-admin.")
+                       f"{doc['kind']} '{_map(doc.get('metadata')).get('name', '')}' hands out cluster-admin.")
 
 
 # Escalation paths from the Kubernetes RBAC good-practices page: (verbs, resources, cluster roles only, why, severity).
@@ -349,10 +356,10 @@ def rbac_escalation(path, text, lines):
     """Short of '*', a few permissions let a holder gain more than it was given; the API server documents them."""
     info = rbac_escalation.info
     for doc in _docs(text, {"Role", "ClusterRole"}):
-        name = (doc.get("metadata") or {}).get("name", "")
+        name = _map(doc.get("metadata")).get("name", "")
         start = find_line(lines, re.compile(rf"^\s*name\s*:\s*['\"]?{re.escape(str(name))}['\"]?\s*$")) if name else 1
-        for r in doc.get("rules") or []:
-            verbs, resources = set(r.get("verbs") or []), set(r.get("resources") or [])
+        for r in map(_map, _seq(doc.get("rules"))):
+            verbs, resources = _strings(r.get("verbs")), _strings(r.get("resources"))
             if "*" in verbs or "*" in resources or r.get("resourceNames"):
                 continue                                    # '*' is ACR-K8S-010; resourceNames scope it to named objects
             for want_verbs, want_resources, cluster_only, why, severity in ESCALATIONS:
@@ -377,8 +384,8 @@ def restricted_profile_gaps(path, text, lines):
     for doc in _workloads(text):
         spec = _pod_spec(doc)
         for c in _containers(spec, init=True):
-            sc = c.get("securityContext") or {}
-            drops = [str(x).upper() for x in ((sc.get("capabilities") or {}).get("drop") or [])]
+            sc = _map(c.get("securityContext"))
+            drops = [str(x).upper() for x in _seq(_map(sc.get("capabilities")).get("drop"))]
             missing = []
             if sc.get("allowPrivilegeEscalation") is not False:
                 missing.append("allowPrivilegeEscalation: false")
@@ -395,11 +402,11 @@ def restricted_profile_gaps(path, text, lines):
 def committed_secret(path, text, lines):
     info = committed_secret.info
     for doc in _docs(text, {"Secret"}):
-        values = {**(doc.get("data") or {}), **(doc.get("stringData") or {})}
+        values = {**_map(doc.get("data")), **_map(doc.get("stringData"))}
         real = [k for k, v in values.items() if v not in (None, "") and not re.search(r"\{\{|\$\{|<|CHANGE|REPLACE", str(v), re.I)]
         if real:
             yield make(info, path, find_line(lines, re.compile(r"^\s*(data|stringData)\s*:")),
-                       f"Secret '{(doc.get('metadata') or {}).get('name', '')}' holds {len(real)} literal value(s) (not shown).")
+                       f"Secret '{_map(doc.get('metadata')).get('name', '')}' holds {len(real)} literal value(s) (not shown).")
 
 
 # Services that ship without authentication by default; reachable from outside, anyone can use them.
@@ -414,14 +421,14 @@ UNAUTHENTICATED_PORTS = {11434: "Ollama API", 8265: "Ray dashboard/jobs API", 10
 def exposed_service(path, text, lines):
     info = exposed_service.info
     for doc in _docs(text, {"Service"}):
-        spec = doc.get("spec") or {}
+        spec = _map(doc.get("spec"))
         if spec.get("type") not in ("LoadBalancer", "NodePort") or spec.get("loadBalancerSourceRanges"):
             continue
-        for port in spec.get("ports") or []:
+        for port in map(_map, _seq(spec.get("ports"))):
             nums = {p for p in (port.get("port"), port.get("targetPort")) if isinstance(p, int)}
             hit = sorted(nums & set(UNAUTHENTICATED_PORTS))
             if hit:
-                name = (doc.get("metadata") or {}).get("name", "")
+                name = _map(doc.get("metadata")).get("name", "")
                 yield make(info, path, find_line(lines, re.compile(rf"^\s*-?\s*(port|targetPort)\s*:\s*{hit[0]}\b")),
                            f"{spec['type']} Service '{name}' exposes {UNAUTHENTICATED_PORTS[hit[0]]} (port {hit[0]}).")
 
@@ -437,13 +444,13 @@ CREDENTIAL_URL = re.compile(r"://[^/\s:@]+:[^/\s@]{3,}@")  # scheme://user:passw
 def configmap_credentials(path, text, lines):
     info = configmap_credentials.info
     for doc in _docs(text, {"ConfigMap"}):
-        for key, value in (doc.get("data") or {}).items():
+        for key, value in _map(doc.get("data")).items():
             v = str(value or "")
             if re.search(r"\{\{|\$\{|<|CHANGE|REPLACE", v, re.I):
                 continue
             if (CREDENTIAL_KEY.search(str(key)) and len(v) >= 8) or CREDENTIAL_URL.search(v):
                 yield make(info, path, find_line(lines, re.compile(rf"^\s*['\"]?{re.escape(str(key))}['\"]?\s*:")),
-                           f"ConfigMap '{(doc.get('metadata') or {}).get('name', '')}' key '{key}' holds a credential (not shown).")
+                           f"ConfigMap '{_map(doc.get('metadata')).get('name', '')}' key '{key}' holds a credential (not shown).")
 
 
 @rule("ACR-K8S-019", "NetworkPolicy allows all ingress traffic", Severity.MEDIUM, "kubernetes", ["kubernetes"],
@@ -453,11 +460,11 @@ def configmap_credentials(path, text, lines):
 def allow_all_ingress(path, text, lines):
     info = allow_all_ingress.info
     for doc in _docs(text, {"NetworkPolicy"}):
-        rules = (doc.get("spec") or {}).get("ingress") or []
+        rules = _seq(_map(doc.get("spec")).get("ingress"))
         if any(r == {} or r is None for r in rules):
             start = find_line(lines, re.compile(r"^\s*ingress\s*:"))
             yield make(info, path, find_line(lines, re.compile(r"^\s*-\s*\{\s*\}\s*(#.*)?$"), start),
-                       f"NetworkPolicy '{(doc.get('metadata') or {}).get('name', '')}' admits traffic from every pod and namespace.")
+                       f"NetworkPolicy '{_map(doc.get('metadata')).get('name', '')}' admits traffic from every pod and namespace.")
 
 
 # The Pod Security baseline's "safe" sysctls: namespaced per pod and isolated from other pods on the node. Copied from
@@ -481,13 +488,13 @@ def unsafe_sysctls(path, text, lines):
         return
     info = unsafe_sysctls.info
     for doc in _workloads(text):
-        sysctls = (_pod_spec(doc).get("securityContext") or {}).get("sysctls")
+        sysctls = _map(_pod_spec(doc).get("securityContext")).get("sysctls")
         for s in sysctls if isinstance(sysctls, list) else []:
             name = str((s or {}).get("name", "")) if isinstance(s, dict) else ""
             # The kubelet accepts either separator: kernel/shm_rmid_forced is kernel.shm_rmid_forced.
             if name and name.replace("/", ".") not in SAFE_SYSCTLS:
                 yield make(info, path, find_line(lines, re.compile(rf"^\s*-?\s*name\s*:\s*['\"]?{re.escape(name)}['\"]?")),
-                           f"{doc['kind']} '{(doc.get('metadata') or {}).get('name', '')}' sets {name}.")
+                           f"{doc['kind']} '{_map(doc.get('metadata')).get('name', '')}' sets {name}.")
 
 
 def _security_contexts(doc: dict):
@@ -523,7 +530,7 @@ def selinux_override(path, text, lines):
             if bad:
                 key = "type" if bad[0].startswith("type") else bad[0].split()[0]
                 yield make(info, path, find_line(lines, re.compile(rf"^\s*{key}\s*:\s*['\"]?{re.escape(str(opts[key]))}")),
-                           f"{doc['kind']} '{(doc.get('metadata') or {}).get('name', '')}' sets SELinux "
+                           f"{doc['kind']} '{_map(doc.get('metadata')).get('name', '')}' sets SELinux "
                            f"{', '.join(bad)} for {where}.")
 
 
@@ -590,16 +597,15 @@ def public_binding(path, text, lines):
         return
     info = public_binding.info
     for doc in _docs(text, {"RoleBinding", "ClusterRoleBinding"}):
-        role = str((doc.get("roleRef") or {}).get("name", ""))
+        role = str(_map(doc.get("roleRef")).get("name", ""))
         if role in DISCOVERY_ROLES:
             continue
-        subjects = doc.get("subjects") if isinstance(doc.get("subjects"), list) else []
-        for s in subjects:
-            key = (s.get("kind"), s.get("name")) if isinstance(s, dict) else None
+        for s in map(_map, _seq(doc.get("subjects"))):
+            key = (str(s.get("kind")), str(s.get("name")))
             if key in PUBLIC_SUBJECTS:
-                name = (doc.get("metadata") or {}).get("name", "")
+                name = _map(doc.get("metadata")).get("name", "")
                 yield make(info, path, find_line(lines, re.compile(rf"^\s*-?\s*name\s*:\s*['\"]?{re.escape(key[1])}['\"]?")),
-                           f"{doc['kind']} '{name}' grants {doc.get('roleRef', {}).get('kind', 'role')} '{role}' to "
+                           f"{doc['kind']} '{name}' grants {_map(doc.get('roleRef')).get('kind', 'role')} '{role}' to "
                            f"{key[1]}.", PUBLIC_SUBJECTS[key])
 
 
@@ -615,10 +621,10 @@ def external_ips(path, text, lines):
         return
     info = external_ips.info
     for doc in _docs(text, {"Service"}):
-        ips = (doc.get("spec") or {}).get("externalIPs")
+        ips = _map(doc.get("spec")).get("externalIPs")
         if isinstance(ips, list) and ips:
             yield make(info, path, find_line(lines, re.compile(r"^\s*externalIPs\s*:")),
-                       f"Service '{(doc.get('metadata') or {}).get('name', '')}' claims {', '.join(map(str, ips[:3]))}"
+                       f"Service '{_map(doc.get('metadata')).get('name', '')}' claims {', '.join(map(str, ips[:3]))}"
                        f"{' and more' if len(ips) > 3 else ''}.")
 
 
@@ -634,9 +640,9 @@ def legacy_token_secret(path, text, lines):
     info = legacy_token_secret.info
     for doc in _docs(text, {"Secret"}):
         if doc.get("type") == "kubernetes.io/service-account-token":
-            sa = ((doc.get("metadata") or {}).get("annotations") or {}).get("kubernetes.io/service-account.name", "?")
+            sa = _map(_map(doc.get("metadata")).get("annotations")).get("kubernetes.io/service-account.name", "?")
             yield make(info, path, find_line(lines, re.compile(r"^\s*type\s*:\s*['\"]?kubernetes\.io/service-account-token")),
-                       f"Secret '{(doc.get('metadata') or {}).get('name', '')}' asks for a non-expiring token for "
+                       f"Secret '{_map(doc.get('metadata')).get('name', '')}' asks for a non-expiring token for "
                        f"service account '{sa}'.")
 
 
@@ -665,8 +671,8 @@ def component_open_access(path, text, lines):
                                else "AlwaysAllow" in value.group(1).split(",")):
             yield make(info, path, i + 1)
     for doc in _docs(text, {"KubeletConfiguration"}):
-        authn = (doc.get("authentication") or {}) if isinstance(doc.get("authentication"), dict) else {}
-        authz = (doc.get("authorization") or {}) if isinstance(doc.get("authorization"), dict) else {}
+        authn = _map(doc.get("authentication"))
+        authz = _map(doc.get("authorization"))
         if isinstance(authn.get("anonymous"), dict) and authn["anonymous"].get("enabled") is True:
             yield make(info, path, find_line(lines, re.compile(r"^\s*enabled\s*:\s*true"),
                                              find_line(lines, re.compile(r"^\s*anonymous\s*:"))),

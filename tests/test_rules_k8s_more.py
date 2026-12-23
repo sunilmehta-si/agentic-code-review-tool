@@ -107,3 +107,52 @@ class FlowStyleTests(unittest.TestCase):
                 self.assertIn(rule, ids("p.yaml", head + body, {"kubernetes"}))
         self.assertNotIn("ACR-K8S-001", ids("p.yaml", head + "      securityContext: {privileged: false}\n", {"kubernetes"}))
         self.assertNotIn("ACR-K8S-002", ids("p.yaml", head + "  labels: {notHostNetwork: true}\n", {"kubernetes"}))
+
+
+class MalformedManifestTests(unittest.TestCase):
+    """A field of the wrong type is the author's mistake to see from the API server, not a crash of the rule."""
+
+    WORKLOAD = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "p", "annotations": {}}, "spec": {
+        "securityContext": {"sysctls": [{"name": "kernel.sem"}], "seLinuxOptions": {"type": "spc_t"}},
+        "containers": [{"name": "a", "resources": {"requests": {"nvidia.com/gpu": 1}, "limits": {"memory": "1Gi"}},
+                        "securityContext": {"capabilities": {"drop": ["ALL"]}},
+                        "livenessProbe": {"httpGet": {"host": "x"}}, "lifecycle": {"preStop": {"tcpSocket": {"host": "x"}}}}]}}
+    OTHERS = (
+        {"kind": "CronJob", "spec": {"jobTemplate": {"spec": {"template": {"spec": {"containers": []}}}}}},
+        {"kind": "ClusterRole", "metadata": {"name": "r"}, "rules": [{"verbs": ["*"], "resources": ["secrets"]}]},
+        {"kind": "RoleBinding", "roleRef": {"kind": "Role", "name": "cluster-admin"},
+         "subjects": [{"kind": "Group", "name": "system:authenticated"}]},
+        {"kind": "Service", "spec": {"type": "NodePort", "ports": [{"port": 6379}], "externalIPs": ["1.2.3.4"]}},
+        {"kind": "Secret", "type": "kubernetes.io/service-account-token", "metadata": {"annotations": {"a": "b"}},
+         "data": {"p": "aHVudGVyMg=="}, "stringData": {"q": "hunter2!"}},
+        {"kind": "ConfigMap", "data": {"password": "hunter2hunter2"}},
+        {"kind": "NetworkPolicy", "spec": {"ingress": [{}]}},
+        {"kind": "KubeletConfiguration", "authentication": {"anonymous": {"enabled": True}}, "authorization": {"mode": "x"}},
+    )
+
+    def variants(self, node):
+        """The document with each value in turn replaced by one of another type."""
+        for junk in ("oops", 5, True, None, ["oops"], [["x"]], {"x": {"y": "z"}}):
+            yield junk
+        for key in node if isinstance(node, dict) else range(len(node)) if isinstance(node, list) else ():
+            for v in self.variants(node[key]):
+                copy = dict(node) if isinstance(node, dict) else list(node)
+                copy[key] = v
+                yield copy
+
+    def test_no_rule_fails_whatever_type_a_field_has(self):
+        import yaml
+        failed = {}
+        for doc in (self.WORKLOAD, *self.OTHERS):
+            for v in self.variants({"apiVersion": "v1", **doc}):
+                src = yaml.safe_dump(v)
+                for f in run_rules("x.yaml", src, K8S):
+                    if f.rule_id == "ACR-INTERNAL":
+                        failed.setdefault(f.title, src)
+        self.assertEqual(failed, {})
+
+    def test_an_impossible_date_or_a_bare_equals_sign_does_not_hide_the_rest_of_the_file(self):
+        secret = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\ndata:\n  p: aHVudGVyMg==\n"
+        for value in ("2026-13-45", "="):
+            src = f"apiVersion: v1\nkind: ConfigMap\ndata:\n  v: {value}\n---\n" + secret
+            self.assertEqual(ids("x.yaml", src, K8S), ["ACR-K8S-011"], value)
