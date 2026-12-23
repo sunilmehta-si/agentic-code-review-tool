@@ -233,3 +233,26 @@ class WrongValueTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()), mock.patch("agentic_code_review.scanners.tools.ALL_SCANNERS", [fake]):
                 self.assertEqual(main(["review", "--root", str(root)]), 0)
             self.assertEqual(ran, want, body)
+
+    def test_a_broken_config_or_a_missing_root_is_a_clean_error_in_every_command(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        from agentic_code_review.cli import main
+        bad = git_repo({".acr.yml": "severity: [a]\n"})
+        missing = str(bad / "no-such-folder")
+        for argv in (["review", "--root", str(bad), "--all"], ["baseline", "--root", str(bad)], ["rules", "--root", str(bad)],
+                     ["review", "--root", missing, "--all"], ["baseline", "--root", missing], ["init", "--root", missing],
+                     ["review", "--root", str(bad / ".acr.yml"), "--all"], ["review", "--root", str(bad), "--base", ""]):
+            with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+                self.assertEqual(main(argv), 0 if argv[0] == "rules" else 2, argv)
+            self.assertIn("acr: ", err.getvalue())
+
+    def test_a_ref_that_does_not_exist_shows_what_git_said(self):
+        import io
+        from contextlib import redirect_stderr
+
+        from agentic_code_review.cli import main
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(["review", "--root", str(git_repo({"a.py": "x\n"})), "--no-scanners", "--base", "orign/main"]), 2)
+        self.assertRegex(err.getvalue(), "acr: error: git: .*orign/main")

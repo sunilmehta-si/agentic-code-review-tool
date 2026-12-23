@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -207,6 +208,10 @@ def _cmd_review(args: argparse.Namespace) -> int:
     except ConfigError as exc:
         print(f"acr: config error: {exc}", file=sys.stderr)
         return 2
+    if args.base is not None and not args.base.strip():
+        # An unset CI variable: the clean checkout would be reviewed against HEAD, find nothing and pass.
+        print("acr: --base is empty; pass the branch to compare with, e.g. --base origin/main.", file=sys.stderr)
+        return 2
     if args.head and not args.base:
         # Without --base there is no range: the working tree would be reviewed and --head quietly ignored.
         print("acr: --head needs --base (review base...head), e.g. --base origin/main --head HEAD.", file=sys.stderr)
@@ -322,6 +327,22 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command in ("review", "baseline", "init") and not Path(args.root).is_dir():
+        # `review --all` found no files under a mistyped root and passed.
+        print(f"acr: --root {args.root} is not a directory.", file=sys.stderr)
+        return 2
+    try:
+        return _run(args)
+    except subprocess.CalledProcessError as exc:  # git, e.g. a base branch that was not fetched
+        said = (exc.stderr or "").strip().splitlines()
+        print(f"acr: error: {f'git: {said[0]}' if said else exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # surface a clean error in CI logs
+        print(f"acr: error: {exc}", file=sys.stderr)
+        return 2
+
+
+def _run(args: argparse.Namespace) -> int:
     if args.command == "rules":
         return _cmd_rules(args.format, args.root, args.category)
     if args.command == "baseline":
@@ -332,11 +353,7 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_classify(args.paths)
     if args.command == "explain":
         return _cmd_explain(args.rule_id, args.root)
-    try:
-        return _cmd_review(args)
-    except Exception as exc:  # surface a clean error in CI logs
-        print(f"acr: error: {exc}", file=sys.stderr)
-        return 2
+    return _cmd_review(args)
 
 
 if __name__ == "__main__":
