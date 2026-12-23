@@ -49,13 +49,30 @@ def _run_block_lines(lines: list[str]) -> set[int]:
     return out
 
 
+def _load(text: str) -> dict:
+    """The workflow as a mapping, or {} for a file that is not YAML."""
+    try:
+        flow = yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError, RecursionError):       # ValueError: a date that does not exist
+        return {}
+    return flow if isinstance(flow, dict) else {}
+
+
+def _starts_on(text: str, *events: str) -> bool:
+    """Whether any of `events` starts the workflow, in each form `on:` takes: one name, a list on one line or over
+    several, or a mapping. A file that does not parse is searched for a line that names the event."""
+    if triggers := _triggers(_load(text)):
+        return any(event in triggers for event in events)
+    names = "|".join(events)
+    return bool(re.search(rf"^\s*(-\s*)?({names})\s*(:|$)|^on\s*:[^\n]*\b({names})\b", text, re.M))
+
+
 @rule("ACR-GHA-001", "Privileged workflow checks out untrusted PR code", Severity.CRITICAL, "ci-cd", GHA,
       fix="Use pull_request for builds. pull_request_target, issue_comment and workflow_run run with secrets and a write "
           "token: never check out or run the PR's head there, or split the job and pass only data between them.",
       references=[HARDENING, "https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/"])
 def prt_checkout(path, text, lines):
-    if not re.search(r"^\s*(pull_request_target|issue_comment|workflow_run)\s*:|^on\s*:[^\n]*\b(pull_request_target|issue_comment|workflow_run)\b",
-                     text, re.M):
+    if not _starts_on(text, "pull_request_target", "issue_comment", "workflow_run"):
         return
     # The PR's code is reachable as its head (sha, ref, head_ref), its test merge commit (merge_commit_sha holds the
     # PR's changes merged into the base), refs/pull/N/head or /merge, or the fork itself through checkout's repository:.
@@ -214,7 +231,7 @@ def secrets_inherit(path, text, lines):
           "(from a fork, in public repositories) can run code on your machine and leave something behind for the next job.",
       references=["https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/about-self-hosted-runners#self-hosted-runner-security"])
 def self_hosted_pr(path, text, lines):
-    if not re.search(r"^\s*pull_request(_target)?\s*:|^on\s*:[^\n]*\bpull_request", text, re.M):
+    if not _starts_on(text, "pull_request", "pull_request_target"):
         return
     info = self_hosted_pr.info
     in_runs_on = False
@@ -478,8 +495,6 @@ def look_alike_action(path, text, lines):
             yield make(info, path, i, f"'{m.group(1)}/{m.group(2)}' is one edit away from '{real}/'; is that the action you meant?")
 
 
-PRIVILEGED_TRIGGER = re.compile(r"^\s*(pull_request_target|workflow_run)\s*:|^on\s*:[^\n]*\b(pull_request_target|workflow_run)\b",
-                                re.M)
 ACTOR_BOT_CHECK = re.compile(r"github\.(actor|triggering_actor)\s*==\s*['\"][\w-]+\[bot\]['\"]"
                              r"|['\"][\w-]+\[bot\]['\"]\s*==\s*github\.(actor|triggering_actor)")
 
@@ -492,7 +507,7 @@ ACTOR_BOT_CHECK = re.compile(r"github\.(actor|triggering_actor)\s*==\s*['\"][\w-
                   "https://www.synacktiv.com/en/publications/github-actions-exploitation-dependabot"])
 def actor_bot_check(path, text, lines):
     """In pull_request_target and workflow_run, a check that the actor is a bot gates a job that has secrets."""
-    if not PRIVILEGED_TRIGGER.search(text):
+    if not _starts_on(text, "pull_request_target", "workflow_run"):
         return
     yield from line_matches(actor_bot_check.info, path, lines, ACTOR_BOT_CHECK)
 

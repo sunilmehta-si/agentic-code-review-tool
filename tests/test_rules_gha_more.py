@@ -234,3 +234,25 @@ class RemoteScriptOverLines(unittest.TestCase):
               "          curl -fsSL https://get.example.com/install.sh \\\n            -o install.sh\n"
               "          sha256sum -c install.sh.sha256 && bash install.sh\n")
         self.assertEqual(ids(".github/workflows/x.yml", wf, {"github-actions"}), [])
+
+
+class TriggerForms(unittest.TestCase):
+    JOB = ("permissions: {}\njobs:\n  build:\n    if: github.actor == 'dependabot[bot]'\n    runs-on: [self-hosted]\n    steps:\n"
+           "      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n")
+    RULES = {"ACR-GHA-001", "ACR-GHA-009", "ACR-GHA-019"}
+
+    def rules(self, on):
+        return self.RULES & set(ids(WF, on + self.JOB, GHA))
+
+    def test_a_trigger_counts_however_on_is_written(self):
+        for on in ("on: pull_request_target\n", "on: [push, pull_request_target]\n", "on:\n  pull_request_target:\n",
+                   "on:\n  - push\n  - pull_request_target\n", "on:\n- pull_request_target\n", "'on': [pull_request_target]\n",
+                   "on: {pull_request_target: {types: [opened]}}\n", "on:\n  [push,\n   pull_request_target]\n"):
+            self.assertEqual(self.rules(on), self.RULES, on)
+
+    def test_the_name_elsewhere_in_the_file_is_not_a_trigger(self):
+        for on in ("on: push  # was pull_request_target\n", "on: push\nenv:\n  pull_request_target: 'no'\n"):
+            self.assertEqual(self.rules(on), set(), on)
+
+    def test_a_file_that_does_not_parse_is_still_checked(self):
+        self.assertEqual(self.rules("on:\n  - pull_request_target\nenv: {{ template }}: x\n"), self.RULES)
