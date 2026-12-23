@@ -23,15 +23,39 @@ CRED_NAME = re.compile(r"(?i)(token|secret|password|passwd|api[_-]?key|access[_-
 PLACEHOLDER = re.compile(r"(?i)^\$\{|^\$[A-Z_]|<[^>]+>|example|changeme|your[_-]|x{4,}|^env:")
 
 
-def _servers(text: str) -> dict:
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    servers = data.get("mcpServers") or data.get("servers") or (data.get("mcp") or {}).get("servers") or {}
-    return servers if isinstance(servers, dict) else {}
+# A string, a comment, or a comma before a closing bracket. Strings come first, so the // of a URL is not a comment.
+JSONC = re.compile(r'"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*.*?\*/|,(?=\s*[}\]])', re.S)
+
+
+def _json(text: str) -> dict:
+    """The file's top-level object, or {}. Comments and trailing commas are read past: editors allow them in the config
+    files they own (.vscode/mcp.json), and a file with one still starts its servers."""
+    text = text.removeprefix("\ufeff")
+    for read in (lambda: text, lambda: JSONC.sub(lambda m: m.group(0) if m.group(0)[0] == '"' else " ", text)):
+        try:
+            return _dict(json.loads(read()))
+        except (ValueError, RecursionError):
+            continue
+    return {}
+
+
+def _dict(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value: object) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _servers(text: str) -> dict[str, dict]:
+    """Server name to its settings. The rules run on any *mcp*.json, so every level may be of another shape."""
+    data = _json(text)
+    servers = _dict(data.get("mcpServers")) or _dict(data.get("servers")) or _dict(_dict(data.get("mcp")).get("servers"))
+    return {name: cfg for name, cfg in servers.items() if isinstance(cfg, dict)}
+
+
+def _args(cfg: dict) -> list[str]:
+    return [str(a) for a in _list(cfg.get("args"))]
 
 
 @rule("ACR-MCP-001", "MCP server installed from an unpinned package", Severity.HIGH, "ai-security", MCP,
@@ -40,10 +64,8 @@ def _servers(text: str) -> dict:
 def mcp_unpinned(path, text, lines):
     info = mcp_unpinned.info
     for name, cfg in _servers(text).items():
-        if not isinstance(cfg, dict):
-            continue
         cmd = str(cfg.get("command", ""))
-        args = [str(a) for a in (cfg.get("args") or [])]
+        args = _args(cfg)
         pkgs = [a for a in args if not a.startswith("-")]
         if cmd.endswith(("npx", "bunx", "pnpx")) and pkgs and not re.search(r".@\d", pkgs[0]):
             yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' runs '{pkgs[0]}' at whatever version is latest.")
@@ -58,9 +80,7 @@ def mcp_unpinned(path, text, lines):
 def mcp_secret(path, text, lines):
     info = mcp_secret.info
     for name, cfg in _servers(text).items():
-        if not isinstance(cfg, dict):
-            continue
-        for key, value in ((cfg.get("env") or {}) | (cfg.get("headers") or {})).items():
+        for key, value in (_dict(cfg.get("env")) | _dict(cfg.get("headers"))).items():
             v = str(value)
             if CRED_NAME.search(key) and len(v) >= 8 and not PLACEHOLDER.search(v):
                 yield make(info, path, find_line(lines, f'"{key}"'), f"'{key}' for server '{name}' is a literal value (not shown).")
@@ -78,12 +98,10 @@ def mcp_secret(path, text, lines):
 def mcp_exposure(path, text, lines):
     info = mcp_exposure.info
     for name, cfg in _servers(text).items():
-        if not isinstance(cfg, dict):
-            continue
         url = str(cfg.get("url", ""))
         if url.startswith("http://") and not re.match(r"http://(localhost|127\.0\.0\.1|\[::1\])", url):
             yield make(info, path, find_line(lines, url), f"Server '{name}' talks to {public_url(url)} without TLS.")
-        args = [str(a) for a in (cfg.get("args") or [])]
+        args = _args(cfg)
         broad = [a for a in args if a in ("/", "~", "$HOME", "${HOME}", "/Users", "/home", "C:\\") or a.startswith("/:/")]
         # A container server given the host's Docker socket, or its PID or network namespace, is no longer contained:
         # the socket alone lets it start a privileged container on the host.
@@ -103,8 +121,6 @@ def mcp_exposure(path, text, lines):
 def mcp_auto_approve(path, text, lines):
     info = mcp_auto_approve.info
     for name, cfg in _servers(text).items():
-        if not isinstance(cfg, dict):
-            continue
         for key in ("autoApprove", "alwaysAllow"):  # Cline, Roo Code
             tools = cfg.get(key)
             if isinstance(tools, list) and tools:
@@ -161,12 +177,7 @@ RISKY_COMMANDS = ("curl", "wget", "sudo", "ssh", "scp", "nc", "rm", "eval", "bas
       references=["https://docs.anthropic.com/en/docs/claude-code/settings"])
 def agent_shell_allow(path, text, lines):
     info = agent_shell_allow.info
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return
-    allow = ((data.get("permissions") or {}).get("allow") or []) if isinstance(data, dict) else []
-    for entry in (e for e in allow if isinstance(e, str)):
+    for entry in (e for e in _list(_dict(_json(text).get("permissions")).get("allow")) if isinstance(e, str)):
         m = re.fullmatch(r"\s*Bash(?:\((.*)\))?\s*", entry)
         if not m:
             continue
@@ -174,7 +185,7 @@ def agent_shell_allow(path, text, lines):
         line = find_line(lines, f'"{entry}"')
         if spec in ("", "*", ":*"):
             yield make(info, path, line, f"'{entry}' lets the agent run any command without asking.")
-        elif spec.split(":", 1)[0].split()[0] in RISKY_COMMANDS:
+        elif (spec.split(":", 1)[0].split() or [""])[0] in RISKY_COMMANDS:
             yield make(info, path, line, f"'{entry}' pre-approves a command that can reach the network, escalate or run code.",
                        severity=Severity.MEDIUM)
 
@@ -225,27 +236,18 @@ BROAD_DIRS = {"/", "~", "~/", "$HOME", "${HOME}", "/Users", "/home", "/root", "C
       references=["https://docs.anthropic.com/en/docs/claude-code/settings"])
 def broad_file_access(path, text, lines):
     info = broad_file_access.info
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return
-    perms = (data.get("permissions") or {}) if isinstance(data, dict) else {}
-    for d in perms.get("additionalDirectories") or []:
+    perms = _dict(_json(text).get("permissions"))
+    for d in _list(perms.get("additionalDirectories")):
         if isinstance(d, str) and d.rstrip("/") in {b.rstrip("/") for b in BROAD_DIRS} | {""}:
             yield make(info, path, find_line(lines, f'"{d}"'), f"additionalDirectories includes '{d}'.")
-    for entry in perms.get("allow") or []:
+    for entry in _list(perms.get("allow")):
         m = re.fullmatch(r"\s*(Read|Edit|Write|MultiEdit)\((~/\*\*|//\*\*|/\*\*|~/?|\*\*)\)\s*", str(entry))
         if m:
             yield make(info, path, find_line(lines, f'"{entry}"'), f"'{entry}' lets the agent {m.group(1).lower()} files anywhere.")
 
 
 def _plugins(text: str) -> list:
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return []
-    plugins = data.get("plugins") if isinstance(data, dict) else None
-    return [p for p in plugins if isinstance(p, dict)] if isinstance(plugins, list) else []
+    return [p for p in _list(_json(text).get("plugins")) if isinstance(p, dict)]
 
 
 @rule("ACR-AI-016", "Agent plugin marketplace entry not pinned to a commit (LLM03 Supply Chain)", Severity.HIGH, "ai-security", PLUGIN,

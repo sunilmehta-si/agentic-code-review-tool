@@ -11,6 +11,25 @@ def details(args):
     return [f.detail for f in run_rules(".mcp.json", cfg, MCP) if f.rule_id == "ACR-MCP-003"]
 
 
+def rule_ids(path, text, kinds):
+    return {f.rule_id for f in run_rules(path, text, kinds)}
+
+
+class ConfigShapes(unittest.TestCase):
+    def test_comments_and_trailing_commas_do_not_hide_the_servers(self):
+        cfg = ('{\n  // shared by the team\n  "servers": {\n    "docs": {  /* https://mcp.corp */\n      "command": "npx",\n'
+               '      "args": ["-y", "docs-mcp", "--base", "https://docs.corp//x"],\n    },\n  },\n}\n')
+        self.assertEqual([(f.rule_id, f.line) for f in run_rules(".vscode/mcp.json", cfg, MCP)], [("ACR-MCP-001", 4)])
+
+    def test_a_file_of_another_shape_is_read_without_failing(self):
+        for cfg in ({"mcp": ["a"]}, {"mcpServers": ["a"]}, {"servers": {"a": "npx", "b": None}},
+                    {"mcpServers": {"a": {"command": "x", "args": 5, "env": ["TOKEN=x"], "headers": "none"}}}):
+            self.assertEqual(rule_ids("mcp-results.json", json.dumps(cfg), MCP), set(), cfg)
+        for permissions in (["Read"], {"allow": True}, {"allow": ["Bash(:x)"], "additionalDirectories": 1}, "all"):
+            self.assertEqual(rule_ids(".claude/settings.json", json.dumps({"permissions": permissions}), {"agent-settings"}),
+                             set(), permissions)
+
+
 class McpHostAccess(unittest.TestCase):
     IMAGE = "ghcr.io/github/github-mcp-server@sha256:" + "a" * 64
 
