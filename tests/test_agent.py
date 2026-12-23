@@ -367,3 +367,31 @@ class AnswerChecksTests(unittest.TestCase):
             self.assertEqual(self.answer(dismiss(i)), [None, None], i)
         self.assertEqual(self.answer(dismiss(1), max_findings=1), [None, None])  # finding 1 was over the cap
         self.assertEqual(self.answer(dismiss("1")), [None, "false_positive"])
+
+    def test_entries_of_the_wrong_shape_are_dropped_and_the_rest_kept(self):
+        good = {"path": "Dockerfile", "line": 2, "severity": "high", "category": "nonsense", "title": "kept", "explanation": "", "fix": ""}
+        self.answer({"verdicts": None, "new_findings": [None, "x", {**good, "line": "two"}, {**good, "line": None}, good], "summary": None})
+        self.assertEqual([(f.title, f.category) for f in self.result.findings if f.tool == "agent"], [("kept", "other")])
+        self.assertEqual((self.result.ai_error, self.result.ai_summary), ("", ""))
+        self.answer({"verdicts": ["x", {"id": 0, "verdict": "confirmed", "explanation": "e", "fix": ""}], "new_findings": None})
+        self.assertEqual(self.result.findings[0].ai_verdict, "confirmed")
+
+    def test_any_failure_of_the_ai_step_leaves_the_review(self):
+        class Broken:
+            def review(self, message, tools):
+                raise json.JSONDecodeError("Expecting value", "<html>", 0)
+        apply_ai(self.result, self.root, Broken())
+        self.assertEqual(len(self.result.findings), 2)
+        self.assertIn("Expecting value", self.result.ai_error)
+
+    def test_a_tool_call_that_cannot_run_is_an_answer_to_the_model(self):
+        import subprocess
+        from unittest import mock
+        tools = RepoTools(self.root, {})
+        for args in ({"path": "n" * 5000, "start_line": 1, "end_line": 1}, {"path": "README.md", "start_line": float("inf"), "end_line": 1}):
+            self.assertIsInstance(tools.call("read_file", args)[0], str)
+        with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 30)):
+            self.assertTrue(tools.call("search_repo", {"pattern": "(a+)+b"})[1])
+
+    def test_a_fence_on_one_line(self):
+        self.assertEqual(parse_result('```json {"summary": "s"} ```')["summary"], "s")

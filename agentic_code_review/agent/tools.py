@@ -112,9 +112,11 @@ class RepoTools:
             if name == "list_changed_files":
                 return json.dumps({p: sorted(k) for p, k in sorted(self.changed.items())}), False
             return f"Unknown tool: {name}", True
-        except (KeyError, ValueError, TypeError) as exc:
+        except (KeyError, ValueError, TypeError, OverflowError) as exc:
             return f"Invalid arguments for {name}: {exc}", True
-        except PermissionError as exc:
+        except subprocess.TimeoutExpired:
+            return "The search took too long; use a simpler pattern.", True
+        except OSError as exc:  # a refusal (PermissionError), an unreadable file, a name too long
             return str(exc), True
 
     # -- tools ------------------------------------------------------------------------
