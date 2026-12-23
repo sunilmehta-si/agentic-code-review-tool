@@ -4,8 +4,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from .. import diff as diff_mod
-from ..engine import ReviewResult
-from ..models import CATEGORIES, Finding, Severity
+from ..engine import ReviewResult, order
+from ..models import CATEGORIES, Finding, Severity, fingerprint
+from ..rules.base import suppressed
 from .review import AgentError, build_user_message
 from .tools import RepoTools, hide_secret_files
 
@@ -78,11 +79,18 @@ def apply_ai(result: ReviewResult, root: Path, reviewer, base: str | None = None
         changed = result.files.get(path)
         if not changed or not changed.touches(line):
             continue  # the agent may only add findings on lines this PR changes
-        result.findings.append(Finding(rule_id="ACR-AGENT", title=str(n.get("title", "Issue found by the AI reviewer"))[:200],
-                                       severity=Severity.parse(n.get("severity"), Severity.MEDIUM), path=path, line=line,
-                                       tool="agent", category=n.get("category") if n.get("category") in CATEGORIES else "other", ai_verdict="confirmed",
-                                       ai_explanation=str(n.get("explanation") or "")[:1500], ai_fix=str(n.get("fix") or "")[:3000]))
-    result.findings.sort(key=lambda f: (-f.severity, f.path, f.line, f.rule_id))
+        category = n.get("category") if n.get("category") in CATEGORIES else "other"
+        found = Finding(rule_id="ACR-AGENT", title=str(n.get("title", "Issue found by the AI reviewer"))[:200],
+                        severity=Severity.parse(n.get("severity"), Severity.MEDIUM), path=path, line=line, tool="agent",
+                        category=category, ai_verdict="confirmed", ai_explanation=str(n.get("explanation") or "")[:1500],
+                        ai_fix=str(n.get("fix") or "")[:3000])
+        lines = result.file_lines.get(path) or []
+        if suppressed(lines, found):  # acr:ignore silences the line for the reviewer too
+            continue
+        # Without a fingerprint its inline comment was posted again on every push.
+        found.fingerprint = fingerprint(found.rule_id, path, lines[line - 1] if 0 < line <= len(lines) else "")
+        result.findings.append(found)
+    result.findings.sort(key=order)
     result.ai_summary = str(data.get("summary") or "")[:2000] if isinstance(data, dict) else ""
     result.ai_usage = dict(getattr(reviewer, "usage", {}) or {})
     return result

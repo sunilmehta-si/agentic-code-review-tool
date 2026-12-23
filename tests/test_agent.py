@@ -395,3 +395,34 @@ class AnswerChecksTests(unittest.TestCase):
 
     def test_a_fence_on_one_line(self):
         self.assertEqual(parse_result('```json {"summary": "s"} ```')["summary"], "s")
+
+
+class AgentFindingPolicyTests(unittest.TestCase):
+    """What the AI reviewer adds obeys the same markers and settings as every other finding."""
+
+    def run_cli(self, *extra, config=""):
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+
+        from agentic_code_review.cli import main
+        root = git_repo({"README.md": "x\n", ".acr.yml": config or "{}\n"})
+        (root / "a.py").write_text("x = 1\ny = 2  # acr:ignore\nz = 3\n")
+        new = [{"path": "a.py", "line": n, "severity": s, "category": "other", "title": f"line {n}", "explanation": "", "fix": ""}
+               for n, s in ((1, "medium"), (2, "high"), (3, "low"))]
+        fake = NS(review=lambda message, tools: {"verdicts": [], "new_findings": new, "summary": ""})
+        with redirect_stdout(io.StringIO()) as out, mock.patch("agentic_code_review.agent.run.make_reviewer", return_value=fake):
+            main(["review", "--root", str(root), "--no-scanners", "--ai", "claude", "--format", "json", *extra])
+        return json.loads(out.getvalue())["findings"]
+
+    def test_ignore_marker_floor_disable_and_severity(self):
+        self.assertEqual([f["title"] for f in self.run_cli()], ["line 1", "line 3"])
+        self.assertEqual([f["title"] for f in self.run_cli("--min-severity", "medium")], ["line 1"])
+        self.assertEqual(self.run_cli(config="disable: [ACR-AGENT]\n"), [])
+        self.assertEqual({f["severity"] for f in self.run_cli(config="severity: {ACR-AGENT: high}\n")}, {"high"})
+
+    def test_it_has_a_fingerprint_so_a_later_push_does_not_repeat_its_comment(self):
+        prints = [f["fingerprint"] for f in self.run_cli()]
+        self.assertEqual(len(set(prints)), 2)
+        self.assertTrue(all(prints))
+        self.assertEqual(prints, [f["fingerprint"] for f in self.run_cli()])

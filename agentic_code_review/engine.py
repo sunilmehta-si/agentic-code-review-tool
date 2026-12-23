@@ -44,6 +44,7 @@ class ReviewResult:
     below_floor: int = 0                                # findings dropped by --min-severity
     ai_unverified: int = 0                              # findings over --ai-max-findings, not sent to the model
     timings: dict[str, float] = field(default_factory=dict)   # seconds: "rules", "scanner:<name>"
+    file_lines: dict[str, list[str]] = field(default_factory=dict)   # the text that was reviewed, for the AI layer
 
     def counts(self) -> dict[str, int]:
         out = {s.label(): 0 for s in sorted(Severity, reverse=True)}
@@ -72,6 +73,21 @@ def _override(rule_id: str, overrides: dict[str, Severity]) -> Severity | None:
 
 def _is_lock(path: str) -> bool:
     return path.rsplit("/", 1)[-1].lower() in LOCKFILES
+
+
+def apply_policy(findings: list[Finding], disable: tuple[str, ...], overrides: dict[str, Severity]) -> list[Finding]:
+    """Repository policy: drop disabled rules (ids or globs) and apply per-rule severity overrides."""
+    findings = [f for f in findings if not any(fnmatch.fnmatch(f.rule_id, pat) for pat in disable)]
+    for f in findings:
+        level = _override(f.rule_id, overrides)
+        if level is not None:
+            f.severity = level
+    return findings
+
+
+def order(f: Finding) -> tuple:
+    """Sort key of every report: most severe first."""
+    return (-f.severity, f.path, f.line, f.rule_id)
 
 
 def _excluded(path: str, extra: tuple[str, ...]) -> bool:
@@ -133,7 +149,7 @@ def dedupe(findings: list[Finding]) -> list[Finding]:
                 twin.detail = (twin.detail + f" Also reported by {f.tool} ({f.rule_id}).").strip()
             continue
         out.append(f)
-    return sorted(out, key=lambda f: (-f.severity, f.path, f.line, f.rule_id))
+    return sorted(out, key=order)
 
 
 def review(root: Path, base: str | None = None, head: str | None = None, full: bool = False,
@@ -198,13 +214,7 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
                 findings.extend(f for f in found if not _suppressed(file_lines, f))
                 ran.append(scanner.name)
 
-    # Repository policy: drop disabled rules (ids or globs) and apply per-rule severity overrides.
-    if disable:
-        findings = [f for f in findings if not any(fnmatch.fnmatch(f.rule_id, pat) for pat in disable)]
-    for f in findings:
-        level = _override(f.rule_id, severity_overrides or {})
-        if level is not None:
-            f.severity = level
+    findings = apply_policy(findings, disable, severity_overrides or {})
 
     # Keep only findings on lines this change touches (every line counts in full mode).
     kept = [f for f in findings if f.path in files and files[f.path].touches(f.line, f.end_line)]
@@ -212,4 +222,4 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
         lines = file_lines.get(f.path) or []
         f.fingerprint = fingerprint(f.rule_id, f.path, lines[f.line - 1] if 0 < f.line <= len(lines) else "")
     return ReviewResult(findings=dedupe(kept), files=files, file_kinds=file_kinds, scanners_run=ran, scanners_missing=missing, scanners_failed=failed, timings=timings,
-                        skipped=skipped)
+                        skipped=skipped, file_lines=file_lines)

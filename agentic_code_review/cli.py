@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, report
-from .engine import review
+from .engine import ReviewResult, apply_policy, order, review
 from .models import CATEGORIES, Severity
 from .rules import base as rules_base
 
@@ -191,6 +191,15 @@ def _cmd_classify(paths: list[str]) -> int:
     return status
 
 
+def _drop_below(result: ReviewResult, floor: str | None) -> None:
+    """Leave out findings below --min-severity and count them."""
+    if floor:
+        level = Severity.parse(floor)
+        kept = [f for f in result.findings if f.severity >= level]
+        result.below_floor += len(result.findings) - len(kept)
+        result.findings = kept
+
+
 def _cmd_review(args: argparse.Namespace) -> int:
     from .config import ConfigError, load
     try:
@@ -227,10 +236,7 @@ def _cmd_review(args: argparse.Namespace) -> int:
         for name, secs in sorted(result.timings.items(), key=lambda kv: -kv[1]):
             print(f"acr: {name:<24} {secs * 1000:8.0f} ms", file=sys.stderr)
     floor = args.min_severity or cfg.min_severity
-    if floor:  # applied before the AI step so it never spends tokens on findings nobody will see
-        level = Severity.parse(floor)
-        kept = [f for f in result.findings if f.severity >= level]
-        result.below_floor, result.findings = len(result.findings) - len(kept), kept
+    _drop_below(result, floor)  # before the AI step, so it never spends tokens on findings nobody will see
     if args.ai_dry_run:
         from .agent.review import SYSTEM_PROMPT
         from .agent.run import build_request
@@ -248,6 +254,9 @@ def _cmd_review(args: argparse.Namespace) -> int:
         else:
             apply_ai(result, Path(args.root).resolve(), reviewer, base=args.base, head=args.head, full=args.full,
                      staged=args.staged, diff_text=diff_text, max_findings=args.ai_max_findings)
+            # The findings the reviewer added are under the same policy as the rest.
+            result.findings = sorted(apply_policy(result.findings, tuple(cfg.disable), cfg.severity), key=order)
+            _drop_below(result, floor)
         if result.ai_error:
             print(f"acr: AI review skipped: {result.ai_error}", file=sys.stderr)
     threshold = FAIL_LEVELS.get(args.fail_on)
