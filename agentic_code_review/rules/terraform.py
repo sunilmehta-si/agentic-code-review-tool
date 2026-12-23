@@ -11,7 +11,9 @@ from .base import LINE_FILTERS, line_matches, make, rule
 
 TF = ["terraform"]
 SENSITIVE_PORTS = {22, 3389, 3306, 5432, 1433, 27017, 6379, 9200, 5601, 2375, 2376, 6443, 10250}
-OPEN_CIDR = re.compile(r"""(cidr_blocks|ipv6_cidr_blocks|source_ranges|source_address_prefix(es)?|cidr_ipv4)\s*=\s*\[?\s*["'](0\.0\.0\.0/0|::/0|\*|Internet)["']""")
+# Where a rule's sources are listed, up to the end of the list, which terraform fmt often puts one item to a line.
+SOURCES = re.compile(r"(cidr_blocks|source_ranges|source_address_prefix(es)?|cidr_ipv[46])\s*=\s*(?P<value>\[[^\]]*|[^\n]*)")
+ANYWHERE = re.compile(r'"(0\.0\.0\.0/0|::/0|\*|Internet)"')
 
 
 STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
@@ -78,26 +80,31 @@ def _blocks(lines: list[str]):
             start = None
 
 
+def _open_sources(unit: str) -> list[int]:
+    """The lines of `unit`, counted from 0, on which it names the whole internet as a source."""
+    at = [m.start("value") + a.start() for m in SOURCES.finditer(unit) for a in ANYWHERE.finditer(m.group("value"))]
+    return sorted({unit.count("\n", 0, pos) for pos in at})
+
+
 def _ports(block: str) -> set[int]:
     ports: set[int] = set()
-    for a, b in re.findall(r"from_port\s*=\s*(\d+)[\s\S]*?to_port\s*=\s*(\d+)", block):
-        lo, hi = int(a), int(b)
-        ports.update(range(lo, min(hi, 65535) + 1) if hi - lo < 70000 else [])
-    for spec in re.findall(r'destination_port_ranges?\s*=\s*\[?([^\]\n]+)', block):
-        for part in re.findall(r'"([\d*\-]+)"', spec):
-            if part == "*":
-                ports.update(range(0, 65536))
-            elif "-" in part:
-                lo, hi = map(int, part.split("-"))
-                ports.update(range(lo, hi + 1))
-            elif part.isdigit():
-                ports.add(int(part))
-    for p in re.findall(r'ports\s*=\s*\[([^\]]+)\]', block):
-        ports.update(int(x) for x in re.findall(r'"(\d+)"', p))
+
+    def add(lo: str, hi: str):
+        ports.update(range(max(int(lo), 0), min(int(hi), 65535) + 1))
+
+    # Either may be written first, and -1 (ICMP) is no port.
+    for lo, hi in zip(re.findall(r'\bfrom_port\s*=\s*"?(-?\d+)', block), re.findall(r'\bto_port\s*=\s*"?(-?\d+)', block)):
+        add(lo, hi)
+    for spec in re.findall(r"destination_port_ranges?\s*=\s*(\[[^\]]*|[^\n]*)", block):
+        for lo, hi in re.findall(r'"(\*|\d+)(?:-(\d+))?"', spec):
+            add("0" if lo == "*" else lo, "65535" if lo == "*" else hi or lo)
+    for spec in re.findall(r"\bports\s*=\s*\[([^\]]*)", block):          # GCP: "22" or "8000-9000"
+        for lo, hi in re.findall(r'"(\d+)(?:-(\d+))?"', spec):
+            add(lo, hi or lo)
     return ports
 
 
-ALL_PORTS = re.compile(r'\b(ip_)?protocol\s*=\s*"(-1|all)"', re.I)  # AWS "-1" / GCP "all": every port, every protocol
+ALL_PORTS = re.compile(r'\b(ip_)?protocol\s*=\s*("(-1|all)"|-1\b)', re.I)  # AWS -1 / GCP "all": every port, every protocol
 
 
 def _nested(lines: list[str], start: int, end: int, name: str):
@@ -119,22 +126,23 @@ def _nested(lines: list[str], start: int, end: int, name: str):
       fix="Restrict the source to known CIDRs, a bastion, or a private endpoint/VPN. Never expose SSH, RDP, databases or the Kubernetes API to 0.0.0.0/0.")
 def open_ingress(path, text, lines):
     info = open_ingress.info
+    code, _heredoc = _code(lines)
     for start, end, header in _blocks(lines):
         if not re.search(r"security_group|firewall|network_security|nsg|security_rule", header, re.I):
             continue
-        block = "\n".join(lines[start - 1:end])
+        block = "\n".join(code[start - 1:end])
         if re.search(r'(type|direction)\s*=\s*"(egress|Outbound)"', block, re.I) or "egress_rule" in header:
             continue
         # Inline ingress blocks are judged one by one, so an open egress block never counts against them.
         units = list(_nested(lines, start, end, "ingress")) or [(start, end)]
         for s, e in units:
-            unit = "\n".join(lines[s - 1:e])
+            unit = "\n".join(code[s - 1:e])
             exposed = SENSITIVE_PORTS if ALL_PORTS.search(unit) else _ports(unit) & SENSITIVE_PORTS
             if not exposed:
                 continue
             what = "Every port is" if ALL_PORTS.search(unit) else f"Ports {sorted(exposed)[:6]} are"
-            for i in range(s, e + 1):
-                if OPEN_CIDR.search(lines[i - 1]) and not (units == [(start, end)] and _in_egress(lines, start, end, i)):
+            for i in (s + n for n in _open_sources(unit)):
+                if not (units == [(start, end)] and _in_egress(lines, start, end, i)):
                     yield make(info, path, i, f"{what} reachable from anywhere.")
 
 

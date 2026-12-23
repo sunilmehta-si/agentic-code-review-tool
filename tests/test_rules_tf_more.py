@@ -60,3 +60,39 @@ class BlocksAndComments(unittest.TestCase):
         self.assertEqual(found(src, "ACR-TF-002"), [])
         src = 'resource "aws_db_instance" "x" {\n  /* for the demo */ publicly_accessible = true\n}\n'
         self.assertEqual(found(src, "ACR-TF-002"), [(2, "")])
+
+
+class OpenIngress(unittest.TestCase):
+    def rule(self, cidr, ports="    from_port = 22\n    to_port   = 22\n", protocol='"tcp"'):
+        return ('resource "aws_security_group" "x" {\n  ingress {\n' + ports + f"    protocol = {protocol}\n    {cidr}\n" + "  }\n}\n")
+
+    def lines(self, src):
+        return [line for line, _ in found(src, "ACR-TF-001")]
+
+    def test_the_whole_internet_anywhere_in_the_list(self):
+        self.assertEqual(self.lines(self.rule('cidr_blocks = ["10.0.0.0/8", "0.0.0.0/0"]')), [6])
+        self.assertEqual(self.lines(self.rule('cidr_blocks = [\n      "10.0.0.0/8", # vpn\n      "0.0.0.0/0",\n    ]')), [8])
+        self.assertEqual(self.lines(self.rule('cidr_blocks = [\n      "10.0.0.0/8",\n      # "0.0.0.0/0",\n    ]')), [])
+        self.assertEqual(self.lines(self.rule('cidr_blocks = var.vpn\n    description = "not 0.0.0.0/0"')), [])
+
+    def test_the_other_ways_to_write_the_port_and_the_protocol(self):
+        everyone = 'cidr_blocks = ["0.0.0.0/0"]'
+        self.assertEqual(self.lines(self.rule(everyone, "    from_port = 0\n    to_port = 0\n", "-1")), [6])
+        self.assertEqual(self.lines(self.rule(everyone, "    to_port = 22\n    from_port = 20\n")), [6])
+        self.assertEqual(self.lines(self.rule(everyone, "    from_port = -1\n    to_port = -1\n", '"icmp"')), [])
+        self.assertEqual(self.lines(self.rule(everyone, "    from_port = 443\n    to_port = 443\n")), [])
+
+    def test_the_ipv6_attribute_of_the_standalone_rule(self):
+        src = ('resource "aws_vpc_security_group_ingress_rule" "x" {\n  cidr_ipv6 = "::/0"\n  from_port = 22\n  to_port = 22\n'
+               '  ip_protocol = "tcp"\n}\n')
+        self.assertEqual(self.lines(src), [2])
+
+    def test_port_ranges_on_gcp_and_port_lists_on_azure(self):
+        gcp = ('resource "google_compute_firewall" "x" {\n  allow {\n    protocol = "tcp"\n    ports = ["80", "3000-4000"]\n  }\n'
+               '  source_ranges = ["0.0.0.0/0"]\n}\n')
+        self.assertEqual(self.lines(gcp), [6])
+        self.assertEqual(self.lines(gcp.replace("3000-4000", "8000-9000")), [])
+        azure = ('resource "azurerm_network_security_rule" "x" {\n  direction = "Inbound"\n  access = "Allow"\n'
+                 '  destination_port_ranges = [\n    "443",\n    "22",\n  ]\n  source_address_prefix = "*"\n}\n')
+        self.assertEqual(self.lines(azure), [8])
+        self.assertEqual(self.lines(azure.replace('"22"', '"-"')), [])
