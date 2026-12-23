@@ -106,6 +106,18 @@ class InstallOptionValues(unittest.TestCase):
                     "npm install -g --prefix tools typescript@5.9.3"):
             self.assertNotIn("ACR-DOCKER-012", ids("Dockerfile", f"FROM python:3.13-slim\nRUN {cmd}\nUSER 10001\n", DF), cmd)
 
+    def test_a_redirection_or_a_variable_is_not_a_loose_package(self):
+        for cmd in ("pip install flask==3.1.2 > /dev/null 2>&1", "pip install -q flask==3.1.2 2>/tmp/err >>/tmp/log",
+                    "npm install -g pnpm@${PNPM_VERSION}", "npm i -g @scope/tool@$V", "pip install --no-cache-dir ${PACKAGES}",
+                    "pip install \"$TORCH_WHEEL\""):
+            self.assertNotIn("ACR-DOCKER-012", ids("Dockerfile", f"FROM python:3.13-slim\nRUN {cmd}\nUSER 10001\n", DF), cmd)
+
+    def test_a_scoped_npm_package_without_a_version(self):
+        for cmd, loose in (("npm install -g @anthropic-ai/claude-code", True), ("npm install -g @scope/tool@latest", True),
+                           ("npm install -g @scope/tool@1.2.3", False), ("npm install -g build/tool", False),
+                           ("pip install 'flask>=3' > /dev/null", True)):
+            self.assertEqual("ACR-DOCKER-012" in ids("Dockerfile", f"FROM node:22.1\nRUN {cmd}\nUSER 10001\n", DF), loose, cmd)
+
     def test_a_loose_package_after_an_option_value_is_still_reported(self):
         f = ids("Dockerfile", "FROM python:3.13-slim\nRUN pip install --target vendor requests\nUSER 10001\n", DF)
         self.assertIn("ACR-DOCKER-012", f)

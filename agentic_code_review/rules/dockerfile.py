@@ -276,6 +276,9 @@ OPTIONS_WITH_VALUES = {"-t", "--target", "--platform", "--python-version", "--im
                        "--registry", "--cache", "--loglevel", "--omit", "--include"}
 
 
+NPM_SCOPED = re.compile(r"@[\w.-]+/[\w.-]+(@\S+)?")      # @scope/package, not a path
+
+
 UNPINNED_INSTALL = re.compile(
     r"\bpip3?\s+install\b(?P<pip>[^&|;]*)|\bnpm\s+(install|i|add)\s+(-g|--global)\b(?P<npm>[^&|;]*)|\bgo\s+install\s+(?P<go>\S+@(latest|main|master))")
 
@@ -293,17 +296,19 @@ def unpinned_install(path, text, lines):
             if m.group("go"):
                 loose_all.append(f"'{m.group('go')}' moves with the branch")
                 continue
-            args = (m.group("pip") or m.group("npm") or "").split()
+            # Without redirections: `> /dev/null 2>&1` is the shell's (">=1.0" inside a quoted requirement is not one).
+            args = re.sub(r"(?<!\S)\d*>>?(?!=)\s*\S*", " ", m.group("pip") or m.group("npm") or "").split()
             # The word after an option that takes a value is that value, not a package: --only-binary :all:,
             # --target vendor, --platform manylinux2014_x86_64, npm's --prefix.
             values = {i + 1 for i, a in enumerate(args) if a in OPTIONS_WITH_VALUES}
             # a local path (".", "..", ".[claude]", "./pkg") is the image's own code, pinned by the build context
-            pkgs = [a for i, a in enumerate(args) if i not in values and not a.strip("\"'").startswith(("-", "."))
-                    and a not in ("install",) and "/" not in a]
+            # and a package or version from a variable ("$PKGS", pnpm@${PNPM_VERSION}) is pinned, or not, where it is set.
+            pkgs = [a for i, a in enumerate(args) if i not in values and not a.strip("\"'").startswith(("-", ".", "$"))
+                    and a not in ("install",) and ("/" not in a or NPM_SCOPED.fullmatch(a.strip("\"'")))]
             # -r/-c files, -e ., URLs and local paths are pinned elsewhere or deliberate; a bare name is the problem
             if any(a in ("-r", "--requirement", "-c", "--constraint", "-e", "--editable") for a in args) or not pkgs:
                 continue
-            loose = [p for p in pkgs if not re.search(r"==|@\d|@v\d|@\^|@~|@[0-9a-f]{7,}", p) and not p.endswith((".whl", ".tar.gz", ".tgz"))]
+            loose = [p for p in pkgs if not re.search(r"==|@\d|@v\d|@v?\$|@\^|@~|@[0-9a-f]{7,}", p) and not p.endswith((".whl", ".tar.gz", ".tgz"))]
             loose_all += [f"'{p}' has a range, not an exact version" if re.search(r"[<>~!]=?", p) else f"'{p}' has no version"
                           for p in loose]
         if loose_all and not any(ignored(l, info.rule_id) for l in lines[line_no - 1:end]):
