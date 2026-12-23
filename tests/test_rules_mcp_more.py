@@ -30,6 +30,26 @@ class ConfigShapes(unittest.TestCase):
                              set(), permissions)
 
 
+class McpPackagePins(unittest.TestCase):
+    def details(self, command, *args):
+        cfg = json.dumps({"mcpServers": {"s": {"command": command, "args": list(args)}}})
+        return [f.detail for f in run_rules(".mcp.json", cfg, MCP) if f.rule_id == "ACR-MCP-001"]
+
+    def test_uvx_accepts_an_at_version_and_a_git_commit_as_pins(self):
+        for args in (["mcp-server-fetch@2026.11.25"], ["mcp-server-fetch==2026.11.25"],
+                     ["--from", "git+https://github.com/org/mcp@" + "a" * 40, "mcp"]):
+            self.assertEqual(self.details("uvx", *args), [], args)
+        for args in (["mcp-server-fetch"], ["mcp-server-fetch@latest"], ["--from", "git+https://github.com/org/mcp@main", "mcp"]):
+            self.assertEqual(len(self.details("uvx", *args)), 1, args)
+        self.assertEqual(self.details("pipx", "run", "mcp-server-fetch"), ["Server 's' runs 'mcp-server-fetch' unpinned."])
+
+    def test_npx_started_through_the_windows_shell(self):
+        for command, args in (("cmd", ["/c", "npx", "-y", "docs-mcp"]), ("C:\\Windows\\System32\\cmd.exe", ["/C", "npx", "docs-mcp"]),
+                              ("npx.cmd", ["-y", "docs-mcp"])):
+            self.assertEqual(self.details(command, *args), ["Server 's' runs 'docs-mcp' at whatever version is latest."], command)
+        self.assertEqual(self.details("cmd", "/c", "npx", "-y", "docs-mcp@1.4.0"), [])
+
+
 class McpHostAccess(unittest.TestCase):
     IMAGE = "ghcr.io/github/github-mcp-server@sha256:" + "a" * 64
 

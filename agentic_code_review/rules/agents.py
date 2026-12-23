@@ -66,11 +66,20 @@ def mcp_unpinned(path, text, lines):
     for name, cfg in _servers(text).items():
         cmd = str(cfg.get("command", ""))
         args = _args(cfg)
+        # Windows starts npx through the shell: "command": "cmd", "args": ["/c", "npx", "-y", ...]
+        if re.search(r"(?i)\bcmd(\.exe)?$", cmd) and len(args) > 1 and args[0].lower() == "/c":
+            cmd, args = args[1], args[2:]
+        cmd = re.sub(r"(?i)\.(exe|cmd)$", "", cmd)
         pkgs = [a for a in args if not a.startswith("-")]
+        if cmd.endswith("pipx") and pkgs[:1] == ["run"]:
+            pkgs = pkgs[1:]
         if cmd.endswith(("npx", "bunx", "pnpx")) and pkgs and not re.search(r".@\d", pkgs[0]):
-            yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' runs '{pkgs[0]}' at whatever version is latest.")
-        if cmd.endswith(("uvx", "pipx")) and pkgs and "==" not in " ".join(args):
-            yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' runs '{pkgs[0]}' unpinned.")
+            yield make(info, path, find_line(lines, f'"{name}"'),
+                       f"Server '{name}' runs '{public_url(pkgs[0])}' at whatever version is latest.")
+        # uvx takes pkg@1.2.3 as well as pkg==1.2.3, and a git source at a commit
+        if cmd.endswith(("uvx", "pipx")) and pkgs and "==" not in " ".join(args) and \
+                not any(re.search(r"^[\w.\[\],-]+@\d|^git\+\S+@[0-9a-f]{40}\b", a) for a in pkgs):
+            yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' runs '{public_url(pkgs[0])}' unpinned.")
         if cmd == "docker" and any(re.match(r"^[\w./-]+(:latest)?$", a) and "/" in a for a in pkgs) and not any("@sha256:" in a for a in args):
             yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' runs a container image without a digest.")
 
