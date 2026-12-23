@@ -60,6 +60,15 @@ def _args(cfg: dict) -> list[str]:
     return [str(a) for a in _list(cfg.get("args"))]
 
 
+def _url(cfg: dict) -> str:
+    """A remote server's address: url in most clients, httpUrl in Gemini CLI, serverUrl in Windsurf."""
+    return str(cfg.get("url") or cfg.get("httpUrl") or cfg.get("serverUrl") or "")
+
+
+# This machine, as a whole host name: http://localhost.example.com is somewhere else.
+THIS_MACHINE = re.compile(r"(?i)http://(localhost|127\.\d+\.\d+\.\d+|\[::1\])([:/?#]|$)")
+
+
 def _setting_line(lines: list[str], server: str, key: str) -> int:
     """The line of a server's own setting. Two servers often take the same variable, so the search starts at the server."""
     at = find_line(lines, re.compile(r'"(mcpServers|servers)"\s*:'))
@@ -104,7 +113,7 @@ def mcp_secret(path, text, lines):
             if CRED_NAME.search(key) and not NOT_CRED_NAME.search(key) and len(v) >= 8 and not PLACEHOLDER.search(v):
                 yield make(info, path, _setting_line(lines, name, key), f"'{key}' for server '{name}' is a literal value (not shown).")
         # Remote servers sometimes take the key in the URL, where it also lands in proxy and server logs.
-        url = str(cfg.get("url") or cfg.get("httpUrl") or cfg.get("serverUrl") or "")
+        url = _url(cfg)
         for key, value in re.findall(r"[?&]([^=&#]+)=([^&#]*)", url):
             if CRED_NAME.search(key) and len(value) >= 8 and not PLACEHOLDER.search(value):
                 yield make(info, path, find_line(lines, f"{key}="), f"Server '{name}' has '{key}' in its URL (value not shown).")
@@ -117,8 +126,8 @@ def mcp_secret(path, text, lines):
 def mcp_exposure(path, text, lines):
     info = mcp_exposure.info
     for name, cfg in _servers(text).items():
-        url = str(cfg.get("url", ""))
-        if url.startswith("http://") and not re.match(r"http://(localhost|127\.0\.0\.1|\[::1\])", url):
+        url = _url(cfg)
+        if url.lower().startswith("http://") and not THIS_MACHINE.match(url):
             yield make(info, path, find_line(lines, url), f"Server '{name}' talks to {public_url(url)} without TLS.")
         args = _args(cfg)
         broad = [a for a in args if a in ("/", "~", "$HOME", "${HOME}", "/Users", "/home", "C:\\") or a.startswith("/:/")]

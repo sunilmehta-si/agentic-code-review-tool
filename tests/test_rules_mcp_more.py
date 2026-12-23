@@ -73,6 +73,22 @@ class McpStoredCredentials(unittest.TestCase):
             "MAX_MCP_OUTPUT_TOKENS": "25000000", "TOKEN_FILE": "/run/secrets/token", "TOKEN_URL": "https://auth.corp/token"}}}), [])
 
 
+class McpPlainHttp(unittest.TestCase):
+    def found(self, **server):
+        cfg = json.dumps({"mcpServers": {"r": server}}, indent=2)
+        return [f.line for f in run_rules(".mcp.json", cfg, MCP) if f.rule_id == "ACR-MCP-003"]
+
+    def test_a_host_that_only_starts_like_this_machine_is_remote(self):
+        for url in ("http://localhost.example.com/sse", "http://127.0.0.1.nip.io/sse", "HTTP://mcp.corp/sse"):
+            self.assertEqual(self.found(url=url), [4], url)
+        for url in ("http://localhost:8080/sse", "http://localhost", "http://127.0.0.1/sse", "http://[::1]:9000", "https://mcp.corp"):
+            self.assertEqual(self.found(url=url), [], url)
+
+    def test_every_name_a_client_uses_for_the_address(self):
+        for key in ("url", "httpUrl", "serverUrl"):
+            self.assertEqual(self.found(**{key: "http://mcp.corp/sse"}), [4], key)
+
+
 class McpHostAccess(unittest.TestCase):
     IMAGE = "ghcr.io/github/github-mcp-server@sha256:" + "a" * 64
 
