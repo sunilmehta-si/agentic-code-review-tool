@@ -397,3 +397,16 @@ class GitAttributesTests(unittest.TestCase):
             self.assertEqual(result.skipped, ["weights.bin"], mode)
         git("commit", "-qm", "feature")
         self.assertEqual([(f.path, f.line) for f in review(root, base="main", use_scanners=False).findings], [("app.py", 2)])
+
+    def test_a_link_replaced_by_a_file_is_reviewed(self):
+        import subprocess
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        root = git_repo({"real.py": "x = 1\n"})
+        (root / "app.py").symlink_to("real.py")
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(root), "commit", "-qm", "link"], check=True)
+        (root / "app.py").unlink()
+        (root / "app.py").write_text("os.system(cmd)\n")
+        self.assertEqual([(f.path, f.line) for f in review(root, use_scanners=False).findings], [("app.py", 1)])
