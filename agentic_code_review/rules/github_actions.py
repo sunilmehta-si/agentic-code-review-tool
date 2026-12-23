@@ -8,6 +8,7 @@ import yaml
 from ..models import Severity
 from .base import ignored, line_matches, make, rule
 from .dockerfile import REMOTE_SCRIPT, VERIFICATION_OFF
+from .secrets import public_url
 
 GHA = ["github-actions"]
 HARDENING = "https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions"
@@ -317,7 +318,7 @@ def secret_exfil(path, text, lines):
         urls = re.findall(r"https?://[^\s\"\'\)]+", line)
         external = [u for u in urls if not GITHUB_HOSTS.match(u)]
         if external or not urls:
-            yield make(info, path, i, f"A secret is sent to {external[0] if external else 'a host named outside the script'}.")
+            yield make(info, path, i, f"A secret is sent to {public_url(external[0]) if external else 'a host named outside the script'}.")
 
 
 def _untrusted_env_names(lines: list[str]) -> set[str]:

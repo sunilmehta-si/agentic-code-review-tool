@@ -93,6 +93,20 @@ class ExtraIndexRule(unittest.TestCase):
         self.assertNotIn("ACR-DEP-003", ids("uv.lock", '# --extra-index-url https://pkgs.corp/simple\n', LOCK))
 
 
+class CredentialsInUrlsStayOutOfFindings(unittest.TestCase):
+    def test_a_token_in_an_index_or_git_url_is_not_repeated_in_the_finding(self):
+        token = "Zx81kQ" + "0pLm77"
+        npm = ('{\n  "packages": {\n    "node_modules/x": {\n'
+               f'      "resolved": "git+https://ci:{token}@git.corp/x.git#main"\n    }}\n  }}\n}}\n')
+        for path, text, rule in (("requirements.txt", f"--index-url http://ci:{token}@pypi.corp/simple\n", "ACR-DEP-002"),
+                                 ("requirements.txt", f"--extra-index-url https://{token}@pypi.corp/simple\n", "ACR-DEP-003"),
+                                 ("package-lock.json", npm, "ACR-DEP-004")):
+            found = [f for f in base.run_rules(path, text, LOCK) if f.rule_id == rule]
+            self.assertEqual(len(found), 1, rule)
+            self.assertNotIn(token, found[0].detail)
+            self.assertIn(".corp/", found[0].detail)                # still says where the packages come from
+
+
 class NpmGitDependencyRule(unittest.TestCase):
     GIT = ('{\n  "packages": {\n    "node_modules/left-pad": {\n      "version": "1.3.0",\n'
            '      "resolved": "git+ssh://git@github.com/org/left-pad.git#5ce5a42c3f6f1b2e8bb2c9a05c3f9f2a70ee1a2e",\n'

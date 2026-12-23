@@ -57,6 +57,12 @@ PLACEHOLDER = re.compile(r"(?i)(example|changeme|placeholder|dummy|sample|test|y
 # placeholder, a pattern that looks for keys, or a sample with the body left out.
 KEY_BODY = re.compile(r"[A-Za-z0-9+/]{40,}")
 
+
+def public_url(url: str) -> str:
+    """The URL as a finding may show it: no user:token@ and no query string, which is where credentials travel."""
+    return re.sub(r"(://)[^/\s@]*@", r"\1", url).split("?", 1)[0]
+
+
 FIX = ("Remove the value from the code, rotate it immediately (it is already in git history), and load it at runtime "
        "from a secret manager or an injected environment variable.")
 

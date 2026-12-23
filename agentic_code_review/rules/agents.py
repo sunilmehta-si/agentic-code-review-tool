@@ -10,6 +10,7 @@ import re
 
 from ..models import Severity
 from .base import find_line, line_matches, make, rule
+from .secrets import public_url
 
 MCP = ["mcp-config"]
 SKILL = ["agent-skill"]
@@ -81,7 +82,7 @@ def mcp_exposure(path, text, lines):
             continue
         url = str(cfg.get("url", ""))
         if url.startswith("http://") and not re.match(r"http://(localhost|127\.0\.0\.1|\[::1\])", url):
-            yield make(info, path, find_line(lines, url), f"Server '{name}' talks to {url} without TLS.")
+            yield make(info, path, find_line(lines, url), f"Server '{name}' talks to {public_url(url)} without TLS.")
         args = [str(a) for a in (cfg.get("args") or [])]
         broad = [a for a in args if a in ("/", "~", "$HOME", "${HOME}", "/Users", "/home", "C:\\") or a.startswith("/:/")]
         # A container server given the host's Docker socket, or its PID or network namespace, is no longer contained:
@@ -262,7 +263,7 @@ def plugin_unpinned(path, text, lines):
             if source.get("type") == "local" or source.get("path"):
                 continue
             ref = str(source.get("sha") or source.get("ref") or source.get("commit") or "")
-            where = source.get("url") or source.get("repo") or "its repository"
+            where = public_url(str(source.get("url") or source.get("repo") or "its repository"))
         else:
             ref, where = "", str(source or "its repository")
         if not COMMIT_SHA.match(ref):

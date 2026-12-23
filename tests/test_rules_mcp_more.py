@@ -22,6 +22,12 @@ class McpHostAccess(unittest.TestCase):
         self.assertEqual(details(["run", "--network=host", self.IMAGE]), ["Server 'gh' is given --network=host access."])
         self.assertEqual(details(["run", "--pid", "host", self.IMAGE]), ["Server 'gh' is given --pid host access."])
 
+    def test_a_key_in_a_plain_http_url_is_not_repeated_in_the_finding(self):
+        key = "Zx81kQ" + "0pLm77"
+        cfg = json.dumps({"mcpServers": {"r": {"url": f"http://ops:{key}@mcp.corp/sse?api_key={key}"}}}, indent=2)
+        found = [f for f in run_rules(".mcp.json", cfg, MCP) if f.rule_id == "ACR-MCP-003"]
+        self.assertEqual([(f.line, f.detail) for f in found], [(4, "Server 'r' talks to http://mcp.corp/sse without TLS.")])
+
     def test_a_contained_server_is_quiet(self):
         self.assertEqual(details(["run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", "-v", "./repo:/work",
                                   "--network", "bridge", self.IMAGE]), [])
