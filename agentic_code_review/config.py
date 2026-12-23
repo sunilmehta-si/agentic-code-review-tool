@@ -106,7 +106,7 @@ def _custom_rules(value) -> list[CustomRule]:
         where = f"custom_rules[{n}]"
         if not isinstance(raw, dict):
             raise ConfigError(f"{where} must be a mapping.")
-        unknown = set(raw) - RULE_KEYS
+        unknown = {str(k) for k in raw} - RULE_KEYS
         if unknown:
             raise ConfigError(f"{where}: unknown key(s) {', '.join(sorted(unknown))}.")
         missing = [k for k in ("id", "title", "pattern") if not raw.get(k)]
@@ -150,12 +150,14 @@ def load(root: Path) -> Config:
     except ImportError as exc:  # PyYAML is a declared dependency; this only guards odd environments
         raise ConfigError("Reading .acr.yml needs PyYAML.") from exc
     try:
-        data = yaml.safe_load(path.read_text()) or {}
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{path.name} is not UTF-8 text.") from exc
     except yaml.YAMLError as exc:
         raise ConfigError(f"{path.name} is not valid YAML: {exc}") from exc
     if not isinstance(data, dict):
         raise ConfigError(f"{path.name} must be a mapping of settings.")
-    unknown = set(data) - KNOWN_KEYS
+    unknown = {str(k) for k in data} - KNOWN_KEYS
     if unknown:
         raise ConfigError(f"Unknown setting(s) in {path.name}: {', '.join(sorted(unknown))}. Known: {', '.join(sorted(KNOWN_KEYS))}.")
 
@@ -166,7 +168,10 @@ def load(root: Path) -> Config:
     if min_sev is not None and str(min_sev).lower() not in ("critical", "high", "medium", "low", "info"):
         raise ConfigError("min_severity must be critical, high, medium, low or info.")
     sev: dict[str, Severity] = {}
-    for rule_id, level in (data.get("severity") or {}).items():
+    levels = data.get("severity") or {}
+    if not isinstance(levels, dict):
+        raise ConfigError("severity must map rule ids or globs to a severity, e.g. {ACR-K8S-009: medium}.")
+    for rule_id, level in levels.items():
         parsed = Severity.parse(str(level), default=None)
         if str(level).lower() not in ("critical", "high", "medium", "low", "info") or parsed is None:
             raise ConfigError(f"severity for {rule_id} must be critical, high, medium, low or info.")
@@ -174,11 +179,14 @@ def load(root: Path) -> Config:
     ai = data.get("ai")
     if ai is not None and str(ai) not in ("none", "claude", "openai"):
         raise ConfigError("ai must be none, claude or openai.")
+    baseline = data.get("baseline")
+    if baseline is not None and not isinstance(baseline, str):
+        raise ConfigError("baseline must be the path of one file.")
     scanners = data.get("scanners")
     check_scanners(_list(scanners, "scanners"))
     return Config(fail_on=str(fail_on).lower() if fail_on is not None else None,
                   min_severity=str(min_sev).lower() if min_sev is not None else None,
                   exclude=_list(data.get("exclude"), "exclude"), include=_list(data.get("include"), "include"), disable=_list(data.get("disable"), "disable"),
                   severity=sev, scanners=_list(scanners, "scanners") if scanners is not None else None,
-                  ai=None if ai in (None, "none") else str(ai), baseline=data.get("baseline"),
+                  ai=None if ai in (None, "none") else str(ai), baseline=baseline,
                   custom_rules=_custom_rules(data.get("custom_rules")), source=path.name)

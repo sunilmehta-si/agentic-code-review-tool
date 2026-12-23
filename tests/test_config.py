@@ -197,6 +197,16 @@ class CustomRuleListingTests(unittest.TestCase):
 class WrongValueTests(unittest.TestCase):
     """Unknown or invalid settings stop the run with a clear error instead of being silently ignored (README)."""
 
+    def test_values_of_the_wrong_type(self):
+        for body, word in (("severity: [a]\n", "severity"), ("severity: high\n", "severity"), ("baseline: [a, b]\n", "baseline"),
+                           ("1: x\nfoo: y\n", "Unknown setting"), ("custom_rules:\n  - {1: x, id: ORG-1, title: t, pattern: p}\n", "unknown key")):
+            with self.assertRaisesRegex(ConfigError, word, msg=body):
+                load(git_repo({".acr.yml": body}))
+        root = git_repo({"a.py": "x\n"})
+        (root / ".acr.yml").write_bytes(b"fail_on: h\xefgh\n")
+        with self.assertRaisesRegex(ConfigError, "UTF-8"):
+            load(root)
+
     def test_a_scanner_that_does_not_exist(self):
         import io
         from contextlib import redirect_stderr
