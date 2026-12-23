@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 
 from .engine import ReviewResult
-from .models import Severity
+from .models import Finding, Severity
 from .report import comment_body, to_markdown
 
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
@@ -96,10 +96,19 @@ def _posted_markers(repo: str, number: int, token: str, request) -> set[str]:
     return seen
 
 
+def _comment_line(result: ReviewResult, f: Finding) -> int:
+    """The line of the diff to comment on. A finding that spans lines (a whole Terraform block) is kept when any of them
+    changed, and its first line may not be in the diff: one such comment made GitHub refuse all of them."""
+    changed = result.files.get(f.path)
+    if changed is None or f.line in changed.added_lines:
+        return f.line
+    return min((n for n in changed.added_lines if f.line <= n <= (f.end_line or f.line)), default=f.line)
+
+
 def build_review(result: ReviewResult, threshold: Severity, commit_id: str | None, already: set[str] = frozenset()) -> dict:
     shown = [f for f in result.findings if f.ai_verdict != "false_positive"]
     fresh = [f for f in shown if not f.fingerprint or f.fingerprint not in already]
-    comments = [{"path": f.path, "line": f.line, "side": "RIGHT",
+    comments = [{"path": f.path, "line": _comment_line(result, f), "side": "RIGHT",
                  "body": comment_body(f) + (f"\n\n{MARKER.format(f.fingerprint)}" if f.fingerprint else "")}
                 for f in fresh[:MAX_INLINE]]
     body = to_markdown(result, threshold)

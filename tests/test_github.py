@@ -125,3 +125,13 @@ class BodyLimitTests(unittest.TestCase):
         self.assertLessEqual(len(payload["body"]), github.MAX_BODY + 200)
         self.assertIn("too long for GitHub", payload["body"])
         self.assertTrue(all(len(c["body"]) <= github.MAX_BODY for c in payload["comments"]))
+
+
+class CommentLineTests(unittest.TestCase):
+    def test_a_finding_over_several_lines_is_commented_on_a_line_of_the_diff(self):
+        from agentic_code_review.engine import ReviewResult
+        from agentic_code_review.models import ChangedFile, Finding
+        block = Finding("checkov:CKV_AWS_24", "open ingress", Severity.HIGH, "main.tf", 3, "checkov", "iac", end_line=20)
+        plain = Finding("ACR-TF-001", "one line", Severity.HIGH, "main.tf", 12, "acr", "iac")
+        result = ReviewResult([block, plain], {"main.tf": ChangedFile("main.tf", {12, 14, 40})}, {"main.tf": {"terraform"}})
+        self.assertEqual([c["line"] for c in build_review(result, Severity.HIGH, None)["comments"]], [12, 12])
