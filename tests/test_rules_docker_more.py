@@ -171,3 +171,31 @@ class NonrootBaseImage(unittest.TestCase):
         for ref in ("gcr.io/distroless/static:nonroot", "gcr.io/distroless/cc-debian12:debug-nonroot"):
             self.assertEqual(ids("Dockerfile", f"FROM golang:1.27 AS b\nFROM {ref} AS run\nFROM run\n", DF), [], ref)
             self.assertEqual(ids("Dockerfile", f"FROM {ref}\nUSER root\n", DF), ["ACR-DOCKER-002"], ref)
+
+
+class LinesInsideAnInstruction(unittest.TestCase):
+    """A line of a script that happens to start with an instruction's name is not one."""
+
+    def test_python_imports_in_a_run_are_not_base_images(self):
+        for script in ("RUN python3 <<EOF\nfrom pathlib import Path\nEOF\n",
+                       "RUN python -c \"\\\nfrom transformers import AutoModel; \\\nAutoModel.from_pretrained('x')\"\n",
+                       "COPY <<'PY' /app/main.py\nfrom flask import Flask\nPY\n"):
+            self.assertEqual(ids("Dockerfile", f"FROM python:3.13-slim\nUSER 10001\n{script}", DF), [], script)
+
+    def test_a_config_file_does_not_set_the_user(self):
+        df = "FROM nginx:1.29\nCOPY <<EOF /etc/nginx/nginx.conf\nuser  nginx;\nEOF\n"
+        self.assertEqual(ids("Dockerfile", df, DF), ["ACR-DOCKER-002"])
+
+    def test_a_here_string_or_a_shift_does_not_hide_what_follows(self):
+        for run in ('RUN cat <<< "hello"', "RUN echo $((1 <<N))", "RUN echo $((1<<N))"):
+            df = f"FROM python:3.13-slim AS a\n{run}\nFROM debian\nRUN pip install flask\n"
+            self.assertEqual(ids("Dockerfile", df, DF), ["ACR-DOCKER-001", "ACR-DOCKER-002", "ACR-DOCKER-012"], run)
+
+    def test_an_empty_line_does_not_end_a_continued_run(self):
+        df = "FROM python:3.13-slim\nRUN set -e; \\\n\n    pip install flask\nUSER 10001\n"
+        self.assertEqual(ids("Dockerfile", df, DF), ["ACR-DOCKER-012"])
+
+    def test_a_backslash_at_the_end_of_a_windows_path(self):
+        df = "# escape=`\nFROM mcr.microsoft.com/windows/nanoserver:ltsc2025\nCOPY app C:\\app\\\nUSER ContainerUser\n"
+        self.assertEqual(ids("Dockerfile", df, DF), [])
+        self.assertEqual(ids("Dockerfile", df + "RUN pip install `\n    flask\n", DF), ["ACR-DOCKER-012"])

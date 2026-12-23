@@ -10,14 +10,61 @@ DF = ["dockerfile"]
 CIS = "https://docs.docker.com/build/building/best-practices/"
 
 
+# <<EOF, <<-EOF, <<"EOF"; not the shell's here-string (<<< "x").
+HEREDOC = re.compile(r"(?<!<)<<-?([\"']?)([A-Za-z_]\w*)\1")
+
+
+def _instructions(lines: list[str]):
+    """(first line, last line, joined text) for every instruction, 1-based. One may span several physical lines, with
+    backslashes or as a heredoc (RUN <<EOF ... EOF), so a line inside it that starts with FROM or USER is a program's
+    own text (Python's `from x import y`), not an instruction."""
+    # Windows Dockerfiles make ` the escape character at the top, so a path ending in \ does not continue the line.
+    escape = "`" if any(re.match(r"#\s*escape\s*=\s*`", l, re.I) for l in lines[:2]) else "\\"
+    i = 0
+    while i < len(lines):
+        if not lines[i].strip() or lines[i].lstrip().startswith("#"):
+            i += 1
+            continue
+        start, parts = i, [lines[i]]
+        # Comment and empty lines inside the instruction are dropped by Docker before lines are joined, so one does not
+        # end it even without a backslash, and it is not part of the command.
+        more = lines[i].rstrip().endswith(escape)
+        while more and i + 1 < len(lines):
+            i += 1
+            if lines[i].strip() and not lines[i].lstrip().startswith("#"):
+                parts.append(lines[i])
+                more = lines[i].rstrip().endswith(escape)
+        text = " ".join(x.rstrip().rstrip(escape).strip() for x in parts)
+        if re.match(r"(RUN|COPY|ADD)\b", text, re.I):
+            for m in HEREDOC.finditer(text):
+                end = next((n for n in range(i + 1, len(lines)) if lines[n].strip() == m.group(2)), None)
+                if end is None:                  # no such line: a shift ($((1<<N))), not a heredoc
+                    continue
+                body = [b.strip() for b in lines[i + 1:end]]
+                text = text.replace(m.group(0), "", 1) + " ; " + " ; ".join(b for b in body if b and not b.startswith("#"))
+                i = end
+        yield start + 1, i + 1, text
+        i += 1
+
+
+def _run_blocks(lines: list[str]):
+    """(first line, last line, joined text) for every RUN instruction, 1-based."""
+    return [block for block in _instructions(lines) if re.match(r"RUN\b", block[2], re.I)]
+
+
+def _starts(lines: list[str]) -> set[int]:
+    """The lines an instruction starts on."""
+    return {start for start, _end, _text in _instructions(lines)}
+
+
 @rule("ACR-DOCKER-001", "Base image not pinned (latest or no tag)", Severity.MEDIUM, "container", DF,
       fix="Pin the base image to a version and, ideally, a digest: FROM python:3.12-slim@sha256:...", references=[CIS])
 def base_pin(path, text, lines):
     info = base_pin.info
-    stages = set()
+    stages, starts = set(), _starts(lines)
     for i, line in enumerate(lines, start=1):
         m = re.match(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
-        if not m:
+        if not m or i not in starts:
             continue
         ref, alias = m.group(1), m.group(2)
         if alias:
@@ -36,7 +83,10 @@ def root_user(path, text, lines):
     # The user that counts is the final stage's: a USER in a build stage does not carry into a later FROM, unless that
     # FROM starts from the build stage itself.
     stages: list[dict] = []
+    starts = _starts(lines)
     for i, line in enumerate(lines, start=1):
+        if i not in starts:
+            continue
         m = re.match(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
         if m:
             stages.append({"line": i, "ref": m.group(1).lower(), "alias": (m.group(2) or "").lower(), "user": None})
@@ -203,44 +253,6 @@ def copy_from_pin(path, text, lines):
         name = ref.rsplit("/", 1)[-1]
         if ":" not in name or name.endswith(":latest"):
             yield make(info, path, i, f"'{ref}' can change between builds.")
-
-
-HEREDOC = re.compile(r"<<-?\s*([\"']?)([A-Za-z_]\w*)\1")
-
-
-# A RUN instruction may span several physical lines, with backslashes or as a heredoc (RUN <<EOF ... EOF); join them so
-# one install command is one string.
-def _run_blocks(lines: list[str]):
-    """(first line, last line, joined text) for every RUN instruction, 1-based."""
-    i = 0
-    while i < len(lines):
-        if re.match(r"^\s*RUN\b", lines[i], re.I):
-            start, parts = i, [lines[i]]
-            # Comment lines inside the instruction are dropped by Docker before lines are joined, so one does not end
-            # it even without a backslash, and it is not part of the command.
-            more = lines[i].rstrip().endswith("\\")
-            while more and i + 1 < len(lines):
-                i += 1
-                parts.append(lines[i])
-                if not lines[i].lstrip().startswith("#"):
-                    more = lines[i].rstrip().endswith("\\")
-            text = " ".join(x.rstrip("\\").strip() for x in parts if not x.lstrip().startswith("#"))
-            m = HEREDOC.search(parts[0])
-            if m:
-                body = []
-                while i + 1 < len(lines) and lines[i + 1].strip() != m.group(2):
-                    i += 1
-                    body.append(lines[i].strip())
-                i = min(i + 1, len(lines) - 1)        # the closing delimiter
-                text = HEREDOC.sub("", text) + " ; " + " ; ".join(b for b in body if b and not b.startswith("#"))
-            yield start + 1, i + 1, text
-        i += 1
-
-
-def _run_commands(lines: list[str]):
-    """(first line number, joined text) for every RUN instruction."""
-    for start, _end, text in _run_blocks(lines):
-        yield start, text
 
 
 # pip and npm options whose value is the next word (pip install --help, npm help install).
