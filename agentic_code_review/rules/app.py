@@ -42,13 +42,16 @@ def sql_formatting(path, text, lines):
       references=["https://cwe.mitre.org/data/definitions/78.html"])
 def shell_injection(path, text, lines):
     py = re.compile(r"\b(subprocess\.(run|call|Popen|check_output|check_call)\(.*shell\s*=\s*True|os\.system\(|os\.popen\()")
-    js = re.compile(r"""\b(child_process\.)?exec(Sync)?\(\s*(`[^`]*\$\{|[^)]*\+)""")  # acr:ignore - rule pattern, not a call
+    # child_process's exec, by its module or by its bare name; /re/.exec(a + b) matches a string and session.exec(...) runs a
+    # query, and in Python the bare name is the builtin that ACR-APP-003 reports
+    js = re.compile(r"""(\b(child_process|childProcess|cp)\.|child_process["']\)\.|(?<![\w.$]))exec(Sync)?\(\s*(`[^`]*\$\{|[^)]*\+)""")  # acr:ignore
     # a shell asked to parse a command that is not one literal closing the call: the third argument starts with
     # something other than a quote (a variable, a Sprintf), or is a literal followed by a + rather than the )
     go = re.compile(r"""\bexec\.Command(Context)?\(\s*(ctx,\s*)?"(/bin/)?(sh|bash|zsh|dash|cmd|powershell)(\.exe)?",\s*"(-c|/[cC])",\s*"""
                     r"""(?:[^\s"]|"[^"]*"\s*[^\s)])""")
     yield from line_matches(shell_injection.info, path, lines, py)
-    yield from line_matches(shell_injection.info, path, lines, js)
+    if not path.endswith((".py", ".pyi", ".go")):
+        yield from line_matches(shell_injection.info, path, lines, js)
     yield from line_matches(shell_injection.info, path, lines, go)
 
 
@@ -57,7 +60,8 @@ def shell_injection(path, text, lines):
 def dynamic_exec(path, text, lines):
     pat = re.compile(r"(?<![\w.])(eval|exec)\(|\bnew Function\(")
     if not path.endswith((".py", ".pyi")):
-        yield from line_matches(dynamic_exec.info, path, lines, pat)
+        # JavaScript has no exec: a bare one is child_process's, which starts a program and is ACR-APP-002's to judge
+        yield from line_matches(dynamic_exec.info, path, lines, re.compile(r"(?<![\w.$])eval\(|\bnew Function\("))
         return
     # A Python file can give the names its own meaning (`from inspect_ai import eval`, `def exec(...)`), and a
     # docstring or message can show a call without making one: neither runs the builtin.
