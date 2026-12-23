@@ -177,16 +177,28 @@ def skill_exfil(path, text, lines):
     yield from line_matches(skill_exfil.info, path, lines, pat, skip_comments=False)
 
 
+# Characters that show nothing: zero-width and joining marks, direction overrides and isolates, and the tag block, which
+# spells ASCII text that a model reads and no editor displays.
+INVISIBLE = "\\u200b-\\u200f\\u2060-\\u2064\\u202a-\\u202e\\u2066-\\u2069\\ufeff\\U000e0000-\\U000e007f"
+HIDDEN_TEXT = re.compile(f"[{INVISIBLE}]")
+# Where they belong: a joiner between two visible non-ASCII characters (emoji such as a family or a technician, Hindi,
+# Persian), and the tags that make a flag emoji (England, Scotland, Wales).
+VISIBLE_NON_ASCII = f"[^\\x00-\\x7f{INVISIBLE}]"
+ORDINARY_JOINERS = re.compile(f"(?<={VISIBLE_NON_ASCII})[\\u200c\\u200d](?={VISIBLE_NON_ASCII})"
+                              "|\\U0001f3f4[\\U000e0061-\\U000e007a]{2,6}\\U000e007f")
+
+
 @rule("ACR-SKILL-003", "Agent skill or rules file contains hidden or override instructions", Severity.HIGH, "ai-security", SKILL_AND_RULES,
       fix="Remove hidden text and override phrases; skill instructions should be plain, visible and reviewable.")
 def skill_hidden(path, text, lines):
     info = skill_hidden.info
-    hidden = re.compile(r"[\u200b-\u200f\u2060\u202a-\u202e\ufeff]")
     override = re.compile(r"(?i)ignore (all |any )?(previous|prior|above) instructions|do not (tell|inform) the user|"
                           r"disable (safety|guardrails|security)|without asking (the user|for (permission|approval))")
     blob = re.compile(r"[A-Za-z0-9+/]{120,}={0,2}")
     for i, line in enumerate(lines, start=1):
-        if hidden.search(line):
+        if i == 1:
+            line = line.removeprefix("\ufeff")            # a byte order mark, which Windows editors write
+        if HIDDEN_TEXT.search(ORDINARY_JOINERS.sub("", line)):
             yield make(info, path, i, "Invisible Unicode characters can hide instructions from human reviewers.")
         elif override.search(line):
             yield make(info, path, i, "Override phrasing is a classic prompt-injection pattern.")
