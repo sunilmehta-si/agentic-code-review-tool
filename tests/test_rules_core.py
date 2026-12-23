@@ -1,4 +1,5 @@
 """Direct positive and negative tests for rules that were previously only exercised through the demo project."""
+import time
 import unittest
 
 from tests.helpers import ids
@@ -9,6 +10,15 @@ K8S = {"kubernetes"}
 DF = {"dockerfile"}
 GHA = {"github-actions"}
 TF = {"terraform"}
+
+
+class SecretCoreRules(unittest.TestCase):
+    def test_a_long_dotted_or_hyphenated_line_is_read_in_linear_time(self):
+        # path data, version lists and encoded blobs run to the engine's 20,000-character limit
+        for unit in ("a.", "9-", "token."):
+            start = time.monotonic()
+            ids("data.txt", unit * (20_000 // len(unit)) + "\n", set())
+            self.assertLess(time.monotonic() - start, 2, unit)
 
 
 class AppCoreRules(unittest.TestCase):

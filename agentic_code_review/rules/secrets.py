@@ -22,8 +22,10 @@ PROVIDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Stripe live key", re.compile(r"\b[sr]k_live_[A-Za-z0-9]{16,}\b")),
     ("Private key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY")),
 ]
+# The name's length is bounded: every dot and hyphen starts a new word, so on a long run of them (SVG path data, a list of
+# versions) an unbounded name is scanned to the end of the line again from each one.
 GENERIC = re.compile(
-    r"(?i)\b([a-z0-9_.-]*(password|passwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)[a-z0-9_.-]*)"
+    r"(?i)\b([a-z0-9_.-]{0,80}(password|passwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)[a-z0-9_.-]{0,80})"
     r"\s*[:=]\s*['\"]([^'\"\s]{8,})['\"]")
 # Plural "tokens" names are settings, not credentials: max_tokens, http_tokens = "required", tokens_per_minute. A name
 # that ends in name, ref, key-name, path, flag and the like holds where a secret lives, not the secret: a
