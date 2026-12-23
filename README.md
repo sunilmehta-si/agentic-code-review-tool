@@ -88,7 +88,7 @@ is still reported. Markers work for built-in rules and external scanner findings
 suppression lapse on that date; after it, the finding is reported again with a note that its exemption expired.
 
 A line that already carries gosec's `//nolint:gosec` or `// #nosec`, or bandit's `# nosec`, counts as reviewed for the
-rules whose checks those tools also make (eleven and fourteen of the application rules); a bare `//nolint` does not.
+rules whose checks those tools also make (twelve and fifteen of the application rules); a bare `//nolint` does not.
 
 ## Configure once per repository
 

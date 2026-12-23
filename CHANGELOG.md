@@ -45,6 +45,48 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 - `acr review --head` without `--base` is refused instead of quietly reviewing the working tree, and `--max-steps` and
   `--ai-max-findings` must be at least 1 (`--ai-max-findings -1` dropped the last finding from the AI request).
 
+#### Review round of 23 December
+
+73 defects, each with a test. Over six repositories (KServe, kaito, AIBrix, llm-d Router, k8sgpt, flytekit) no real
+finding was lost in the samples read, and committed credentials in quoted JSON, wildcard RBAC rules and a Redis port on
+every interface are new. Findings of the structural Kubernetes rules move from line 1 to the container or rule they are
+about, and containers that share a name are no longer merged, so a baseline made before this may list some of them again.
+
+- Changes that were not reviewed at all now are: a source file `.gitattributes` marks as binary (a pull request could
+  hide its own changes), a file that replaces a symbolic link, `uv.lock`, `poetry.lock` and `package-lock.json`,
+  `api.Dockerfile`, `Containerfile.dev`, `.mjs`, `.cjs`, `.mts` and `.cts`, the first line of a file with a byte order
+  mark, and files under git's `mnemonicPrefix`, `noprefix` and external diff settings.
+- What the AI reviewer is sent: passwords under a quoted key are masked, credentials are masked before a file is cut, the
+  lines of a changed `.env` are left out, and `.git/config` and links to credentials files are refused.
+- What it answers: a malformed answer or a dropped connection no longer loses the review, a verdict for an id it was not
+  sent is ignored (-1 dismissed the last finding), and its own findings obey `acr:ignore`, `disable` and
+  `--min-severity`.
+- Fails closed: `acr:ignore` with an unreadable date or an open bracket; a scanner that fails, or prints something other
+  than JSON, is reported as failed, not clean; a mistyped `--root`, an empty `--base`, an unknown scanner name and
+  `.acr.yml` values of the wrong type are refused. `scanners: []` runs none; it ran all.
+- One finding on a line outside the diff made GitHub refuse every inline comment; it is placed on a changed line. SARIF
+  paths are escaped as URIs. `baseline --prune` keeps the entries of a scanner that did not run. Findings after a form
+  feed or a lone carriage return keep their line.
+- Kubernetes: a field of the wrong type no longer stops every structural rule. `ACR-K8S-003` sees `hostPath` as a
+  volume's first key and not a kind cluster's `extraMounts`; the Pod Security rules read flow style, quoted keys and
+  `True`; `ACR-K8S-005`, `-011` and `-018` leave placeholders and SOPS values alone; `ACR-K8S-017` reports
+  `loadBalancerSourceRanges: [0.0.0.0/0]`.
+- Dockerfile: `ACR-DOCKER-002` crashed on a `:nonroot` final stage; `FROM` and `USER` are not read inside a `RUN`;
+  `ACR-DOCKER-005`, `-006`, `-009`, `-010`, `-012` and `-013` read lists written one item to a line and lose false reports.
+- Terraform: a brace in a comment or string hid the rest of the file; `ACR-TF-001` reads every entry of a list, IPv6 and
+  GCP port ranges, and does not report deny rules; `ACR-TF-004` and `-009` read each policy statement by itself.
+- Compose: `ACR-COMPOSE-002`, `-003` and `-004` read lists, ranges, the long port syntax and variables with defaults, and
+  leave images the service builds itself alone.
+- GitHub Actions: `ACR-GHA-001`, `-009` and `-019` missed triggers written as a multi-line list, and `ACR-GHA-014` missed
+  `printenv | sort | curl`; `ACR-GHA-005`, `-017`, `-020` and `-022` report the right command on the right line.
+- Secrets: `ACR-SEC-002` reads quoted keys, type annotations and `:=`, and took seconds on a very long line. A header with
+  no key in it and AWS's documentation key are not reported. Findings no longer print a token held in a URL.
+- MCP, plugins and skills: settings with comments are read, literal `Authorization` headers and `cmd /c npx` are found,
+  `localhost.example.com` is not this machine, and `curl | sudo bash` and hidden Unicode tag characters are found.
+- Application and AI code: `ACR-APP-002`, `-003`, `-004` and `-026` and `ACR-AI-004`, `-007` and `-019` lose false reports
+  (a `SafeLoader` on a later line, `weights_only=True`, a chat role read as an authorisation check, the word "prompt" in a
+  log message). `ACR-DEP-004` and `-005` judge each git package by its own hash and ref.
+
 ## [0.12.0] - 2026-12-15
 
 23 new rules and five widened ones, 128 to 151. The Kubernetes rules now cover every control of the Pod Security
