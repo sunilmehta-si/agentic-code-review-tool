@@ -125,7 +125,10 @@ class RepoTools:
 
     def read_file(self, rel: str, start: int, end: int) -> str:
         path = self._safe(rel)
-        if is_secret_file(rel):
+        inside = path.relative_to(self.root)          # where the path leads: a link may give a credentials file another name
+        if ".git" in (part.lower() for part in inside.parts):
+            raise PermissionError(f"Refused: '{rel}' is git's own data (its config can hold the checkout token), not the code under review.")
+        if is_secret_file(rel) or is_secret_file(inside.name):
             raise PermissionError(f"Refused: '{rel}' usually holds credentials, so it is never sent to the model.")
         if not path.is_file():
             return f"No such file: {rel}"

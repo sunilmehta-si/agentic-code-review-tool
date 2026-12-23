@@ -277,3 +277,17 @@ class SecretFileDiffTests(unittest.TestCase):
         text = "--- .env\t2026-01-01\n+++ settings.txt\t2026-01-02\n@@ -1 +1 @@\n-A=one\n+A=two\n--- a.py\n+++ a.py\n@@ -1 +1 @@\n-a\n+b\n"
         self.assertEqual(hide_secret_files(text), "--- .env\t2026-01-01\n+++ settings.txt\t2026-01-02\n"
                          "[lines not shown: this file usually holds credentials]\n--- a.py\n+++ a.py\n@@ -1 +1 @@\n-a\n+b\n")
+
+
+class HiddenSecretPathTests(unittest.TestCase):
+    def test_gits_config_and_links_to_credentials_are_refused(self):
+        root = git_repo({"app.py": "x = 1\n", ".env": "DB=kept-value\n"})
+        (root / "notes.txt").symlink_to(".env")
+        (root / "conf").symlink_to(".git")
+        (root / "main.py").symlink_to("app.py")
+        tools = RepoTools(root, {})
+        for path in ("notes.txt", ".git/config", "./.git/HEAD", "conf/config", "src/../.git/config"):
+            text, err = tools.call("read_file", {"path": path, "start_line": 1, "end_line": 5})
+            self.assertTrue(err, path)
+            self.assertIn("Refused", text)
+        self.assertIn("x = 1", tools.call("read_file", {"path": "main.py", "start_line": 1, "end_line": 5})[0])
