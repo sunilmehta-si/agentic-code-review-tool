@@ -161,13 +161,39 @@ def permissions(path, text, lines):
                    severity=Severity.LOW)
 
 
+def _command_before(line: str, pos: int) -> tuple[str, str]:
+    """The shell command that reaches `pos`, from the last ;, && or | that no quotes hold: all of it, and its unquoted part."""
+    masked = re.sub(r"\$\{\{.*?\}\}", lambda m: "_" * len(m.group(0)), line[:pos])       # || inside an expression
+    start = re.match(r"\s*(-\s*)?run\s*:\s*[\"']?", masked)                             # a quote there is YAML's, not the shell's
+    first = start.end() if start else 0
+    bare, quote = [], ""
+    for i in range(first, len(masked)):
+        ch = masked[i]
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif ch in ";|" or masked[i - 1:i + 1] == "&&":
+            first, bare = i + 1, []
+        else:
+            bare.append(ch)
+    return masked[first:], "".join(bare)
+
+
 @rule("ACR-GHA-005", "Secret printed to the workflow log", Severity.HIGH, "ci-cd", GHA,
       fix="Never echo secrets. Pass them via env: to the single step that needs them.", references=[HARDENING])
 def secret_echo(path, text, lines):
-    pat = re.compile(r"\b(echo|printf|cat)\b[^\n]*\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)")
+    pat = re.compile(r"\b(?:echo|printf|cat)\b[^\n]*\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)")
+    secret = re.compile(r"\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)")
     for f in line_matches(secret_echo.info, path, lines, pat):
         line = lines[f.line - 1]
-        after = line[pat.search(line).end():]
+        # Only what echo, printf or cat is given is printed: in `echo deploying && curl -H "${{ secrets.X }}" ...` the
+        # secret goes to curl. A command whose output already goes to a file (cat > key <<< "${{ ... }}") prints nothing.
+        printed = [m.end() for m in secret.finditer(line) for command, bare in [_command_before(line, m.start())]
+                   if re.search(r"\b(echo|printf|cat)\b", command) and not re.search(r"(?<!&)>(?!&)", bare)]
+        if not printed:
+            continue
+        after = re.split(r"&&|\|\||;", line[printed[-1]:])[0]
         # Written to a file (> key.pem, >> "$GITHUB_ENV") or piped into a command (| base64 -d > kubeconfig,
         # | docker login --password-stdin) it never reaches the log; through tee, or to stderr (>&2), it does.
         # ::add-mask:: is how a value is hidden from the log, not printed to it.

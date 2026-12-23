@@ -222,6 +222,17 @@ class SecretPrinted(unittest.TestCase):
             self.assertNotIn("ACR-GHA-005", ids(".github/workflows/x.yml", self.wf(cmd), {"github-actions"}), cmd)
 
 
+    def test_only_what_the_printing_command_is_given_is_printed(self):
+        for cmd in ("echo deploying && curl -H \"X-Key: ${{ secrets.API_KEY }}\" https://api.corp",
+                    "echo start; ./deploy.sh --token ${{ secrets.DEPLOY }}", "echo y | helm registry login -p ${{ secrets.PASS }} corp",
+                    "cat > ~/.kube/config <<< \"${{ secrets.KUBECONFIG }}\"", "cat <<< '${{ secrets.KEY }}' > key.pem"):
+            self.assertNotIn("ACR-GHA-005", ids(".github/workflows/x.yml", self.wf(cmd), {"github-actions"}), cmd)
+        for cmd in ("make && echo ${{ secrets.TOKEN }}", "echo 'a; b' ${{ secrets.TOKEN }}", "echo \"> ${{ secrets.TOKEN }}\"",
+                    "echo ${{ inputs.x || 'y' }} ${{ secrets.TOKEN }}", "echo ${{ secrets.TOKEN }} && make > log",
+                    "\"echo ${{ secrets.TOKEN }}\"", "bash -c 'echo ${{ secrets.TOKEN }}'"):
+            self.assertIn("ACR-GHA-005", ids(".github/workflows/x.yml", self.wf(cmd), {"github-actions"}), cmd)
+
+
 class RemoteScriptOverLines(unittest.TestCase):
     def test_a_download_piped_to_a_shell_on_the_next_line_is_reported_once(self):
         wf = ("permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
