@@ -164,3 +164,10 @@ class CopiedCredentials(unittest.TestCase):
             self.assertIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
         for line in ('COPY [".env.example", "/app/"]', 'COPY ["app.py", "/app/"]'):
             self.assertNotIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
+
+
+class NonrootBaseImage(unittest.TestCase):
+    def test_the_rule_runs_on_a_distroless_nonroot_image(self):
+        for ref in ("gcr.io/distroless/static:nonroot", "gcr.io/distroless/cc-debian12:debug-nonroot"):
+            self.assertEqual(ids("Dockerfile", f"FROM golang:1.27 AS b\nFROM {ref} AS run\nFROM run\n", DF), [], ref)
+            self.assertEqual(ids("Dockerfile", f"FROM {ref}\nUSER root\n", DF), ["ACR-DOCKER-002"], ref)
