@@ -201,7 +201,7 @@ def _drop_below(result: ReviewResult, floor: str | None) -> None:
 
 
 def _cmd_review(args: argparse.Namespace) -> int:
-    from .config import ConfigError, load
+    from .config import ConfigError, check_scanners, load
     try:
         cfg = load(Path(args.root))
     except ConfigError as exc:
@@ -223,7 +223,14 @@ def _cmd_review(args: argparse.Namespace) -> int:
         diff_text = data.decode("utf-8", errors="replace")  # not text mode: it turns a lone "\r" into a line end
     args.fail_on = args.fail_on or cfg.fail_on or "high"
     args.ai = args.ai or cfg.ai
-    only = {s.strip() for s in args.scanners.split(",")} if args.scanners else (set(cfg.scanners) if cfg.scanners else None)
+    only = set(cfg.scanners) if cfg.scanners is not None else None
+    if args.scanners:
+        only = {s.strip() for s in args.scanners.split(",") if s.strip()}
+        try:
+            check_scanners(only)
+        except ConfigError as exc:
+            print(f"acr: --scanners: {exc}", file=sys.stderr)
+            return 2
     result = review(Path(args.root), base=args.base, head=args.head, full=args.full,
                     use_scanners=not args.no_scanners, only_scanners=only, excludes=tuple(args.exclude) + tuple(cfg.exclude),
                     disable=tuple(cfg.disable), severity_overrides=cfg.severity, staged=args.staged,

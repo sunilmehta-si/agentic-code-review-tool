@@ -8,7 +8,7 @@ r"""Repository policy in `.acr.yml`, so teams set rules once instead of on every
     severity:                      # per-rule overrides (ids or globs; an exact id wins)
       ACR-K8S-009: medium
       "hadolint:*": low
-    scanners: [semgrep, trivy]     # subset of installed scanners
+    scanners: [semgrep, trivy]     # subset of installed scanners ([] for none)
     ai: claude                     # none | claude | openai
     baseline: .acr-baseline.json   # suppress already-known findings
     custom_rules:                  # your own line patterns, reported like built-in rules
@@ -132,6 +132,15 @@ def _custom_rules(value) -> list[CustomRule]:
     return out
 
 
+def check_scanners(names) -> None:
+    """A misspelt scanner would otherwise run nothing and be listed nowhere."""
+    from .scanners.tools import ALL_SCANNERS
+    known = [s.name for s in ALL_SCANNERS]
+    unknown = sorted(set(names) - set(known))
+    if unknown:
+        raise ConfigError(f"Unknown scanner(s): {', '.join(unknown)}. Known: {', '.join(known)}.")
+
+
 def load(root: Path) -> Config:
     path = next((root / n for n in FILENAMES if (root / n).is_file()), None)
     if path is None:
@@ -166,6 +175,7 @@ def load(root: Path) -> Config:
     if ai is not None and str(ai) not in ("none", "claude", "openai"):
         raise ConfigError("ai must be none, claude or openai.")
     scanners = data.get("scanners")
+    check_scanners(_list(scanners, "scanners"))
     return Config(fail_on=str(fail_on).lower() if fail_on is not None else None,
                   min_severity=str(min_sev).lower() if min_sev is not None else None,
                   exclude=_list(data.get("exclude"), "exclude"), include=_list(data.get("include"), "include"), disable=_list(data.get("disable"), "disable"),
