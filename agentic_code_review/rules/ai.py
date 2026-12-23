@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
+from .app import _bracketed
 from .base import is_test, line_matches, make, rule
 
 AI = ["ai-code"]
@@ -99,13 +100,29 @@ def key_in_browser(path, text, lines):
     yield from line_matches(key_in_browser.info, path, lines, pat)
 
 
+STRING_LITERAL = re.compile(r"""(?<![\w"'])([fF][rR]?|[rR][fF])?("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(`(?:[^`\\]|\\.)*`)""")
+
+
+def _without_text(line: str) -> str:
+    """The line with the words of its string literals removed and the values put into them kept: {x} of an f-string,
+    ${x} of a template."""
+    return STRING_LITERAL.sub(lambda m: " ".join(re.findall(r"\{[^{}]*\}", m.group(0))) if m.group(1) or m.group(3) else "''", line)
+
+
 @rule("ACR-AI-007", "Full prompts or model responses written to logs (LLM02 Sensitive Information Disclosure)", Severity.LOW,
       "ai-security", AI,
       fix="Log metadata (model, token counts, latency, request id), not raw prompts or completions that may hold personal data.",
       references=[OWASP_LLM])
 def prompt_logging(path, text, lines):
-    pat = re.compile(r"\b(logger|logging|log|console)\.(info|debug|warning|warn|log|error)\([^)]*\b(prompt|messages|completion|llm_response|model_output)\b")
-    yield from line_matches(prompt_logging.info, path, lines, pat)
+    """The value has to be logged, not the word: "Waiting for completion" says nothing, and the length of a prompt or a
+    completion's usage is the metadata the fix asks for."""
+    call = re.compile(r"\b(logger|logging|log|console)\.(info|debug|warning|warn|log|error)\(")
+    size = re.compile(r"\blen\([^()]*\)|[\w.]+\.length\b")
+    logged = re.compile(r"\b(\w+_)?(prompt|messages|completion|llm_response|model_output)\b(?!\.(usage|id|model|created)\b|\(|\s*=[^=])")
+    for f in line_matches(prompt_logging.info, path, lines, call):
+        code = _without_text(lines[f.line - 1])
+        if any(logged.search(size.sub("", _bracketed(code, m.start(), "(", ")"))) for m in call.finditer(code)):
+            yield f
 
 
 @rule("ACR-AI-008", "Secret or credential placed in a system prompt (LLM07 System Prompt Leakage)", Severity.HIGH,

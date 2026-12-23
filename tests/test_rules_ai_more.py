@@ -59,3 +59,24 @@ class RayAuthDisabled(unittest.TestCase):
     def test_token_mode_and_comments_are_quiet(self):
         for src in ("ENV RAY_AUTH_MODE=token\n", "# RAY_AUTH_MODE=disabled only on a laptop\n"):
             self.assertNotIn("ACR-AI-020", ids("Dockerfile", "FROM x:1\n" + src, {"dockerfile"}), src)
+
+
+class PromptLogging(unittest.TestCase):
+    def found(self, line, path="a.py"):
+        kinds = {"app", "ai-code", "lang:python" if path.endswith(".py") else "lang:javascript"}
+        return "ACR-AI-007" in ids(path, line + "\n", kinds)
+
+    def test_a_logged_prompt_or_answer(self):
+        for line in ('logger.info("prompt: %s", prompt)', 'logging.debug(f"sent {messages}")', "log.info(completion)",
+                     'logger.debug(f"Formatted: {formatted_prompt}")', 'logger.info("got", extra={"text": (a or b), "p": prompt})'):
+            self.assertTrue(self.found(line), line)
+        for line in ("console.log(`answer: ${completion}`)", "console.log('prompt', prompt);"):
+            self.assertTrue(self.found(line, "a.js"), line)
+
+    def test_the_words_in_a_message_and_the_sizes_are_not_the_text(self):
+        for line in ('logging.info(f"All {n} tasks created. Waiting for completion...")', 'logger.error(f"chat completion failed: {e}")',
+                     'logger.info("prompt has %d characters", len(prompt))', 'logger.info("tokens", completion.usage)',
+                     'logger.info("done"); send(prompt)'):
+            self.assertFalse(self.found(line), line)
+        for line in ("console.log('messages sent')", "console.log(`prompt of ${prompt.length}`)"):
+            self.assertFalse(self.found(line, "a.js"), line)
