@@ -135,6 +135,14 @@ NPM_RESOLVED = re.compile(r'^\s*"resolved"\s*:\s*"((?:git\+[a-z]+://|git://|gith
 NPM_INTEGRITY = re.compile(r'^\s*"integrity"\s*:\s*"sha(256|384|512)-')
 
 
+def _npm_entry(lines: list[str], line: int) -> list[str]:
+    """The lines of the package around `line`: up and down to its own braces, since the next package's integrity is a few
+    lines away. An older lock nests a package's own dependencies in it, after the package's fields."""
+    start = next((i for i in range(line - 1, -1, -1) if lines[i].rstrip().endswith("{")), 0)
+    end = next((i for i in range(line, len(lines)) if re.match(r"\s*}|.*{\s*$", lines[i])), len(lines))
+    return lines[start:end]
+
+
 @rule("ACR-DEP-004", "npm lock installs a package from git with no integrity hash", Severity.LOW, "dependency", LOCK,
       fix="Depend on a published registry version, whose tarball the lock pins by hash; if the git source is needed, "
           "vendor it or publish it to your own registry.",
@@ -148,8 +156,7 @@ def npm_git_without_integrity(path: str, text: str, lines: list[str]) -> Iterabl
     for i, line in enumerate(lines, start=1):
         if not (m := NPM_RESOLVED.match(line)) or ignored(line, info.rule_id):
             continue
-        entry = lines[max(0, i - 6):i + 6]                    # the package's own object: a few lines either side
-        if not any(NPM_INTEGRITY.match(other) for other in entry):
+        if not any(NPM_INTEGRITY.match(other) for other in _npm_entry(lines, i)):
             yield make(info, path, i, f"{public_url(m.group(1))[:120]} is installed without a hash to check it against.")
 
 

@@ -122,6 +122,14 @@ class NpmGitDependencyRule(unittest.TestCase):
                                    "https://codeload.github.com/org/left-pad/tar.gz/5ce5a42c3f6f1b2e8bb2c9a05c3f9f2a70ee1a2e")
         self.assertIn("ACR-DEP-004", ids("package-lock.json", tarball, LOCK))
 
+    def test_the_next_packages_hash_is_not_this_ones(self):
+        entry = self.GIT.splitlines(keepends=True)
+        lock = "".join(entry[:6]) + "    },\n" + "".join(self.REGISTRY.splitlines(keepends=True)[2:])
+        found = [f.line for f in base.run_rules("package-lock.json", lock, LOCK) if f.rule_id == "ACR-DEP-004"]
+        self.assertEqual(found, [5])
+        own = lock.replace('      "license": "MIT"\n', '      "integrity": "sha512-XI5MPzVNApjAyhQzphX8BkmKsKUxD4LdyK24iZeQ=="\n')
+        self.assertNotIn("ACR-DEP-004", ids("package-lock.json", own, LOCK))
+
     def test_registry_packages_with_integrity_and_other_files_are_fine(self):
         self.assertNotIn("ACR-DEP-004", ids("package-lock.json", self.REGISTRY, LOCK))
         self.assertNotIn("ACR-DEP-004", ids("requirements.txt", self.GIT, LOCK))
