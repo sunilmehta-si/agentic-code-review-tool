@@ -42,6 +42,22 @@ class SecretCoreRules(unittest.TestCase):
             self.assertEqual(ids("a.json", line + "\n", set()), [], line)
 
 
+    HEADER = "-----BEGIN RSA PRIVATE " + "KEY-----"
+    BODY = "MIIEpAIBAAKCAQEAx7Kq2mN9pL4rT8vW1yZ3" * 2
+
+    def test_a_private_key_is_reported_with_its_body_wherever_it_is(self):
+        for src in (f"{self.HEADER}\n{self.BODY}\n", f'{{"private_key": "{self.HEADER}\\n{self.BODY}"}}\n',
+                    f'key := "{self.HEADER}\\n" +\n\t"{self.BODY}\\n"\n',
+                    f"{self.HEADER}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n{self.BODY}\n"):
+            self.assertIn("ACR-SEC-001", ids("k", src, set()), src)
+
+    def test_a_key_header_alone_and_the_aws_documentation_key_are_not_credentials(self):
+        for src in (f'placeholder="{self.HEADER}"\n', f"pem.replace(/{self.HEADER}/, '')\n",
+                    f'"private_key": "{self.HEADER}\\nREDACTED\\n"\n', f"{self.HEADER}\n...\n",
+                    'id: AKIAIOSFODNN7' + 'EXAMPLE\n'):
+            self.assertEqual(ids("a.ts", src, set()), [], src)
+
+
 class AppCoreRules(unittest.TestCase):
     def test_tls_verification_off(self):
         self.assertIn("ACR-APP-005", ids("a.py", "requests.get(url, verify=False)\n", PY))

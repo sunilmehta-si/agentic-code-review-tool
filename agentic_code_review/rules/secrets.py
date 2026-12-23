@@ -7,7 +7,8 @@ from ..models import Severity
 from .base import make, rule
 
 PROVIDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("AWS access key ID", re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b")),
+    # AWS's documentation keys end in EXAMPLE (AKIAIOSFODNN7..., the one every tutorial and mock uses)
+    ("AWS access key ID", re.compile(r"\b(AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE\b)[0-9A-Z]{16}\b")),
     ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
     ("GitHub fine-grained token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{50,}\b")),
     ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
@@ -52,6 +53,9 @@ NAME_OR_URL_VALUE = re.compile(r"^[A-Z][A-Z0-9_]{6,}$|^[a-z][a-z0-9+.-]*://")
 # letters joined by dots alone name a translation or a class.
 CAMEL_WORD_VALUE = re.compile(r"^[A-Za-z][a-z]+(?:[A-Z][a-z]+)*$|^[A-Za-z]+(?:\.[A-Za-z]+)+$|^[~^]?\d+(?:[.,:]\d+)+$")
 PLACEHOLDER = re.compile(r"(?i)(example|changeme|placeholder|dummy|sample|test|your[_-]|<[^>]+>|^\$|\$\{|\$\(|\{\{|x{4,}|\*{4,}|\.\.\.|redacted|env\[|getenv)")
+# A key's own base64, on the header's line (\\n-escaped in JSON) or on the lines under it. A header alone is a form's
+# placeholder, a pattern that looks for keys, or a sample with the body left out.
+KEY_BODY = re.compile(r"[A-Za-z0-9+/]{40,}")
 
 FIX = ("Remove the value from the code, rotate it immediately (it is already in git history), and load it at runtime "
        "from a secret manager or an injected environment variable.")
@@ -63,7 +67,9 @@ def provider_secret(path, text, lines):
     info = provider_secret.info
     for i, line in enumerate(lines, start=1):
         for name, pat in PROVIDER_PATTERNS:
-            if pat.search(line):
+            if m := pat.search(line):
+                if name == "Private key" and not KEY_BODY.search("\n".join([line[m.end():], *lines[i:i + 6]])):
+                    continue
                 yield make(info, path, i, f"Looks like a {name}. The value is not shown here on purpose.")
                 break
 
