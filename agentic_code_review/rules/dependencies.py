@@ -160,8 +160,10 @@ def npm_git_without_integrity(path: str, text: str, lines: list[str]) -> Iterabl
             yield make(info, path, i, f"{public_url(m.group(1))[:120]} is installed without a hash to check it against.")
 
 
+# The ref follows the last @ of the path; one before the first / belongs to the host (git@github.com, TOKEN@github.com).
 MOVING_GIT_REQUIREMENT = re.compile(
-    r"^\s*(?:[\w.\[\]-]+\s*@\s*)?git\+(?:https?|ssh)://[^\s#]+?(?:@(?P<ref>[^\s#]+))?(?:#|\s|$)")
+    r"^\s*(?:-e\s+|--editable[=\s]+|[\w.\[\],-]+\s*@\s*)?[\"']?git\+(?:https?|ssh|git)://[^\s#/]+(?:/[^\s#@\"']*)?"
+    r"(?:@(?P<ref>[^\s#\"']+))?(?:[\"'#]|\s|$)")
 
 
 @rule("ACR-DEP-005", "pip requirement installed from a moving git ref", Severity.MEDIUM, "dependency",

@@ -145,6 +145,21 @@ class MovingGitRequirementRule(unittest.TestCase):
                      "requests==2.32.4", "# git+https://github.com/org/pkg.git@main"):
             self.assertNotIn("ACR-DEP-005", ids("requirements-dev.txt", line + "\n", LOCK), line)
 
+    def details(self, line):
+        return [f.detail for f in base.run_rules("requirements.txt", line + "\n", LOCK) if f.rule_id == "ACR-DEP-005"]
+
+    def test_the_user_in_the_host_is_not_the_ref(self):
+        sha, tip = "a" * 40, "no ref: the default branch's tip at install time"
+        for url in ("git+ssh://git@github.com/org/pkg.git", "pkg @ git+https://ci-bot@github.com/org/pkg.git"):
+            self.assertEqual(self.details(f"{url}@{sha}"), [], url)
+            self.assertEqual(self.details(url), [tip], url)
+            self.assertEqual(self.details(f"{url}@release/2.x#egg=pkg"), ["ref 'release/2.x' moves"], url)
+
+    def test_an_editable_install_is_read_too(self):
+        for line in ("-e git+https://github.com/org/pkg.git@main#egg=pkg", "--editable=git+ssh://git@github.com/org/pkg.git@main"):
+            self.assertEqual(self.details(line), ["ref 'main' moves"], line)
+        self.assertEqual(self.details("-e git+https://github.com/org/pkg.git@" + "a" * 40 + "#egg=pkg"), [])
+
     def test_only_pip_files_are_read(self):
         self.assertNotIn("ACR-DEP-005", ids("uv.lock", 'source = { git = "https://github.com/org/pkg?rev=main" }\n', LOCK))
 
