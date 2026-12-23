@@ -60,3 +60,17 @@ class ComposePublishedPorts(unittest.TestCase):
                      "        published: 80\n", "    ports:\n      - target: 6379\n",
                      "    volumes:\n      - type: volume\n        source: x\n        target: /data\n"):
             self.assertEqual(self.found(body), [], body)
+
+
+class ComposeImagePin(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.detail) for f in run_rules("compose.yaml", src, C) if f.rule_id == "ACR-COMPOSE-003"]
+
+    def test_the_name_given_to_a_service_s_own_build_is_not_pulled(self):
+        src = ("services:\n  app:\n    build:\n      context: .\n    image: myapp\n  web:\n    image: web:latest\n\n"
+               "    # the front end\n    build: ./web\n  db:\n    image: postgres\n")
+        self.assertEqual(self.found(src), [(12, "Image 'postgres' can change between pulls.")])
+
+    def test_an_anchored_image_is_read_after_the_anchor(self):
+        src = ("services:\n  a:\n    image: &app apache/airflow:3.1.0\n  b:\n    image: *app\n  c:\n    image: &db postgres\n")
+        self.assertEqual(self.found(src), [(7, "Image 'postgres' can change between pulls.")])

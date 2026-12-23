@@ -31,16 +31,35 @@ def compose_host_mount(path, text, lines):
     yield from line_matches(compose_host_mount.info, path, lines, pat)
 
 
+def _has_sibling(lines: list[str], line: int, key: str) -> bool:
+    """True if the mapping that the 1-based `line` belongs to also has `key`."""
+    depth = len(lines[line - 1]) - len(lines[line - 1].lstrip())
+    for step in (-1, 1):
+        i = line - 1 + step
+        while 0 <= i < len(lines):
+            stripped = lines[i].lstrip()
+            here = len(lines[i]) - len(stripped)
+            if stripped and not stripped.startswith("#"):
+                if here < depth:
+                    break
+                if here == depth and re.match(rf"{key}\s*:", stripped):
+                    return True
+            i += step
+    return False
+
+
 @rule("ACR-COMPOSE-003", "Compose image not pinned (latest or no tag)", Severity.MEDIUM, "container", COMPOSE,
       fix="Pin each image to a version tag, ideally with its digest (image: postgres:16.4@sha256:...).",
       references=[COMPOSE_REF])
 def compose_image_pin(path, text, lines):
     info = compose_image_pin.info
-    pat = re.compile(r"""^\s*image\s*:\s*['"]?([^'"\s#]+)""")
+    pat = re.compile(r"""^\s*image\s*:\s*(?:&\S+\s+)?['"]?([^'"\s#]+)""")          # &name: a YAML anchor on the value
     for f in line_matches(info, path, lines, pat):
         ref = pat.match(lines[f.line - 1]).group(1)
         name = ref.rsplit("/", 1)[-1]
-        if "@sha256:" in ref or "$" in ref or (":" in name and not name.endswith(":latest")):
+        if "@sha256:" in ref or "$" in ref or ref.startswith("*") or (":" in name and not name.endswith(":latest")):
+            continue
+        if _has_sibling(lines, f.line, "build"):       # the name this service's own build is tagged with
             continue
         f.detail = f"Image '{ref}' can change between pulls."
         yield f
