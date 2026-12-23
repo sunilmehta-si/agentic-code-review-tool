@@ -304,3 +304,34 @@ class HiddenSecretPathTests(unittest.TestCase):
             self.assertNotIn("kept-value", hits)
             self.assertIn("café/app.py:1:needle = 1", hits)
             self.assertIn("latin.py:1:", hits)
+
+
+class MaskedBeforeCutTests(unittest.TestCase):
+    """What the tools return is cut out of the file after it was masked, not masked after it was cut."""
+
+    def setUp(self):
+        body = ["MIIEow" + c * 58 for c in "ABC"]
+        self.body = body
+        self.key = "-----BEGIN RSA PRIVATE" + " KEY-----\n" + "\n".join(body) + "\nQ9x=\n-----END RSA PRIVATE" + " KEY-----"
+        self.token = "ghp" + "_" + "Zq7" * 12
+
+    def test_part_of_a_private_key_or_token(self):
+        root = git_repo({"deploy.yaml": "key: |\n" + self.key + "\nafter: 1\n", "app.py": " " * 260 + f"t = '{self.token}'\n"})
+        tools = RepoTools(root, {})
+        text, _ = tools.call("read_file", {"path": "deploy.yaml", "start_line": 4, "end_line": 9})
+        self.assertNotIn("MIIEow", text)
+        self.assertNotIn("Q9x=", text)
+        self.assertIn("    8  after: 1", text)                                 # the numbers are still the file's
+        self.assertNotIn("MIIEow", tools.call("search_repo", {"pattern": "MIIEo"})[0])
+        self.assertNotIn(self.token[:20], tools.call("search_repo", {"pattern": "t = "})[0])
+
+    def test_code_after_a_mention_of_a_key_header_is_kept(self):
+        from agentic_code_review.agent.redact import redact
+        begin = "-----BEGIN RSA PRIVATE" + " KEY-----"
+        code = f'if "{begin}" in text:\n    return True\n+value = compute(1)\n'
+        self.assertIn('" in text:\n    return True\n+value = compute(1)\n', redact(code))
+        cut = redact("\n".join("+" + line for line in self.key.split("\n")[:3]) + "\n+x = 1\n")    # a diff that ends inside a key
+        self.assertNotIn("MIIEow", cut)
+        self.assertIn("+x = 1", cut)
+        one = redact('k = "' + self.key.replace("\n", "\\n") + '"  # note')
+        self.assertEqual(one, 'k = "[REDACTED private key]"  # note')
