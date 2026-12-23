@@ -80,3 +80,16 @@ class BaselinePruneTests(unittest.TestCase):
         rules = [e["rule"] for e in _json.loads((root / ".acr-baseline.json").read_text())["findings"]]
         self.assertEqual(rules, ["ACR-APP-002"])  # the new exec() finding was not accepted
         self.assertEqual(run(root, "baseline", "--check")[0], 0)
+
+    def test_entries_of_a_scanner_that_did_not_run_are_kept(self):
+        root = git_repo({"a.py": "os.system(a)\n", "Dockerfile": "FROM a:1\nUSER 1\n"})
+        entry = lambda rule, path, n: {"fingerprint": str(n) * 24, "rule": rule, "path": path}  # noqa: E731
+        (root / ".acr-baseline.json").write_text(json.dumps({"version": 1, "findings": [
+            entry("trivy:DS-0002", "Dockerfile", 1), entry("trivy:DS-0002", "gone/Dockerfile", 2), entry("ACR-APP-004", "a.py", 3)]}))
+        code, out = run(root, "baseline", "--check")  # --no-scanners: nothing says the trivy finding was fixed
+        self.assertEqual((code, "2 stale of 3" in out), (1, True), out)
+        self.assertIn("1 entry not checked", out)
+        run(root, "baseline", "--prune")
+        left = json.loads((root / ".acr-baseline.json").read_text())["findings"]
+        self.assertEqual([(e["rule"], e["path"]) for e in left], [("trivy:DS-0002", "Dockerfile")])
+        self.assertEqual(run(root, "baseline", "--check")[0], 0)

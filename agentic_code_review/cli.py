@@ -307,9 +307,13 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
         print(f"acr: config error: {exc}", file=sys.stderr)
         return 2
     result = review(root, full=True, use_scanners=not args.no_scanners, excludes=tuple(cfg.exclude),
+                    only_scanners=set(cfg.scanners) if cfg.scanners is not None else None,
                     disable=tuple(cfg.disable), severity_overrides=cfg.severity, includes=tuple(cfg.include),
                     custom_rules=tuple(cfg.custom_rules))
     path = args.output or cfg.baseline or baseline_mod.DEFAULT_PATH
+    if (args.check or args.prune) and (left := len(baseline_mod.unchecked(root, result, path))):
+        print(f"acr: {left} entr{'y' if left == 1 else 'ies'} not checked: the scanner that reported "
+              f"{'it' if left == 1 else 'them'} did not run.")
     if args.check:
         gone = baseline_mod.stale(root, result, path)
         for e in gone:

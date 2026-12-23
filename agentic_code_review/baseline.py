@@ -47,10 +47,27 @@ def entries(root: Path, path: str = DEFAULT_PATH) -> list[dict]:
     return [e for e in found if isinstance(e, dict) and "fingerprint" in e]
 
 
+def _unmatched(root: Path, result: ReviewResult, path: str) -> tuple[list[dict], list[dict]]:
+    """Entries no finding matches: those that are stale, and those of a scanner that did not run here (not installed,
+    failed, --no-scanners), about which this run can say nothing while their file is still there."""
+    current = {fingerprint(root, f) for f in result.findings}
+    gone, unknown = [], []
+    for e in entries(root, path):
+        if e["fingerprint"] in current:
+            continue
+        tool, scanner_rule, _ = str(e.get("rule", "")).partition(":")
+        (unknown if scanner_rule and tool not in result.scanners_run and e.get("path") in result.files else gone).append(e)
+    return gone, unknown
+
+
 def stale(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> list[dict]:
     """Baseline entries that no longer match any finding: the problem was fixed or the line changed."""
-    current = {fingerprint(root, f) for f in result.findings}
-    return [e for e in entries(root, path) if e["fingerprint"] not in current]
+    return _unmatched(root, result, path)[0]
+
+
+def unchecked(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> list[dict]:
+    """Entries of a scanner that did not run, so neither confirmed nor stale."""
+    return _unmatched(root, result, path)[1]
 
 
 def prune(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> tuple[int, int]:
