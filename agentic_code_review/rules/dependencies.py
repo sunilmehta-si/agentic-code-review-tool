@@ -89,7 +89,14 @@ def certifi_with_compromised_roots(path: str, text: str, lines: list[str]) -> It
 # A package URL or index over plain http, except on this machine (a local mirror or a test server).
 INSECURE_SOURCE = re.compile(
     r"""(registry\s*=\s*"|url\s*=\s*"|"resolved"\s*:\s*"|--(?:extra-)?index-url[=\s]+|(?:^|\s)-i\s+|--find-links[=\s]+|-f\s+)"""
-    r"""(http://(?!(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$))[^\s"']+)""")
+    r"""(http://[^\s"']+)""")
+THIS_MACHINE = {"localhost", "127.0.0.1", "[::1]"}
+
+
+def _host(url: str) -> str:
+    """The host a URL connects to: what follows user:password@, so http://localhost:80@pypi.example is not local and
+    http://ci:secret@localhost:3141 is."""
+    return re.match(r"\w+://(?:[^/?#]*@)?(\[[^\]]*\]|[^:/?#]*)", url).group(1).lower()
 TRUSTED_HOST = re.compile(r"^\s*--trusted-host[=\s]+(\S+)")
 
 
@@ -103,8 +110,8 @@ def insecure_package_source(path: str, text: str, lines: list[str]) -> Iterable[
     for i, line in enumerate(lines, start=1):
         if line.lstrip().startswith("#") or ignored(line, info.rule_id):
             continue
-        if m := INSECURE_SOURCE.search(line):
-            yield make(info, path, i, f"{public_url(m.group(2))}: anyone on the network path can serve a different package.")
+        if url := next((m.group(2) for m in INSECURE_SOURCE.finditer(line) if _host(m.group(2)) not in THIS_MACHINE), None):
+            yield make(info, path, i, f"{public_url(url)}: anyone on the network path can serve a different package.")
         elif m := TRUSTED_HOST.match(line):
             yield make(info, path, i, f"--trusted-host {m.group(1)} accepts any certificate, or none, from that host.")
 

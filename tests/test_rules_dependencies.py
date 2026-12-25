@@ -81,6 +81,20 @@ class InsecurePackageSourceRule(unittest.TestCase):
         self.assertIn("ACR-DEP-002", ids(*fine[-1], LOCK))
 
 
+    def details(self, line):
+        return [f.detail.split(":")[1] for f in base.run_rules("requirements.txt", line + "\n", LOCK) if f.rule_id == "ACR-DEP-002"]
+
+    def test_the_host_is_what_follows_the_user_and_password(self):
+        for url in ("http://localhost:80@pypi.evil.example/simple", "http://127.0.0.1@pypi.evil.example/simple",
+                    "http://localhost:8080:pw@pypi.evil.example/simple"):
+            self.assertEqual(self.details(f"--index-url {url}"), ["//pypi.evil.example/simple"], url)
+        for url in ("http://ci:hunter22@localhost:3141/root/pypi/+simple/", "http://ci@127.0.0.1/simple",
+                    "http://[::1]:3141/simple", "http://LOCALHOST:8080/simple"):
+            self.assertEqual(self.details(f"--index-url {url}"), [], url)
+        both = "--index-url http://localhost:3141/simple --extra-index-url http://pypi.corp/simple"
+        self.assertEqual(self.details(both), ["//pypi.corp/simple"])
+
+
 class ExtraIndexRule(unittest.TestCase):
     def test_an_extra_index_in_a_pip_file_is_flagged(self):
         self.assertIn("ACR-DEP-003", ids("requirements.txt", "--extra-index-url https://pkgs.corp/simple\nacme-auth==1.2\n", LOCK))
