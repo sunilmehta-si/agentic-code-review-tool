@@ -157,3 +157,23 @@ class ShellCallHoweverItIsWritten(unittest.TestCase):
                     'log.info("subprocess.run(x, shell=True) is banned")\n',
                     "# subprocess.run(cmd, shell=True)\n"):
             self.assertEqual(self.found(src), [], src)
+
+
+class HashDeclaredNotForSecurity(unittest.TestCase):
+    """The rule is "Weak hash used for security". usedforsecurity=False is how Python code says a digest is a cache key
+    or a checksum, and what FIPS builds require of such calls."""
+
+    def found(self, src):
+        return [f.line for f in run_rules("cache.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-007"]
+
+    def test_a_digest_declared_not_for_security_is_quiet(self):
+        for src in ("key = hashlib.md5(data, usedforsecurity=False).hexdigest()\n",
+                    "etag = hashlib.sha1(body, usedforsecurity = False)\n",
+                    "h = hashlib.md5(\n    b''.join(parts),\n    usedforsecurity=False,\n)\n"):
+            self.assertEqual(self.found(src), [], src)
+
+    def test_the_others_are_still_reported(self):
+        self.assertEqual(self.found("sig = hashlib.md5(pw).hexdigest()\n"), [1])
+        self.assertEqual(self.found("sig = hashlib.md5(pw, usedforsecurity=True).hexdigest()\n"), [1])
+        self.assertEqual(self.found("a = hashlib.sha1(x)\nb = hashlib.md5(y, usedforsecurity=False)\n"), [1])
+        self.assertEqual(self.found("a = hashlib.md5(x); b = other(y, usedforsecurity=False)\n"), [1])

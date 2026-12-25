@@ -260,7 +260,12 @@ def weak_hash(path, text, lines):
     pat = re.compile(r"hashlib\.(md5|sha1)\(|createHash\(\s*['\"](md5|sha1)['\"]|\b(md5|sha1)\.(New|Sum)\(")   # acr:ignore[ACR-APP-007]
     if path.endswith(".go") and _is_test(path):
         return
-    yield from line_matches(weak_hash.info, path, lines, pat)
+    # Python's own way to say a digest is a cache key or a checksum, not security: hashlib.md5(data, usedforsecurity=False)
+    starts = [text.count("\n", 0, m.start()) + 1 for m in re.finditer(r"hashlib\.(?:md5|sha1)(?=\()", text)
+              if not re.search(r"\busedforsecurity\s*=\s*False\b", _bracketed(text, m.end(), "(", ")"))]
+    for f in line_matches(weak_hash.info, path, lines, pat):
+        if "hashlib." not in lines[f.line - 1] or f.line in starts:
+            yield f
 
 
 @rule("ACR-APP-008", "JWT accepted without verifying its signature or expiry", Severity.CRITICAL, "app-security", PY + JS + GO,
