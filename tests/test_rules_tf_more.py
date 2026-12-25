@@ -104,6 +104,14 @@ class ModulePins(unittest.TestCase):
         for source in ("git::https://github.com/org/net.git?depth=1", "git::https://github.com/org/pref=x.git"):
             self.assertEqual(self.module(f'  source = "{source}"\n'), [1], source)
 
+    def test_the_source_is_the_one_in_use(self):
+        remote = '  source = "terraform-aws-modules/vpc/aws"\n'
+        self.assertEqual(self.module('  # source = "../../modules/vpc"\n' + remote), [1])
+        self.assertEqual(self.module('  /* source = "./vpc" */\n' + remote), [1])
+        self.assertEqual(self.module('  event_source = "./events"\n' + remote), [1])
+        self.assertEqual(self.module(remote + '  /*\n  version = "5.8.1"\n  */\n'), [1])
+        self.assertEqual(self.module('  # source = "terraform-aws-modules/vpc/aws"\n  source = "../modules/vpc"\n'), [])
+
 
 class OpenIngress(unittest.TestCase):
     def rule(self, cidr, ports="    from_port = 22\n    to_port   = 22\n", protocol='"tcp"'):

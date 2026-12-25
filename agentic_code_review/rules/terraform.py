@@ -245,11 +245,14 @@ def cluster_endpoint(path, text, lines):
       fix="Pin git modules with ?ref=<tag-or-sha> and registry modules with version = \"x.y.z\".")
 def module_pin(path, text, lines):
     info = module_pin.info
+    code, _heredoc = _code(lines)
     for start, end, header in _blocks(lines):
         if not header.startswith("module"):
             continue
-        block = "\n".join(lines[start - 1:end])
-        src = re.search(r'source\s*=\s*"([^"]+)"', block)
+        # Without comments, where an earlier source or a version is often left behind; and the argument named source,
+        # not an input of the module whose name ends in it (event_source).
+        block = "\n".join(code[start - 1:end])
+        src = re.search(r'(?<![\w-])source\s*=\s*"([^"]+)"', block)
         if not src or src.group(1).startswith(("./", "../")):
             continue
         s = src.group(1)
