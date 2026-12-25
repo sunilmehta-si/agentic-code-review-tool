@@ -148,6 +148,18 @@ class OpenIngress(unittest.TestCase):
         self.assertEqual(self.lines(azure), [8])
         self.assertEqual(self.lines(azure.replace('"22"', '"-"')), [])
 
+    def test_ports_written_as_numbers(self):
+        gcp = ('resource "google_compute_firewall" "x" {\n  allow {\n    protocol = "tcp"\n    ports = [80, 22]\n  }\n'
+               '  source_ranges = ["0.0.0.0/0"]\n}\n')
+        self.assertEqual(found(gcp, "ACR-TF-001"), [(6, "Ports [22] are reachable from anywhere.")])
+        for ports in ("[80, 443]", "[8022, 2200]", "[var.ssh_port]", "[local.ports[22]]"):
+            self.assertEqual(self.lines(gcp.replace("[80, 22]", ports)), [], ports)
+        azure = ('resource "azurerm_network_security_rule" "x" {\n  priority = 3389\n  direction = "Inbound"\n'
+                 '  access = "Allow"\n  destination_port_range = 22\n  source_address_prefix = "*"\n}\n')
+        self.assertEqual(found(azure, "ACR-TF-001"), [(6, "Ports [22] are reachable from anywhere.")])
+        self.assertEqual(self.lines(azure.replace("range = 22", "range = 443")), [])
+        self.assertEqual(self.lines(azure.replace("range = 22", "ranges = [443, 5432]")), [6])
+
     AZURE = ('  security_rule {{\n    direction = "{}"\n    access = "{}"\n    destination_port_range = "{}"\n'
              '    source_address_prefix = "*"\n  }}\n')
 

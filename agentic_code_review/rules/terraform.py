@@ -111,12 +111,20 @@ def _ports(block: str) -> set[int]:
     for lo, hi in zip(re.findall(r'\bfrom_port\s*=\s*"?(-?\d+)', block), re.findall(r'\bto_port\s*=\s*"?(-?\d+)', block)):
         add(lo, hi)
     for spec in re.findall(r"destination_port_ranges?\s*=\s*(\[[^\]]*|[^\n]*)", block):
-        for lo, hi in re.findall(r'"(\*|\d+)(?:-(\d+))?"', spec):
+        for lo, hi in _port_items(spec.lstrip("[")):
             add("0" if lo == "*" else lo, "65535" if lo == "*" else hi or lo)
     for spec in re.findall(r"\bports\s*=\s*\[([^\]]*)", block):          # GCP: "22" or "8000-9000"
-        for lo, hi in re.findall(r'"(\d+)(?:-(\d+))?"', spec):
-            add(lo, hi or lo)
+        for lo, hi in _port_items(spec):
+            if lo != "*":
+                add(lo, hi or lo)
     return ports
+
+
+def _port_items(spec: str) -> list[tuple[str, str]]:
+    """(first, last or "") for each port of a list or a single value: "22", "8000-9000", Azure's "*", or a bare 22,
+    which Terraform converts to the string the provider asks for. A number inside an expression (var.ports[0]) is not one."""
+    found = re.findall(r'"(\*|\d+)(?:-(\d+))?"|(?:^|[,\s])(\d+)(?=\s*(?:,|$))', spec.strip())
+    return [(lo or bare, hi) for lo, hi, bare in found]
 
 
 ALL_PORTS = re.compile(r'\b(ip_)?protocol\s*=\s*("(-1|all)"|-1\b)', re.I)  # AWS -1 / GCP "all": every port, every protocol
