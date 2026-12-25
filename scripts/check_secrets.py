@@ -86,6 +86,12 @@ def git(*args: str) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True, errors="replace").stdout
 
 
+def names(*args: str) -> list[str]:
+    """The paths a git command lists, as they are: -z keeps git from quoting a name with a non-ASCII letter
+    ("caf\\303\\251.pem") and keeps a name with a space in one piece."""
+    return [name for name in git(*args, "-z").split("\0") if name]
+
+
 def added_lines(diff: str) -> list[tuple[str, str]]:
     current, out = "?", []
     for raw in diff.splitlines():
@@ -110,13 +116,13 @@ AS_TEXT = ("-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text")
 
 
 def run_staged() -> list[Finding]:
-    findings = [Finding("forbidden-file", p, p) for p in git("diff", "--cached", "--name-only", "--diff-filter=ACMR").split() if forbidden_name(p)]
+    findings = [Finding("forbidden-file", p, p) for p in names("diff", "--cached", "--name-only", "--diff-filter=ACMR") if forbidden_name(p)]
     return findings + scan_added(git("diff", "--cached", *AS_TEXT))
 
 
 def run_all() -> list[Finding]:
     findings = []
-    for path in git("ls-files").splitlines():
+    for path in names("ls-files"):
         if forbidden_name(path):
             findings.append(Finding("forbidden-file", path, path))
         try:
@@ -132,7 +138,7 @@ def run_history() -> list[Finding]:
     findings = []
     for commit in git("rev-list", "--all").split():
         short = commit[:8]
-        for path in git("show", "--name-only", "--format=", commit).split():
+        for path in names("show", "--name-only", "--format=", commit):
             if forbidden_name(path):
                 findings.append(Finding("forbidden-file", f"{short}:{path}", path))
         findings += scan_added(git("show", *AS_TEXT, "--format=", commit), f"{short}:")

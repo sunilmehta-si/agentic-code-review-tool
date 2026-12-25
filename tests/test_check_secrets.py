@@ -13,36 +13,61 @@ import check_secrets  # noqa: E402
 KEY = "AKIA" + "ABCDEFGHIJKLMNOP"
 
 
-class WhatGitIsToldToShow(unittest.TestCase):
-    """scripts/check_secrets.py reads added lines from git's diff. What git prints is the repository's and the
-    developer's to configure: a .gitattributes line or an external diff tool must not empty what the scan reads."""
-
+class InARepository(unittest.TestCase):
     def repo(self, files):
+        """A throwaway repository with `files` staged, and the scanner run from inside it."""
         root = git_repo({"README.md": "hello\n"})
-        here = os.getcwd()
-        self.addCleanup(os.chdir, here)
+        self.addCleanup(os.chdir, os.getcwd())
         os.chdir(root)
         for name, body in files.items():
             (root / name).write_text(body)
         subprocess.run(["git", "add", "-A"], check=True, capture_output=True)
         return root
 
-    def rules(self, findings):
+    def commit(self):
+        subprocess.run(["git", "commit", "-qm", "add"], check=True, capture_output=True)
+
+    def found(self, findings):
         return sorted((f.rule, f.where.split(":")[-1]) for f in findings)
+
+
+class WhatGitIsToldToShow(InARepository):
+    """scripts/check_secrets.py reads added lines from git's diff. What git prints is the repository's and the
+    developer's to configure: a .gitattributes line or an external diff tool must not empty what the scan reads."""
 
     def test_a_staged_file_that_gitattributes_marks_as_not_text(self):
         self.repo({".gitattributes": "*.cfg -diff\n*.dat binary\n", "deploy.cfg": f"aws_key = {KEY}\n", "seed.dat": f"{KEY}\n"})
-        self.assertEqual(self.rules(check_secrets.run_staged()), [("aws-access-key-id", "deploy.cfg"), ("aws-access-key-id", "seed.dat")])
+        self.assertEqual(self.found(check_secrets.run_staged()), [("aws-access-key-id", "deploy.cfg"), ("aws-access-key-id", "seed.dat")])
 
     def test_a_staged_file_with_an_external_diff_tool_configured(self):
         self.repo({"deploy.cfg": f"aws_key = {KEY}\n"})
         subprocess.run(["git", "config", "diff.external", "true"], check=True)       # stands for difftastic and the like
-        self.assertEqual(self.rules(check_secrets.run_staged()), [("aws-access-key-id", "deploy.cfg")])
+        self.assertEqual(self.found(check_secrets.run_staged()), [("aws-access-key-id", "deploy.cfg")])
 
     def test_a_commit_in_the_history_of_a_file_marked_as_not_text(self):
         self.repo({".gitattributes": "*.cfg -diff\n", "deploy.cfg": f"aws_key = {KEY}\n"})
-        subprocess.run(["git", "commit", "-qm", "add"], check=True, capture_output=True)
-        self.assertEqual(self.rules(check_secrets.run_history()), [("aws-access-key-id", "deploy.cfg")])
+        self.commit()
+        self.assertEqual(self.found(check_secrets.run_history()), [("aws-access-key-id", "deploy.cfg")])
+
+
+class FilesThatMustNotBeCommitted(InARepository):
+    """git prints a name with a non-ASCII letter in quotes with escapes ("caf\\303\\251.pem"), which ends in a quote and
+    not in .pem; and a list of names split on spaces cuts a name with a space in two."""
+    FILES = {"café.pem": "x\n", "prod server.key": "x\n", "notes on .env files.md": "x\n"}
+    FORBIDDEN = [("forbidden-file", "café.pem"), ("forbidden-file", "prod server.key")]
+
+    def test_staged_names_git_would_quote_or_that_hold_a_space(self):
+        self.repo(self.FILES)
+        self.assertEqual(self.found(check_secrets.run_staged()), self.FORBIDDEN)
+
+    def test_the_same_names_in_the_history(self):
+        self.repo(self.FILES)
+        self.commit()
+        self.assertEqual(self.found(check_secrets.run_history()), self.FORBIDDEN)
+
+    def test_the_whole_tree_reads_a_file_with_such_a_name(self):
+        self.repo({**self.FILES, "café.txt": f"aws_key = {KEY}\n"})
+        self.assertEqual(self.found(check_secrets.run_all()), [("aws-access-key-id", "1"), *self.FORBIDDEN])
 
 
 if __name__ == "__main__":
