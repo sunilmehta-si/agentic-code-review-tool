@@ -104,7 +104,7 @@ def _formatted_from(text: str, pos: int) -> int | None:
           "and validate any user input.",
       references=["https://cwe.mitre.org/data/definitions/78.html"])
 def shell_injection(path, text, lines):
-    py = re.compile(r"\b(subprocess\.(run|call|Popen|check_output|check_call)\(.*shell\s*=\s*True|os\.system\(|os\.popen\()")
+    info = shell_injection.info
     # child_process's exec, by its module or by its bare name; /re/.exec(a + b) matches a string and session.exec(...) runs a
     # query, and in Python the bare name is the builtin that ACR-APP-003 reports
     js = re.compile(r"""(\b(child_process|childProcess|cp)\.|child_process["']\)\.|(?<![\w.$]))exec(Sync)?\(\s*(`[^`]*\$\{|[^)]*\+)""")  # acr:ignore
@@ -112,10 +112,61 @@ def shell_injection(path, text, lines):
     # something other than a quote (a variable, a Sprintf), or is a literal followed by a + rather than the )
     go = re.compile(r"""\bexec\.Command(Context)?\(\s*(ctx,\s*)?"(/bin/)?(sh|bash|zsh|dash|cmd|powershell)(\.exe)?",\s*"(-c|/[cC])",\s*"""
                     r"""(?:[^\s"]|"[^"]*"\s*[^\s)])""")
-    yield from line_matches(shell_injection.info, path, lines, py)
+    # Python: the whole call is read, since shell=True is often on a later line of it, under whatever name the file gave
+    # subprocess or its functions. A docstring or a message that shows a call makes none.
+    strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
+    for m in _shell_calls(text):
+        line = text.count("\n", 0, m.start()) + 1
+        src = lines[line - 1]
+        if any(a <= m.start() < b for a, b in strings) or ignored(src, info.rule_id) or src.lstrip().startswith(("#", "//")):
+            continue
+        f = make(info, path, line)
+        if m.lastgroup == "run":
+            flag = re.search(r"\bshell\s*=\s*True\b", _bracketed(text, m.start(), "(", ")"))
+            if not flag:
+                continue
+            last = text.count("\n", 0, m.start() + flag.start()) + 1
+            f.end_line = last if last > line else None
+        yield f
     if not path.endswith((".py", ".pyi", ".go")):
-        yield from line_matches(shell_injection.info, path, lines, js)
-    yield from line_matches(shell_injection.info, path, lines, go)
+        yield from line_matches(info, path, lines, js)
+    yield from line_matches(info, path, lines, go)
+
+
+RUNNERS = ("run", "call", "Popen", "check_output", "check_call")
+
+
+def _imported(text: str, module: str) -> tuple[set[str], dict[str, str]]:
+    """How a Python file reaches `module`: the names the module goes by (import subprocess as sp), always its own, and
+    the names its functions were imported under (from subprocess import run as launch gives launch -> run)."""
+    modules, functions = {module}, {}
+    for m in re.finditer(r"^[ \t]*import[ \t]+([^\n#;]+)", text, re.M):
+        for part in m.group(1).split(","):
+            words = part.split()
+            if words[:1] == [module] and len(words) == 3 and words[1] == "as":
+                modules.add(words[2])
+    for m in re.finditer(rf"^[ \t]*from[ \t]+{re.escape(module)}[ \t]+import[ \t]*(\([^)]*\)|[^\n#;]+)", text, re.M):
+        for part in re.sub(r"#[^\n]*|[()\\]", "", m.group(1)).split(","):
+            words = part.split()
+            if words and words[-1].isidentifier():
+                functions[words[-1]] = words[0]
+    return modules, functions
+
+
+def _shell_calls(text: str):
+    """Calls that hand a string to a shell: subprocess's runners (group "run", which still need shell=True) and
+    os.system and os.popen (group "sh")."""
+    sub, sub_names = _imported(text, "subprocess")
+    os_, os_names = _imported(text, "os")
+    bare_run = [n for n, fn in sub_names.items() if fn in RUNNERS]
+    bare_sh = [n for n, fn in os_names.items() if fn in ("system", "popen")]
+    alt = lambda names: "|".join(map(re.escape, sorted(names)))   # noqa: E731
+    parts = [rf"(?P<run>\b(?:{alt(sub)})\.(?:{'|'.join(RUNNERS)})\()", rf"(?P<sh>\b(?:{alt(os_)})\.(?:system|popen)\()"]
+    if bare_run:
+        parts[0] = parts[0][:-1] + rf"|(?<![\w.])(?<!def )(?:{alt(bare_run)})\()"
+    if bare_sh:
+        parts[1] = parts[1][:-1] + rf"|(?<![\w.])(?<!def )(?:{alt(bare_sh)})\()"
+    return re.finditer("|".join(parts), text)
 
 
 @rule("ACR-APP-003", "Dynamic code execution", Severity.HIGH, "app-security", PY + JS,
