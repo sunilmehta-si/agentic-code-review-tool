@@ -104,9 +104,14 @@ def scan_added(diff: str, label: str = "") -> list[Finding]:
     return findings
 
 
+# The added lines as they are in the files: not what an external diff tool (diff.external) or a textconv filter prints,
+# and not "Binary files differ" for a path that .gitattributes marks -diff or binary.
+AS_TEXT = ("-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text")
+
+
 def run_staged() -> list[Finding]:
     findings = [Finding("forbidden-file", p, p) for p in git("diff", "--cached", "--name-only", "--diff-filter=ACMR").split() if forbidden_name(p)]
-    return findings + scan_added(git("diff", "--cached", "-U0", "--no-color"))
+    return findings + scan_added(git("diff", "--cached", *AS_TEXT))
 
 
 def run_all() -> list[Finding]:
@@ -130,7 +135,7 @@ def run_history() -> list[Finding]:
         for path in git("show", "--name-only", "--format=", commit).split():
             if forbidden_name(path):
                 findings.append(Finding("forbidden-file", f"{short}:{path}", path))
-        findings += scan_added(git("show", "-U0", "--no-color", "--format=", commit), f"{short}:")
+        findings += scan_added(git("show", *AS_TEXT, "--format=", commit), f"{short}:")
     return findings
 
 
