@@ -60,6 +60,19 @@ class AiImportDetectionTests(unittest.TestCase):
         for path, text in (("a.py", "import os as openai\n"), ("a.py", "from ai import rules\n"), ("a.py", "x = 'import openai'\n")):
             self.assertNotIn("ai-code", kinds(path, text), text)
 
+    def test_the_names_the_libraries_are_imported_by(self):
+        # LangChain and AutoGen ship as langchain_openai, langchain_core, autogen_agentchat; Google's SDK is imported
+        # from the google namespace
+        for text in ("from langchain_openai import ChatOpenAI\n", "from langchain_core.prompts import ChatPromptTemplate\n",
+                     "import langchain_anthropic\n", "from langchain_community.llms import Ollama\n",
+                     "from autogen_agentchat.agents import AssistantAgent\n", "from google import genai\n",
+                     "from google import auth, genai\n", "from google import (\n    genai,\n)\n", "import google.generativeai as genai\n",
+                     "from google.genai import types\n", "from llama_index.core import VectorStoreIndex\n"):
+            self.assertIn("ai-code", kinds("a.py", text), text)
+        for text in ("from google import auth\n", "from google.cloud import storage\n", "import mcpack\n",
+                     "from langchainx import y\n", "from google import genaix\n", "from os import path as genai\n"):
+            self.assertNotIn("ai-code", kinds("a.py", text), text)
+
     def test_other_names_of_javascript_and_dockerfiles(self):
         for path in ("server.mjs", "server.cjs"):
             self.assertIn("lang:javascript", kinds(path, ""), path)
