@@ -30,7 +30,9 @@ def compose_host_mount(path, text, lines):
     # The source may be a variable's default: ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock.
     host = rf"""['"]?(\$\{{\w+:?-{host}\}}|{host})"""
     # source:target. A path alone is a place in the container (an anonymous volume, a tmpfs), not on the host.
-    pat = re.compile(rf"""^\s*-\s*{host}:|^\s*(-\s+)?source\s*:\s*{host}['"]?\s*(#.*)?$""")
+    # The short form is an item of a block list or of a list on one line: volumes: [./data:/data, /:/host].
+    pat = re.compile(rf"""^\s*-\s*{host}:|^\s*volumes\s*:\s*\[\s*([^\]#]*,\s*)?{host}:"""
+                     rf"""|^\s*(-\s+)?source\s*:\s*{host}['"]?\s*(#.*)?$""")
     yield from line_matches(compose_host_mount.info, path, lines, pat)
 
 
