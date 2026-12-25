@@ -100,3 +100,35 @@ class AssertedAuthorisation(unittest.TestCase):
                      "assert token is not None", "assert pool in ('', 'avg', 'token', 'map')", "assert padding == 0, 'padding is not allowed'",
                      'assert content, f"Invalid message for role `{role}`: {msg}"'):
             self.assertFalse(self.reported(line), line)
+
+
+class SqlInAStringWithQuotes(unittest.TestCase):
+    PY = {"app", "lang:python"}
+
+    def found(self, path, src):
+        return [(f.line, f.end_line) for f in run_rules(path, src, {"app", "lang:javascript"} if path.endswith(".js") else self.PY)
+                if f.rule_id == "ACR-APP-001"]
+
+    def test_a_value_joined_to_sql_that_holds_a_quote_is_reported(self):
+        # the textbook case: the statement's own ' closed the string for the rule, and nothing after it looked like a join
+        for src in ("""cur.execute("SELECT * FROM users WHERE name = '" + name + "'")\n""",
+                    """cur.execute('SELECT * FROM "users" WHERE id = ' + uid)\n""",
+                    """cur.execute("SELECT * FROM users WHERE name = '{}'".format(name))\n""",
+                    """cur.execute("UPDATE t SET note = 'it''s' WHERE id = %d" % row_id)\n""",
+                    """cur.execute(rf"SELECT * FROM t WHERE name ~ '\\d+{suffix}'")\n"""):
+            self.assertEqual(self.found("store.py", src), [(1, None)], src)
+        self.assertEqual(self.found("store.js", """db.query("SELECT * FROM users WHERE name = '" + req.body.name + "'")\n"""), [(1, None)])
+
+    def test_a_statement_written_over_several_lines(self):
+        self.assertEqual(self.found("store.py", 'cur.execute(\n    f"SELECT * FROM users WHERE id = {uid}"\n)\n'), [(1, 2)])
+        self.assertEqual(self.found("store.py", 'cur.execute("""\n    SELECT * FROM users\n    WHERE id = %s\n""" % uid)\n'), [(1, 4)])
+        self.assertEqual(self.found("store.py", 'cur.execute(\n    "SELECT * FROM users "\n    "WHERE id = " + uid\n)\n'), [(1, 3)])
+
+    def test_a_percent_or_a_quote_inside_the_statement_is_not_formatting(self):
+        for src in ("""cur.execute("SELECT * FROM users WHERE name LIKE '%admin%'")\n""",
+                    """cur.execute("SELECT * FROM t WHERE created > '2026-01-01' AND name = %s", (name,))\n""",
+                    """cur.execute("SELECT * FROM users " + "WHERE id = %s", (uid,))\n""",
+                    """cur.execute(\n    "SELECT * FROM users "\n    "WHERE id = %s",\n    (uid,),\n)\n""",
+                    '''"""Run it with cur.execute("SELECT " + column) and see."""\n''',
+                    """# cur.execute("SELECT * FROM t WHERE id = " + uid)\n"""):
+            self.assertEqual(self.found("store.py", src), [], src)
