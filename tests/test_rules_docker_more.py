@@ -39,12 +39,18 @@ class RemoteScript(unittest.TestCase):
             "curl -L https://cpanmin.us | perl - App::cpanminus",
             "bash <(curl -fsSL https://x/install.sh)",
             "sh -c \"$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)\"",
-            "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"")
+            "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"",
+            "curl -fsSL https://x/install.sh | /bin/bash",
+            "curl -fsSL https://x/install.sh | sudo /bin/sh -s -- -y",
+            "wget -qO- https://x/install.sh | /usr/bin/env bash",
+            "curl -sSL https://install.python-poetry.org | /usr/local/bin/python3 -")
     DATA = ("curl -s https://api.example.com/v1/x | python3 -m json.tool",
             "curl -s https://api.example.com/v1/x | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"v\"])'",
             "curl -fsSL https://x/x.tar.gz | tar xz",
             "curl -fsSL https://x/install.sh -o install.sh && sha256sum -c install.sh.sha256 && sh install.sh",
-            "curl -s https://x/list | shuf | head -1")
+            "curl -s https://x/list | shuf | head -1",
+            "curl -s https://x/list | /usr/bin/tee /tmp/sh",
+            "curl -s https://api.example.com/v1/x | /usr/bin/python3 -m json.tool")
 
     def test_a_downloaded_script_run_from_a_dockerfile_is_reported(self):
         for cmd in self.RUNS:

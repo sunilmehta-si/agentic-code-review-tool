@@ -128,13 +128,15 @@ def root_user(path, text, lines):
 
 
 # A downloaded script run without being saved and checked first; shared with the workflow rule ACR-GHA-012:
-# - piped into a shell, also through sudo with options (sudo -E bash, sudo -H sh) or env VAR=x;
+# - piped into a shell, also through sudo with options (sudo -E bash, sudo -H sh) or env VAR=x, each by its name or
+#   its full path (| /bin/bash, | /usr/bin/env bash);
 # - piped into an interpreter that reads its program from stdin (python3 -, bare perl), but not `| python -m json.tool`
 #   or `| python3 -c '...'`, which only read the download as data;
 # - a shell given the download as a file or a -c string: bash <(curl ...), sh -c "$(curl ...)".
+BIN = r"(?:[\w./-]{0,80}/)?"      # bounded, so a long run of slashes is not scanned again from each download
 REMOTE_SCRIPT = re.compile(
-    r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+(-[ugCDhpTr]\s+\S+\s+|-\S+\s+)*)?(env\s+(\w+=\S*\s+)*)?"
-    r"((ba|z|da|k)?sh\b|(python[\d.]*|perl|ruby|node)(\s+-(\s|$)|\s*($|[;&|)])))"
+    r"\b(curl|wget)\b[^|\n]*\|\s*(" + BIN + r"sudo\s+(-[ugCDhpTr]\s+\S+\s+|-\S+\s+)*)?(" + BIN + r"env\s+(\w+=\S*\s+)*)?"
+    + BIN + r"((ba|z|da|k)?sh\b|(python[\d.]*|perl|ruby|node)(\s+-(\s|$)|\s*($|[;&|)])))"
     r"|\b(ba|z|da|k)?sh\s+(-\w+\s+)*<\(\s*(curl|wget)\b"
     r"|\b(ba|z|da|k)?sh\s+(-\w+\s+)*-c\s+[\"']?\$\(\s*(curl|wget)\b")
 
