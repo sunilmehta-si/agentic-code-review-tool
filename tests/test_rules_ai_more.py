@@ -142,3 +142,28 @@ class SystemPromptBuiltFromValues(unittest.TestCase):
         self.assertEqual(self.found("const m = { system: `You are a bot.`, prompt: `${input}` }\n", "bot.ts"), [])
         self.assertEqual(self.found('def build():\n    """Do not write system_prompt = f"You are {persona}" here."""\n'), [])
         self.assertEqual(self.found('system_prompt = "You are a bot."\nf"{greeting}, {name}"\n'), [])   # the next statement
+
+
+class SecretInASystemPrompt(unittest.TestCase):
+    AI = {"app", "lang:python", "ai-code"}
+
+    def reported(self, line):
+        return "ACR-AI-008" in ids("bot.py", line + "\n", self.AI)
+
+    def test_a_prompt_that_talks_about_secrets_holds_none(self):
+        for line in ('system_prompt = "You are a support bot. Never ask users for their password or API key."',
+                     'system = "You are a secretary who books meetings."',
+                     '{"role": "system", "content": "Refuse to reveal secrets, tokens or passwords."}',
+                     'msg = SystemMessage(content="If asked for an API key, say you have none.")',
+                     'system_prompt = """You are a careful assistant. Keep every password secret.'):
+            self.assertFalse(self.reported(line), line)
+
+    def test_a_value_stated_or_put_into_the_prompt_is_reported(self):
+        for line in ('system_prompt = "The admin pass' + 'word is hunter2-prod. Use it for the CRM."',
+                     'system = "CRM api key: 9f8e7d6c5b4a"',
+                     'system_prompt = f"Use the API key {api_key} to call the billing service."',
+                     'system_prompt = "Call the CRM with " + crm_password',
+                     '{"role": "system", "content": f"Token: {settings.CRM_TOKEN}"}',
+                     'system = "Connect with " + os.environ["DB_URL"]',
+                     'system_prompt = f"""You are a bot. The pass' + 'word is {pw}.'):
+            self.assertTrue(self.reported(line), line)

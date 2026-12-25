@@ -184,10 +184,25 @@ def prompt_logging(path, text, lines):
       fix="Assume users can extract the system prompt. Keep credentials server-side and enforce access in code, not in prompt text.",
       references=[OWASP_LLM])
 def system_prompt_secret(path, text, lines):
-    pat = re.compile(r"""(["']role["']\s*:\s*["']system["'][^\n]*|\bsystem(_prompt|_message)?\s*=[^\n]*|SystemMessage\([^\n]*)"""
-                     r"""(password|passwd|api[_ -]?key|secret|access[_ -]?token|connection string|os\.environ|getenv\(|settings\.\w*(KEY|TOKEN|SECRET))""",
-                     re.I)
-    yield from line_matches(system_prompt_secret.info, path, lines, pat)
+    """A credential is in the prompt when a value is put into it (an f-string field, a + or an environment read named
+    like one) or when its text states one: "the admin password is ...", "api key: ...". A prompt that only talks about
+    them ("never ask users for their password", "you are a secretary") holds none."""
+    start = re.compile(r"""["']role["']\s*:\s*["']system["']|\bsystem(_prompt|_message)?\s*=|SystemMessage\(""", re.I)
+    for f in line_matches(system_prompt_secret.info, path, lines, start):
+        rest = lines[f.line - 1][start.search(lines[f.line - 1]).end():]
+        # a triple-quoted prompt goes on below: what the line holds of it is its text
+        opened = re.search(r"""([fF][rR]?|[rR][fF])?("{3}|'{3})(?!.*\2)""", rest)
+        code = _without_text(rest[:opened.start()] if opened else rest)
+        said = [quoted or template for _, quoted, template in STRING_LITERAL.findall(rest)]
+        if opened:
+            said.append(rest[opened.end():])
+            code += " ".join(re.findall(r"\{[^{}]*\}", rest[opened.end():])) if opened.group(1) else ""
+        if SECRET_IN_CODE.search(code) or any(SECRET_STATED.search(re.sub(r"\{[^{}]*\}", "x", body)) for body in said):
+            yield f
+
+
+SECRET_IN_CODE = re.compile(r"password|passwd|api[_ -]?key|secret|access[_ -]?token|os\.environ|getenv\(|settings\.\w*(KEY|TOKEN|SECRET)", re.I)
+SECRET_STATED = re.compile(r"(?i)(?<![a-z])(password|passwd|api[ _-]?key|secret|(access[ _-]?)?token|connection string)\b\s*(is\b|[:=])\s*\S")
 
 
 @rule("ACR-AI-009", "Agent loop has no step or iteration limit (LLM10 Unbounded Consumption)", Severity.MEDIUM,
