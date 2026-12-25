@@ -520,7 +520,8 @@ def exposed_service(path, text, lines):
 
 
 CREDENTIAL_KEY = re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)$")
-CREDENTIAL_URL = re.compile(r"://[^/\s:@]+:[^/\s@]{3,}@")  # scheme://user:password@host
+# scheme://user:password@host. The user may be empty, as Redis writes it: redis://:password@host.
+CREDENTIAL_URL = re.compile(r"://[^/\s:@]*:[^/\s@]{3,}@")
 
 
 @rule("ACR-K8S-018", "Credential stored in a ConfigMap", Severity.HIGH, "secrets", ["kubernetes"],

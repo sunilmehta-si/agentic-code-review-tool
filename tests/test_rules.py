@@ -831,6 +831,16 @@ class ConfigMapCredentialRule(unittest.TestCase):
         found = [f.line for f in base.run_rules("cm.yaml", cm, {"kubernetes"}) if f.rule_id == "ACR-K8S-018"]
         self.assertEqual(found, [7, 8])
 
+    def test_a_url_with_a_password_and_no_user_name(self):
+        def found(value):
+            cm = f"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  CACHE: {value}\n"
+            return "ACR-K8S-018" in ids("cm.yaml", cm, {"kubernetes"})
+        for value in ("redis://:hunter22@redis:6379/0", "rediss://:hunter22@cache.internal:6380", "amqp://:hunter22@mq//"):
+            self.assertTrue(found(value), value)
+        for value in ("redis://redis:6379/0", "redis://:${REDIS_PASSWORD}@redis:6379/0", "http://[::1]:8080/a@b",
+                      "http://proxy:3128", "'see https://example.com/a:b and mail ops@example.com'"):
+            self.assertFalse(found(value), value)
+
     def test_secrets_are_not_configmaps(self):
         sec = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: app\nstringData:\n  DB_PASSWORD: s3cr3tV4lue\n"
         self.assertNotIn("ACR-K8S-018", ids("s.yaml", sec, {"kubernetes"}))
