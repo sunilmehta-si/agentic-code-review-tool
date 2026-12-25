@@ -353,6 +353,42 @@ class RedactedValuesTests(unittest.TestCase):
             self.assertEqual(redact(line), line)  # a reference or a placeholder tells the reviewer there is no secret here
 
 
+class UnquotedValuesTests(unittest.TestCase):
+    """What the rules report as a secret (ACR-DOCKER-005, ACR-K8S-018) is mostly written without quotes."""
+    VALUE = "Sup3rS3cret" + "Pw99"
+
+    def test_values_of_env_lines_yaml_keys_and_options_are_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("ENV DB_PASS" + "WORD=%s", "ARG API_TOK" + "EN=%s", "ENV NPM_TOK" + "EN %s", "+      - POSTGRES_PASS" + "WORD=%s",
+                     "export AWS_SECRET_ACCESS_" + "KEY=%s", "  DB_PASS" + "WORD: %s", "+  pass" + "word: %s  # prod",
+                     "spring.datasource.pass" + "word=%s", "mysql --pass" + "word=%s -h db", "ENV A=1 API_K" + "EY=%s B=2"):
+            out = redact(line % self.VALUE)
+            self.assertNotIn(self.VALUE, out, line)
+            self.assertEqual(out, line % "[REDACTED]", line)                     # and nothing else on the line changes
+        self.assertEqual(redact("+      - POSTGRES_PASS" + "WORD=postgres"), "+      - POSTGRES_PASS" + "WORD=[REDACTED]")
+        self.assertEqual(redact("docker run -e (API_K" + "EY=%s), then" % self.VALUE), "docker run -e (API_K" + "EY=[REDACTED]), then")
+
+    def test_settings_references_and_code_are_left_to_read(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("ENV MAX_TOKENS=4096", "ENV POSTGRES_PASSWORD_FILE=/run/secrets/pg", "ENV API_TOKEN=$API_TOKEN", "ARG GITHUB_TOKEN",
+                     "ENV ALLOW_EMPTY_PASSWORD=yes", "      TOKEN: ${{ secrets.DEPLOY_TOKEN }}", "run: echo TOKEN=${{ secrets.X }} >> out",
+                     "  secretName: db-credentials-v2", "    password: str", "token = response.json()", "password = args.db1.password",
+                     'api_key=os.environ["OPENAI_API_KEY"],', "  password: {{ .Values.db.password }}", "self.token = token",
+                     "client = Client(api_key=settings.api_key, timeout=30)", "max_tokens: 1024", "tokenizer: bert-base-uncased",
+                     "api_key: APIKeyHeader", "  tokenUrl: https://login.example.com/oauth2/v2/token", "page_token=next123page",
+                     "export ANTHROPIC_API_KEY=...", "kubectl create secret generic db --from-file=db-password=./db-password.txt",
+                     "run = gateway(GATEWAY_API_KEY=KEY, MAX_INFLIGHT=9)", "# a switch (ALLOW_EMPTY_PASSWORD=yes) or a count (MAX_TOKENS=4096).",
+                     'out = "GATEWAY_API_KEY=(set)"', "jupyter lab --ServerApp.token= --ip=0.0.0.0",
+                     "# kubectl create secret generic db --from-file=db-password=./db-password.txt: the key is the file's name"):
+            self.assertEqual(redact(line), line)
+
+    def test_a_dockerfile_secret_does_not_reach_the_model_through_a_tool(self):
+        root = git_repo({"Dockerfile": "FROM alpine:3.20\nENV DB_PASS" + "WORD=" + self.VALUE + "\n"})
+        text, _ = RepoTools(root, {}).call("read_file", {"path": "Dockerfile", "start_line": 1, "end_line": 5})
+        self.assertNotIn(self.VALUE, text)
+        self.assertIn("ENV DB_PASS" + "WORD=[REDACTED]", text)
+
+
 class AnswerChecksTests(unittest.TestCase):
     """The model's answer is untrusted: what does not fit is dropped, and the deterministic findings stay."""
 
