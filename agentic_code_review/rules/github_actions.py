@@ -599,7 +599,7 @@ def _publishes(flow: dict) -> str:
     return ""
 
 
-def _restores_cache(uses: str, with_: dict) -> str:
+def _restores_cache(uses: str, with_: dict, uses_line: str = "") -> str:
     """What cache the step restores, or ''."""
     action, _, version = uses.partition("@")
     flag = lambda key: str(with_.get(key, "")).strip().lower()   # noqa: E731
@@ -607,15 +607,21 @@ def _restores_cache(uses: str, with_: dict) -> str:
         return action
     if action in ("actions/setup-node", "actions/setup-python", "actions/setup-java") and flag("cache"):
         return f"{action} cache: {with_['cache']}"
-    major = re.match(r"v?(\d+)", version)
-    if action == "actions/setup-go" and flag("cache") != "false" and (flag("cache") == "true" or
-                                                                       (major and int(major.group(1)) >= 4)):
+    if action == "actions/setup-go" and flag("cache") != "false" and (flag("cache") == "true" or _major(version, uses_line) >= 4):
         return "actions/setup-go (caches by default since v4)"
     if action == "astral-sh/setup-uv" and flag("enable-cache") == "true":
         return "astral-sh/setup-uv enable-cache"
     if action.startswith("docker/build-push-action") and "type=gha" in flag("cache-from"):
         return "docker/build-push-action cache-from type=gha"
     return ""
+
+
+def _major(ref: str, uses_line: str) -> int:
+    """The major version an action runs at: its tag (v4, v5.1.0) or, pinned to a commit, the version in the comment
+    beside the sha. A sha or a branch that says nothing is taken for a current release: the digits a sha happens to
+    start with are not a version."""
+    tag = re.fullmatch(r"v?(\d+)(\.\d+)*", ref) or re.search(r"#\s*v?(\d+)(?:\.\d+)*\b", uses_line)
+    return int(tag.group(1)) if tag else 10 ** 6
 
 
 @rule("ACR-GHA-020", "Release workflow restores a cache other workflows can write", Severity.MEDIUM, "ci-cd", GHA,
@@ -636,7 +642,7 @@ def release_cache(path, text, lines):
         writes = perms == "write-all" or (isinstance(perms, dict) and "write" in map(str, perms.values()))
         if not writes and not re.search(r"secrets\.(?!GITHUB_TOKEN\b)", str(job)):
             continue
-        if cache := _restores_cache(str(step["uses"]), _with(step)):
+        if cache := _restores_cache(str(step["uses"]), _with(step), lines[line - 1]):
             yield make(info, path, line, f"The workflow {why} and restores {cache}.")
 
 

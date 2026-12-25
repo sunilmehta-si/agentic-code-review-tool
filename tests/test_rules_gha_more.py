@@ -67,6 +67,27 @@ class ActorBotCheck(unittest.TestCase):
         self.assertEqual(found(self.wf("pull_request_target", "github.actor != 'dependabot[bot]'"), "ACR-GHA-019"), [])
 
 
+class SetupGoPinnedToACommit(unittest.TestCase):
+    """A commit sha says nothing about the version: its first characters were read as one, so 41dfa... was "v41" and
+    reported while 0aacc... and d35c5..., the same action a release apart, were "v0" and no version at all."""
+    WF = "on:\n  release:\n    types: [published]\npermissions:\n  contents: write\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n"
+
+    def reported(self, step):
+        return [line for line, *_ in found(self.WF + step, "ACR-GHA-020")]
+
+    def test_the_version_is_read_from_the_comment_beside_the_sha(self):
+        for sha in ("41dfa10bad2bb2ae585af6ee5bb4d7d973ad74ed", "0aaccfd150d50ccaeb58ebd88d36e91967a5f35b", "d35c59abb061a4a6fb18e82ac0862c26744d6ab5"):
+            self.assertEqual(self.reported(f"      - uses: actions/setup-go@{sha} # v5.1.0\n"), [10], sha)
+            self.assertEqual(self.reported(f"      - uses: actions/setup-go@{sha} # v3.5.0\n"), [], sha)       # before the default cache
+            self.assertEqual(self.reported(f"      - uses: actions/setup-go@{sha} # v5.1.0\n        with:\n          cache: false\n"), [], sha)
+
+    def test_a_sha_with_no_comment_is_taken_for_a_current_release(self):
+        for sha in ("41dfa10bad2bb2ae585af6ee5bb4d7d973ad74ed", "0aaccfd150d50ccaeb58ebd88d36e91967a5f35b", "d35c59abb061a4a6fb18e82ac0862c26744d6ab5"):
+            self.assertEqual(self.reported(f"      - uses: actions/setup-go@{sha}\n"), [10], sha)
+        self.assertEqual(self.reported("      - uses: actions/setup-go@v5\n"), [10])
+        self.assertEqual(self.reported("      - uses: actions/setup-go@v3\n"), [])
+
+
 class ReleaseCache(unittest.TestCase):
     def wf(self, on, steps, perms="    permissions:\n      contents: write\n"):
         return f"on:\n{on}jobs:\n  publish:\n    runs-on: ubuntu-latest\n{perms}    steps:\n" + steps
