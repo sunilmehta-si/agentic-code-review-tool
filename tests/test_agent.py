@@ -389,6 +389,42 @@ class UnquotedValuesTests(unittest.TestCase):
         self.assertIn("ENV DB_PASS" + "WORD=[REDACTED]", text)
 
 
+class UrlAndHeaderCredentialsTests(unittest.TestCase):
+    """Where a credential travels without a name beside it: user:password@ in a URL, and an Authorization header."""
+    PW, TOK = "Sup3rS3cret" + "Pw99", "Zx81kQp77LmN0a" + "B3abcdef"
+
+    def test_the_password_of_a_url_is_masked_and_the_rest_kept(self):
+        from agentic_code_review.agent.redact import redact
+        self.assertEqual(redact(f'DATABASE_URL = "postgres://admin:{self.PW}@db.internal:5432/app"'),
+                         'DATABASE_URL = "postgres://admin:[REDACTED]@db.internal:5432/app"')
+        self.assertEqual(redact(f"  url: redis://:{self.PW}@redis:6379/0"), "  url: redis://:[REDACTED]@redis:6379/0")
+        self.assertEqual(redact(f"git clone https://ci-bot:{self.PW}@git.example.com/org/repo.git"),
+                         "git clone https://ci-bot:[REDACTED]@git.example.com/org/repo.git")
+
+    def test_a_bearer_or_basic_value_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        self.assertEqual(redact('"headers": {"Authorization": "Bearer %s"}' % self.TOK), '"headers": {"Authorization": "Bearer [REDACTED]"}')
+        self.assertEqual(redact('curl -H "Authorization: bearer %s" https://api.example.com' % self.TOK),
+                         'curl -H "Authorization: bearer [REDACTED]" https://api.example.com')
+        self.assertEqual(redact("Authorization: Basic dXNlcjpwYXNzd29yZHM="), "Authorization: Basic [REDACTED]")
+
+    def test_references_ports_and_prose_are_left_to_read(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("url = postgres://app:${DB_PASSWORD}@db/app", 'dsn = f"postgres://{user}:{password}@{host}/db"',
+                     'dsn = "mysql://%s:%s@%s/app" % (user, pw, host)', "https://example.com:8443/path?to=a@b.example",
+                     "pip install git+ssh://git@github.com/org/repo.git@v1.0", "uses: docker://ghcr.io/org/tool:1.2@sha256:abc",
+                     "uses: docker://alpine:3.20@sha256:0a4eaa0eecf5f8c050e5bba433f58c052be7587ee8af3e8b3910ef9ab5fbe9f5",
+                     'headers = {"Authorization": f"Bearer {token}"}', 'curl -H "Authorization: Bearer $TOKEN" "$URL"',
+                     "Authorization: Bearer ${{ secrets.DEPLOY_TOKEN }}", "Clients send Bearer authentication with every request.",
+                     "The service uses Basic authenticationschemes only."):
+            self.assertEqual(redact(line), line)
+
+    def test_a_connection_string_in_a_file_the_reviewer_reads(self):
+        root = git_repo({"settings.py": f'DATABASE_URL = "postgres://admin:{self.PW}@db:5432/app"\n'})
+        text, _ = RepoTools(root, {}).call("read_file", {"path": "settings.py", "start_line": 1, "end_line": 1})
+        self.assertNotIn(self.PW, text)
+
+
 class AnswerChecksTests(unittest.TestCase):
     """The model's answer is untrusted: what does not fit is dropped, and the deterministic findings stay."""
 

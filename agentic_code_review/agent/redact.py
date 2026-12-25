@@ -23,6 +23,14 @@ QUOTED_NAME = re.compile(r"""(?i)(['"][a-z0-9_.-]*(password|passwd|secret|token|
 NOT_A_VALUE = re.compile(r"(?i)\$\{[^}]*\}|\$\([^)]*\)|\$\w+|\{\{.*\}\}|<[^>]*>|%\(?\w+\)?s?|change-?me|placeholder|your[_-][a-z_-]+|x{4,}|\*{4,}")
 KEY_TEXT = re.compile(r"[A-Za-z0-9+/=]{16}")
 
+# A credential with no name beside it: the password of scheme://user:password@host (what ACR-K8S-018 reports in a
+# ConfigMap), and the token or encoded user:password after Bearer or Basic (what ACR-MCP-002 reports in a header).
+# docker://alpine:3.20@sha256:... is an image's tag and digest.
+URL_PASSWORD = re.compile(r"""(://[^/\s:@'"]*:)([^/\s@'"]+)(?=@)(?!@sha\d+:)""")
+AUTH_SCHEME = re.compile(r"(?i)\b((?:bearer|basic)[ \t]+)([A-Za-z0-9._~+/=-]{16,})")
+# Put into the string by the program, not written in it: {password}, %s, %(pw)s.
+FORMAT_FIELD = re.compile(r"\{[^{}]*\}|%\(?\w*\)?[sd]")
+
 # Values written without quotes, which is how the secrets ACR-DOCKER-005 and ACR-K8S-018 report are written. NAME=value
 # with the name in capitals is an env file, a shell export, a Compose entry or a Dockerfile's ENV and ARG, where what
 # follows the = is the value itself; ENV NAME value is the Dockerfile's older form.
@@ -91,6 +99,17 @@ def redact(text: str) -> str:
             return m.group(0)
         start, end = m.start(3) - m.start(0), m.end(3) - m.start(0)
         return m.group(0)[:start] + "[REDACTED]" + m.group(0)[end:]
+
+    def _url(m: re.Match) -> str:
+        value = m.group(2)
+        return m.group(0) if NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or FORMAT_FIELD.fullmatch(value) \
+            else m.group(1) + "[REDACTED]"
+
+    def _scheme(m: re.Match) -> str:
+        value = m.group(2)                       # a token mixes digits or cases; a word after "Basic" in a sentence does not
+        mixed = re.search(r"\d", value) or (value != value.lower() and value != value.upper())
+        return m.group(1) + "[REDACTED]" if mixed else m.group(0)
+    text = AUTH_SCHEME.sub(_scheme, URL_PASSWORD.sub(_url, text))
 
     def _env(m: re.Match) -> str:
         name, value = m.group(1), m.group(2).rstrip(").,;")          # the punctuation of the sentence or call around it
