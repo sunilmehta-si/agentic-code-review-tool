@@ -16,7 +16,8 @@ COMPOSE_REF = "https://docs.docker.com/reference/compose-file/services/"
       fix="Remove privileged: true and network_mode/pid/ipc: host; add only the specific capability the service needs with cap_add.",
       references=[COMPOSE_REF])
 def compose_privileged(path, text, lines):
-    pat = re.compile(r"^\s*privileged\s*:\s*true\b|^\s*(network_mode|pid|ipc)\s*:\s*['\"]?host\b")
+    # Compose reads True, TRUE and a quoted "true" as true as well.
+    pat = re.compile(r"^\s*privileged\s*:\s*['\"]?(true|True|TRUE)\b|^\s*(network_mode|pid|ipc)\s*:\s*['\"]?host\b")
     yield from line_matches(compose_privileged.info, path, lines, pat)
 
 

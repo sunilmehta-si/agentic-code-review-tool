@@ -10,6 +10,17 @@ def service(body: str) -> str:
     return "services:\n  app:\n    image: nginx:1.29\n" + body
 
 
+class ComposePrivileged(unittest.TestCase):
+    def found(self, body):
+        return "ACR-COMPOSE-001" in ids("compose.yaml", service(body), C)
+
+    def test_true_in_the_other_spellings_compose_accepts(self):
+        for value in ("True", "TRUE", '"true"', "'true'", "true  # for the GPU"):
+            self.assertTrue(self.found(f"    privileged: {value}\n"), value)
+        for value in ("false", "False", '"false"', "${PRIVILEGED:-false}", "truely"):
+            self.assertFalse(self.found(f"    privileged: {value}\n"), value)
+
+
 class ComposeCapabilities(unittest.TestCase):
     def found(self, src):
         return [(f.line, f.severity.name, f.detail) for f in run_rules("compose.yaml", src, C)
