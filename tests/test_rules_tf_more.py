@@ -92,6 +92,30 @@ class BlocksAndComments(unittest.TestCase):
         self.assertEqual(found(trail, "ACR-TF-011"), [(2, "")])
 
 
+class ClusterEndpoint(unittest.TestCase):
+    def eks(self, cidrs):
+        return ('resource "aws_eks_cluster" "x" {\n  vpc_config {\n    endpoint_public_access = true\n'
+                f'    public_access_cidrs = {cidrs}\n  }}\n}}\n')
+
+    def lines(self, src):
+        return [line for line, _ in found(src, "ACR-TF-005")]
+
+    def test_an_endpoint_open_only_to_listed_networks_is_the_fix_not_the_finding(self):
+        for cidrs in ('["203.0.113.0/24"]', '[\n      "203.0.113.0/24",\n      "198.51.100.7/32",\n    ]', "var.office_cidrs"):
+            self.assertEqual(self.lines(self.eks(cidrs)), [], cidrs)
+        module = ('module "eks" {\n  source = "terraform-aws-modules/eks/aws"\n  version = "21.3.1"\n'
+                  '  cluster_endpoint_public_access = true\n  cluster_endpoint_public_access_cidrs = ["203.0.113.0/24"]\n}\n')
+        self.assertEqual(self.lines(module), [])
+
+    def test_an_endpoint_open_to_everyone_is_still_reported(self):
+        for cidrs in ('["0.0.0.0/0"]', '["203.0.113.0/24", "0.0.0.0/0"]', "[]", '[] # ["203.0.113.0/24"]'):
+            self.assertEqual(self.lines(self.eks(cidrs)), [3], cidrs)
+        other = 'resource "aws_eks_cluster" "y" {\n  vpc_config {\n    endpoint_public_access = true\n  }\n}\n'
+        self.assertEqual(self.lines(self.eks('["203.0.113.0/24"]') + other), [9])
+        legacy = self.eks('["203.0.113.0/24"]').replace("  vpc_config", "  enable_legacy_abac = true\n  vpc_config")
+        self.assertEqual(self.lines(legacy), [2])
+
+
 class ModulePins(unittest.TestCase):
     def module(self, body):
         return [line for line, _ in found('module "net" {\n' + body + '}\n', "ACR-TF-006")]

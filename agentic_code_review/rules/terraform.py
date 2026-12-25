@@ -246,7 +246,15 @@ def iam_wildcard(path, text, lines):
 def cluster_endpoint(path, text, lines):
     pat = re.compile(r'endpoint_public_access\s*=\s*true|private_cluster_enabled\s*=\s*false|enable_legacy_abac\s*=\s*true'
                      r'|local_account_disabled\s*=\s*false')
-    yield from _settings(cluster_endpoint.info, path, lines, pat)
+    code, _heredoc = _code(lines)
+    # An EKS endpoint that is public only to the networks listed in public_access_cidrs is the fix this rule gives. An
+    # empty list is AWS's default, everyone.
+    listed = [(start, end) for start, end, _header in _blocks(lines)
+              if (m := re.search(r"public_access_cidrs\s*=\s*(\[[^\]]*\]|[^\n]+)", "\n".join(code[start - 1:end])))
+              and not ANYWHERE.search(m.group(1)) and not re.fullmatch(r"\[\s*\]\s*", m.group(1))]
+    for f in _settings(cluster_endpoint.info, path, lines, pat):
+        if not ("endpoint_public_access" in code[f.line - 1] and any(start <= f.line <= end for start, end in listed)):
+            yield f
 
 
 @rule("ACR-TF-006", "Module source not pinned to a version", Severity.LOW, "iac", TF,
