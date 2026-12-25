@@ -62,6 +62,36 @@ class BlocksAndComments(unittest.TestCase):
         self.assertEqual(found(src, "ACR-TF-002"), [(2, "")])
 
 
+    def test_a_setting_spelt_out_in_a_comment_after_the_code_or_in_a_description_is_not_set(self):
+        for line, rule_id in (('publicly_accessible = false # publicly_accessible = true would expose it', "ACR-TF-002"),
+                              ('member = "user:a@example.com" // never "allUsers"', "ACR-TF-002"),
+                              ('storage_encrypted = true // storage_encrypted = false fails the audit', "ACR-TF-003"),
+                              ('role = "roles/viewer" /* was role = "roles/owner" */', "ACR-TF-004"),
+                              ('endpoint_public_access = false # endpoint_public_access = true for the demo', "ACR-TF-005"),
+                              ('description = "Set deletion_protection = false to allow terraform destroy"', "ACR-TF-007"),
+                              ('description = "http_tokens = \\"optional\\" keeps IMDSv1 working"', "ACR-TF-008"),
+                              ('enable_key_rotation = true # enable_key_rotation = false keeps one key', "ACR-TF-010"),
+                              ('uniform_bucket_level_access = true # uniform_bucket_level_access = false', "ACR-TF-012"),
+                              ('purge_protection_enabled = true # purge_protection_enabled = false', "ACR-TF-014")):
+            self.assertEqual(found(f'resource "aws_x" "x" {{\n  {line}\n}}\n', rule_id), [], line)
+        trail = 'resource "aws_cloudtrail" "x" {\n  enable_logging = true # enable_logging = false pauses the trail\n}\n'
+        self.assertEqual(found(trail, "ACR-TF-011"), [])
+        url = 'resource "aws_lambda_function_url" "x" {\n  authorization_type = "AWS_IAM" # not authorization_type = "NONE"\n}\n'
+        self.assertEqual(found(url, "ACR-TF-013"), [])
+
+    def test_a_setting_before_a_comment_in_a_list_or_in_a_heredoc_is_still_read(self):
+        for line, rule_id in (('publicly_accessible = true # for the demo', "ACR-TF-002"),
+                              ('members = ["user:a@example.com", "allUsers"] // public', "ACR-TF-002"),
+                              ('member = "${var.public ? "allUsers" : "user:a@example.com"}"', "ACR-TF-002"),
+                              ('db = { note = "a # b", deletion_protection = false }', "ACR-TF-007"),
+                              ('metadata = { "disable-legacy-endpoints" = "false" }', "ACR-TF-008")):
+            self.assertEqual(found(f'resource "aws_x" "x" {{\n  {line}\n}}\n', rule_id), [(2, "")], line)
+        policy = 'resource "google_x" "x" {\n  policy_data = <<EOF\n  {"bindings": [{"members": ["allUsers"]}]}\nEOF\n}\n'
+        self.assertEqual(found(policy, "ACR-TF-002"), [(3, "")])
+        trail = 'resource "aws_cloudtrail" "x" {\n  enable_logging = false # paused\n}\n'
+        self.assertEqual(found(trail, "ACR-TF-011"), [(2, "")])
+
+
 class ModulePins(unittest.TestCase):
     def module(self, body):
         return [line for line, _ in found('module "net" {\n' + body + '}\n', "ACR-TF-006")]
