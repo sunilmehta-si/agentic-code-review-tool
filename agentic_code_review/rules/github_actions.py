@@ -381,19 +381,38 @@ GITHUB_URL_VAR = re.compile(r"\$\{?(GITHUB_API_URL|GITHUB_SERVER_URL|GITHUB_GRAP
       references=[HARDENING])
 def secret_exfil(path, text, lines):
     info = secret_exfil.info
+    for start, end, command in _commands(lines):
+        if ENV_DUMP.search(command):
+            f = make(info, path, start, "The step dumps its environment, secrets included, into a network command or an encoder.")
+        elif NETWORK_CMD.search(command) and SECRET_REF.search(command):
+            urls = re.findall(r"https?://[^\s\"\'\)]+", command)
+            external = [u for u in urls if not GITHUB_HOSTS.match(u)]
+            if not external and (urls or GITHUB_URL_VAR.search(command)):
+                continue
+            f = make(info, path, start, f"A secret is sent to {public_url(external[0]) if external else 'a host named outside the script'}.")
+        else:
+            continue
+        f.end_line = end if end > start else None
+        yield f
+
+
+def _commands(lines: list[str]) -> Iterator[tuple[int, int, str]]:
+    """(first line, last line, text) of each command line of the run: scripts. A line that ends in a backslash or a
+    pipe goes on with the next: curl is usually written with its address on one line and its headers and data on others."""
     run_lines = _run_block_lines(lines)
-    for i, line in enumerate(lines, start=1):
-        if i not in run_lines or line.lstrip().startswith("#"):
+    i = 1
+    while i <= len(lines):
+        start = end = i
+        i += 1
+        command = lines[start - 1]
+        # `run: |` opens the script; its | is YAML's, not a pipe
+        if start not in run_lines or command.lstrip().startswith("#") or re.match(r"^\s*(-\s*)?run\s*:\s*[|>][-+0-9]*\s*(#.*)?$", command):
             continue
-        if ENV_DUMP.search(line):
-            yield make(info, path, i, "The step dumps its environment, secrets included, into a network command or an encoder.")
-            continue
-        if not (NETWORK_CMD.search(line) and SECRET_REF.search(line)):
-            continue
-        urls = re.findall(r"https?://[^\s\"\'\)]+", line)
-        external = [u for u in urls if not GITHUB_HOSTS.match(u)]
-        if external or not (urls or GITHUB_URL_VAR.search(line)):
-            yield make(info, path, i, f"A secret is sent to {public_url(external[0]) if external else 'a host named outside the script'}.")
+        while end < len(lines) and end + 1 in run_lines and command.rstrip().endswith(("\\", "|")):
+            end += 1
+            command = command.rstrip().removesuffix("\\") + " " + lines[end - 1].strip()
+        i = end + 1
+        yield start, end, command
 
 
 def _untrusted_env_names(lines: list[str]) -> set[str]:
