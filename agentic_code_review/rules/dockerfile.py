@@ -236,7 +236,10 @@ def world_writable(path, text, lines):
 
 
 # Download and install commands told to skip TLS or signature checks; shared with the workflow rule ACR-GHA-021.
-VERIFICATION_OFF = re.compile(r"\bcurl\b[^|\n]*\s(-[a-zA-Z]*k[a-zA-Z]*|--insecure)\b|\bwget\b[^|\n]*--no-check-certificate"
+# curl's -k is its own only up to the end of its command (&&, ; or |): kubectl apply -k, sort -k 2 and kill -KILL after
+# it are not, and neither is -K, which names a config file. An & alone is part of a URL's query string.
+VERIFICATION_OFF = re.compile(r"\bcurl\b(?:[^|&;\n]|&(?!&))*\s(-(?-i:[a-zA-Z]*k[a-zA-Z]*)|--insecure)\b"
+                              r"|\bwget\b[^|\n]*--no-check-certificate"
                               r"|--trusted-host\b|strict-ssl\s+false|--allow-untrusted\b|--allow-unauthenticated\b"
                               r"|--nogpgcheck\b|http\.sslVerify(\s+|=)false\b|GIT_SSL_NO_VERIFY|PIP_TRUSTED_HOST", re.I)
 

@@ -388,6 +388,18 @@ class BuildVerificationRule(unittest.TestCase):
         src = "FROM a:1\nRUN curl -fsSL https://x/t.tgz -o t.tgz && sha256sum -c t.sha256\nUSER 1\n"
         self.assertNotIn("ACR-DOCKER-008", ids("Dockerfile", src, {"dockerfile"}))
 
+    def test_a_k_option_of_a_later_command_is_not_curls(self):
+        for run in ("curl -fsSLO https://dl.k8s.io/v1.37.0/bin/linux/amd64/kubectl && kubectl apply -k ./overlays",
+                    "curl -fsSL https://x/list -o list; sort -k 2 list",
+                    "curl -fsS https://x/health && kill -KILL 1",
+                    "curl -K /etc/curlrc https://x/t.tgz -o t.tgz"):
+            self.assertNotIn("ACR-DOCKER-008", ids("Dockerfile", f"FROM a:1\nRUN {run}\nUSER 1\n", {"dockerfile"}), run)
+            wf = f"on: push\npermissions: {{}}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: {run}\n"
+            self.assertNotIn("ACR-GHA-021", ids(".github/workflows/x.yml", wf, {"github-actions"}), run)
+        for run in ("curl -fsSL 'https://x/t?a=1&b=2' -k -o t.tgz", "true && curl -sk https://x -o t",
+                    "curl -fsSL https://x/a -o a && curl --insecure https://x/b -o b"):
+            self.assertIn("ACR-DOCKER-008", ids("Dockerfile", f"FROM a:1\nRUN {run}\nUSER 1\n", {"dockerfile"}), run)
+
 
 class UnconfinedRule(unittest.TestCase):
     def test_seccomp_and_apparmor_unconfined(self):
