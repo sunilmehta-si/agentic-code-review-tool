@@ -380,6 +380,7 @@ class BuildVerificationRule(unittest.TestCase):
         df = {"dockerfile"}
         for line in ("RUN curl -fsSLk https://x/tool.tgz -o t.tgz", "RUN curl --insecure https://x", "RUN wget --no-check-certificate https://x",
                      "RUN pip install --trusted-host pypi.internal pkg", "RUN npm config set strict-ssl false",
+                     "RUN npm install --strict-ssl=false", "RUN yarn config set strict-ssl=false",
                      "RUN apk add --allow-untrusted /tmp/x.apk", "RUN yum install -y --nogpgcheck pkg",
                      "RUN git config --global http.sslVerify false", "ENV GIT_SSL_NO_VERIFY=1"):
             self.assertIn("ACR-DOCKER-008", ids("Dockerfile", f"FROM a:1\n{line}\nUSER 1\n", df), line)

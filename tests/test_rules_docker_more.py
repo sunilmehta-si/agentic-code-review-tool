@@ -272,6 +272,15 @@ class PackagesAndFilesOnContinuationLines(unittest.TestCase):
         self.assertEqual(self.found("COPY --chown=app:app \\\n    .env config.yaml /app/", "ACR-DOCKER-009"), [("ACR-DOCKER-009", 3)])
         self.assertEqual(self.found("COPY --chown=app:app \\\n    .env.example /app/", "ACR-DOCKER-009"), [])
 
+    def test_an_option_that_skips_tls_checks_on_a_line_of_its_own(self):
+        curl = "RUN curl -fsSL \\\n    --insecure \\\n    https://x/t.tgz -o t.tgz"
+        self.assertEqual(self.found(curl, "ACR-DOCKER-008"), [("ACR-DOCKER-008", 3)])
+        wget = "RUN apt-get update \\\n && wget -q https://x/t.tgz \\\n      --no-check-certificate"
+        self.assertEqual(self.found(wget, "ACR-DOCKER-008"), [("ACR-DOCKER-008", 4)])
+        self.assertEqual(self.found("RUN curl -fsSL https://x/t.tgz \\\n    -sk -o t.tgz", "ACR-DOCKER-008"), [("ACR-DOCKER-008", 3)])
+        kubectl = "RUN curl -fsSLO https://dl.k8s.io/v1.37.0/bin/linux/amd64/kubectl \\\n && kubectl apply \\\n    -k ./overlays"
+        self.assertEqual(self.found(kubectl, "ACR-DOCKER-008"), [])
+
     def test_the_text_of_a_heredoc_and_a_later_command_are_not_the_list(self):
         self.assertEqual(self.found("COPY <<EOF /entry.sh\n. /app/.env\nEOF", "ACR-DOCKER-009"), [])
         purge = "RUN apt-get install -y curl \\\n  && apt-get purge -y openssh-server"

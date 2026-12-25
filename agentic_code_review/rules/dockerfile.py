@@ -238,9 +238,9 @@ def world_writable(path, text, lines):
 # Download and install commands told to skip TLS or signature checks; shared with the workflow rule ACR-GHA-021.
 # curl's -k is its own only up to the end of its command (&&, ; or |): kubectl apply -k, sort -k 2 and kill -KILL after
 # it are not, and neither is -K, which names a config file. An & alone is part of a URL's query string.
-VERIFICATION_OFF = re.compile(r"\bcurl\b(?:[^|&;\n]|&(?!&))*\s(-(?-i:[a-zA-Z]*k[a-zA-Z]*)|--insecure)\b"
+VERIFICATION_OFF = re.compile(r"\bcurl\b[^|&;\n]*(?:&(?!&)[^|&;\n]*)*\s(-(?-i:[a-zA-Z]*k[a-zA-Z]*)|--insecure)\b"
                               r"|\bwget\b[^|\n]*--no-check-certificate"
-                              r"|--trusted-host\b|strict-ssl\s+false|--allow-untrusted\b|--allow-unauthenticated\b"
+                              r"|--trusted-host\b|strict-ssl(\s+|=)false|--allow-untrusted\b|--allow-unauthenticated\b"
                               r"|--nogpgcheck\b|http\.sslVerify(\s+|=)false\b|GIT_SSL_NO_VERIFY|PIP_TRUSTED_HOST", re.I)
 
 
@@ -249,6 +249,9 @@ VERIFICATION_OFF = re.compile(r"\bcurl\b(?:[^|&;\n]|&(?!&))*\s(-(?-i:[a-zA-Z]*k[
           "mirror instead of skipping checks; a man-in-the-middle can otherwise swap what gets installed.")
 def build_verification_off(path, text, lines):
     yield from line_matches(build_verification_off.info, path, lines, VERIFICATION_OFF)
+    # curl or wget on one line of a RUN and the option on a line of its own.
+    yield from _over_lines(build_verification_off.info, path, lines, VERIFICATION_OFF,
+                           re.compile(r"(?<!\S)(-[a-zA-Z]*k[a-zA-Z]*|--insecure|--no-check-certificate)\b"))
 
 
 CREDENTIAL_FILE = (r"(?<=[\s/\"\[,])(\.env(?![\w.-]*(example|sample|template))[\w.-]*|id_rsa|id_ecdsa|id_ed25519"
