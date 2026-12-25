@@ -163,6 +163,13 @@ class MovingGitRequirementRule(unittest.TestCase):
     def test_only_pip_files_are_read(self):
         self.assertNotIn("ACR-DEP-005", ids("uv.lock", 'source = { git = "https://github.com/org/pkg?rev=main" }\n', LOCK))
 
+    def test_a_file_in_a_requirements_folder_is_a_pip_file(self):
+        from agentic_code_review.classify import kinds
+        line = "pkg @ git+https://github.com/org/pkg.git@main\n"
+        for path in ("requirements/dev.txt", "api/requirements/production.txt"):
+            self.assertIn("ACR-DEP-005", ids(path, line, kinds(path, line)), path)
+        self.assertNotIn("ACR-DEP-005", ids("requirements/dev.txt", f"pkg @ git+https://github.com/org/pkg.git@{'a' * 40}\n", LOCK))
+
 
 DEPENDABOT = {"dependabot"}
 UPDATES = "version: 2\nupdates:\n  - package-ecosystem: pip\n    directory: /\n    schedule:\n      interval: weekly\n"

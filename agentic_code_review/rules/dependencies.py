@@ -10,7 +10,6 @@ from typing import Iterable, Iterator
 
 import yaml
 
-from ..classify import PIP_PINS
 from ..models import Finding, Severity
 from .base import ignored, line_matches, make, rule
 from .secrets import public_url
@@ -174,7 +173,7 @@ MOVING_GIT_REQUIREMENT = re.compile(
       references=("https://pip.pypa.io/en/stable/topics/vcs-support/",))
 def moving_git_requirement(path: str, text: str, lines: list[str]) -> Iterable[Finding]:
     info = moving_git_requirement.info
-    if not PIP_PINS.search(path.rsplit("/", 1)[-1]):
+    if not path.lower().endswith((".txt", ".in")):       # every pip file, requirements/dev.txt too; not a lock file
         return
     for i, line in enumerate(lines, start=1):
         m = MOVING_GIT_REQUIREMENT.match(line)
