@@ -40,6 +40,23 @@ class DemoTests(unittest.TestCase):
                     "ACR-K8S-024", "ACR-K8S-029", "ACR-AI-019", "ACR-AI-020", "ACR-DEP-008", "ACR-TF-016"):
             self.assertIn(rid, rules)
 
+    def test_the_readme_quotes_what_the_demo_reports(self):
+        # The README said 88 findings across 17 files long after new rules and new demo files had made it 146 across 26.
+        import re
+        readme = (DEMO.parents[1] / "README.md").read_text(encoding="utf-8")
+        quoted = re.search(r"reports \*\*(\d+) findings across (\d+) files\*\* "
+                           r"\((\d+) critical, (\d+) high, (\d+) medium, (\d+) low\)", readme)
+        self.assertIsNotNone(quoted, "the README no longer states the demo's totals")
+        found = review(DEMO, full=True, use_scanners=False).findings
+        by_severity = [sum(1 for f in found if f.severity.label() == label) for label in ("critical", "high", "medium", "low")]
+        self.assertEqual([int(n) for n in quoted.groups()], [len(found), len({f.path for f in found}), *by_severity])
+        # and each row of the sample table below it is a finding the run still reports
+        rows = re.findall(r"^\| \S+ \| \w+ \| `([^`:]+):(\d+)` \| [^|]+ \| `(ACR-[A-Z0-9]+-\d+)` \|$", readme, re.M)
+        self.assertGreaterEqual(len(rows), 10)
+        reported = {(f.path, f.line, f.rule_id) for f in found}
+        for path, line, rule_id in rows:
+            self.assertIn((path, int(line), rule_id), reported)
+
     def test_clean_pod_only_trips_the_rule_it_demonstrates(self):
         result = review(DEMO, full=True, use_scanners=False)
         self.assertEqual({f.rule_id for f in result.findings if f.path == "k8s/sandbox.yaml"}, {"ACR-K8S-012"})
