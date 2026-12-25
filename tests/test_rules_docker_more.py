@@ -210,6 +210,18 @@ class CopiedCredentials(unittest.TestCase):
             self.assertIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
 
 
+class AddRemoteUrl(unittest.TestCase):
+    def found(self, line):
+        return "ACR-DOCKER-004" in ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF)
+
+    def test_a_download_add_checks_against_a_checksum_is_verified(self):
+        digest = "sha256:" + "24454f830cdb571e2c4ad15481119c43b3cafd48dd869a9b2945d1036d1dc68d"
+        self.assertFalse(self.found(f"ADD --checksum={digest} https://example.com/tool.tgz /opt/"))
+        self.assertFalse(self.found(f"ADD --chown=app:app --checksum={digest} https://example.com/tool.tgz /opt/"))
+        self.assertTrue(self.found("ADD --chown=app:app https://example.com/tool.tgz /opt/"))
+        self.assertTrue(self.found("ADD --checksum= https://example.com/tool.tgz /opt/"))
+
+
 class NonrootBaseImage(unittest.TestCase):
     def test_the_rule_runs_on_a_distroless_nonroot_image(self):
         for ref in ("gcr.io/distroless/static:nonroot", "gcr.io/distroless/cc-debian12:debug-nonroot"):

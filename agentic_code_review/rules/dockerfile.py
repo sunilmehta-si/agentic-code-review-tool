@@ -161,7 +161,8 @@ def curl_pipe(path, text, lines):
       fix="Use COPY for local files; for remote files, download with checksum verification in a RUN step.",
       references=[CIS])
 def add_url(path, text, lines):
-    yield from line_matches(add_url.info, path, lines, re.compile(r"^\s*ADD\s+(--\S+\s+)*https?://", re.I))
+    # ADD --checksum=sha256:... fails the build when the download differs, which is the verification the fix asks for.
+    yield from line_matches(add_url.info, path, lines, re.compile(r"^\s*ADD\s+((?!--checksum=\S)--\S+\s+)*https?://", re.I))
 
 
 SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN(?!IZ)|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)
