@@ -238,7 +238,9 @@ def module_pin(path, text, lines):
         if not src or src.group(1).startswith(("./", "../")):
             continue
         s = src.group(1)
-        pinned = "?ref=" in s if s.startswith(("git::", "github.com", "git@")) else bool(re.search(r"^\s*version\s*=", block, re.M))
+        # ref is one argument of the URL's query and need not be the first: ?depth=1&ref=v1.2.0.
+        pinned = bool(re.search(r"[?&]ref=", s)) if s.startswith(("git::", "github.com", "git@")) else \
+            bool(re.search(r"^\s*version\s*=", block, re.M))
         if not pinned:
             yield make(info, path, start, f"Module source '{s}' is not pinned.")
 

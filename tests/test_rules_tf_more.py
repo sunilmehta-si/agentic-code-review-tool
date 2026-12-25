@@ -62,6 +62,19 @@ class BlocksAndComments(unittest.TestCase):
         self.assertEqual(found(src, "ACR-TF-002"), [(2, "")])
 
 
+class ModulePins(unittest.TestCase):
+    def module(self, body):
+        return [line for line, _ in found('module "net" {\n' + body + '}\n', "ACR-TF-006")]
+
+    def test_a_ref_after_another_argument_of_the_url_is_a_pin(self):
+        for source in ("git::https://github.com/org/net.git?depth=1&ref=v1.2.0",
+                       "git::https://github.com/org/net.git//modules/vpc?depth=1&ref=v1.2.0",
+                       "github.com/org/net?sshkey=abc&ref=4f1e2d3"):
+            self.assertEqual(self.module(f'  source = "{source}"\n'), [], source)
+        for source in ("git::https://github.com/org/net.git?depth=1", "git::https://github.com/org/pref=x.git"):
+            self.assertEqual(self.module(f'  source = "{source}"\n'), [1], source)
+
+
 class OpenIngress(unittest.TestCase):
     def rule(self, cidr, ports="    from_port = 22\n    to_port   = 22\n", protocol='"tcp"'):
         return ('resource "aws_security_group" "x" {\n  ingress {\n' + ports + f"    protocol = {protocol}\n    {cidr}\n" + "  }\n}\n")
