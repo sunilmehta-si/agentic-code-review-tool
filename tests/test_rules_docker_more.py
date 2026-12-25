@@ -200,6 +200,16 @@ class CopiedCredentials(unittest.TestCase):
             self.assertNotIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
 
 
+    def test_the_last_path_is_where_the_files_go_not_a_file_that_is_copied(self):
+        for line in ("COPY .env.example .env", "COPY .env.example /app/.env", "COPY known_hosts /root/.ssh/",
+                     "COPY config/aws.ini /root/.aws", 'COPY ["npmrc.public", "/root/.npmrc"]',
+                     "COPY --chown=app:app \\\n    app.py \\\n    /app/.env"):
+            self.assertNotIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
+        for line in ("COPY .env .env", "COPY .env /app/", "COPY .ssh/ /root/.ssh/", "ADD .npmrc .", "COPY a.py .env /app/",
+                     'COPY [".npmrc", "/root/.npmrc"]', "COPY \\\n    .env \\\n    /app/.env"):
+            self.assertIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
+
+
 class NonrootBaseImage(unittest.TestCase):
     def test_the_rule_runs_on_a_distroless_nonroot_image(self):
         for ref in ("gcr.io/distroless/static:nonroot", "gcr.io/distroless/cc-debian12:debug-nonroot"):

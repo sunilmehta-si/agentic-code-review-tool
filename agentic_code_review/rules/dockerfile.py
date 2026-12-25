@@ -257,8 +257,9 @@ CREDENTIAL_FILE = (r"(?<=[\s/\"\[,])(\.env(?![\w.-]*(example|sample|template))[\
           "for build-time credentials and inject runtime secrets from the platform; add the files to .dockerignore.",
       references=["https://docs.docker.com/build/building/secrets/"])
 def copied_credentials(path, text, lines):
-    # Also the JSON form, COPY [".env", "/app/"].
-    pat = re.compile(r"^\s*(COPY|ADD)\s+(--\S+\s+)*[^\n;]*?" + CREDENTIAL_FILE, re.I)
+    # Also the JSON form, COPY [".env", "/app/"]. The last path is where the files go, so another has to follow the
+    # one that matches: COPY .env.example .env and COPY known_hosts /root/.ssh/ copy no credential.
+    pat = re.compile(r"^\s*(COPY|ADD)\s+(--\S+\s+)*[^\n;]*?" + CREDENTIAL_FILE + r"(?=[\s\",\]]*[^\s\",\]])", re.I)
     yield from line_matches(copied_credentials.info, path, lines, pat)
     yield from _over_lines(copied_credentials.info, path, lines, pat, re.compile(CREDENTIAL_FILE, re.I))
 
