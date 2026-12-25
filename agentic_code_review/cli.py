@@ -272,7 +272,7 @@ def _cmd_review(args: argparse.Namespace) -> int:
         if result.ai_error:
             print(f"acr: AI review skipped: {result.ai_error}", file=sys.stderr)
     threshold = FAIL_LEVELS.get(args.fail_on)
-    rendered = {"markdown": lambda: report.to_markdown(result, threshold or Severity.CRITICAL),
+    rendered = {"markdown": lambda: report.to_markdown(result, threshold),
                 "json": lambda: report.to_json(result, threshold), "sarif": lambda: report.to_sarif(result),
                 "github": lambda: report.to_github(result), "gitlab": lambda: report.to_gitlab(result),
                 "junit": lambda: report.to_junit(result, threshold)}[args.format]()
@@ -282,13 +282,13 @@ def _cmd_review(args: argparse.Namespace) -> int:
         print(rendered)
     # Extra formats come from the same result, so scanners and the AI agent run only once.
     for path, render in ((args.sarif, lambda: report.to_sarif(result)), (args.json_out, lambda: report.to_json(result, threshold)),
-                         (args.md_out, lambda: report.to_markdown(result, threshold or Severity.CRITICAL))):
+                         (args.md_out, lambda: report.to_markdown(result, threshold))):
         if path:
             Path(path).write_text(render() + "\n", encoding="utf-8")
     if args.github_review:
         from .github import GitHubError, post_review
         try:
-            url = post_review(result, threshold or Severity.CRITICAL, pr=args.pr)
+            url = post_review(result, threshold, pr=args.pr)
             print(f"acr: review posted {url}".rstrip(), file=sys.stderr)
         except GitHubError as exc:
             print(f"acr: could not post the PR review: {exc}", file=sys.stderr)

@@ -105,7 +105,7 @@ def _comment_line(result: ReviewResult, f: Finding) -> int:
     return min((n for n in changed.added_lines if f.line <= n <= (f.end_line or f.line)), default=f.line)
 
 
-def build_review(result: ReviewResult, threshold: Severity, commit_id: str | None, already: set[str] = frozenset()) -> dict:
+def build_review(result: ReviewResult, threshold: Severity | None, commit_id: str | None, already: set[str] = frozenset()) -> dict:
     shown = [f for f in result.findings if f.ai_verdict != "false_positive"]
     fresh = [f for f in shown if not f.fingerprint or f.fingerprint not in already]
     comments = [{"path": f.path, "line": _comment_line(result, f), "side": "RIGHT",
@@ -128,7 +128,7 @@ def build_review(result: ReviewResult, threshold: Severity, commit_id: str | Non
     return review
 
 
-def post_review(result: ReviewResult, threshold: Severity, repo: str | None = None, pr: int | None = None,
+def post_review(result: ReviewResult, threshold: Severity | None, repo: str | None = None, pr: int | None = None,
                 token: str | None = None, request=_request) -> str:
     token = token or os.environ.get("GITHUB_TOKEN")
     if not token:
