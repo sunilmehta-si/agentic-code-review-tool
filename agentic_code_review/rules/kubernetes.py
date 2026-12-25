@@ -460,7 +460,9 @@ def restricted_profile_gaps(path, text, lines):
 
 
 # Not a committed value: a template field or placeholder, or one SOPS encrypted, which is the fix these rules recommend.
-NOT_LITERAL = re.compile(r"\{\{|\$\{|<|CHANGE|REPLACE|^ENC\[AES256_GCM,", re.I)
+# A placeholder in angle brackets is a word between the two (<password>, <YOUR TOKEN>); a < alone is a character of a
+# generated password.
+NOT_LITERAL = re.compile(r"\{\{|\$\{|<[a-z][\w .-]*>|CHANGE|REPLACE|^ENC\[AES256_GCM,", re.I)
 # The same once decoded. Anchored, because the bytes of a real key can hold any of those characters.
 ENCODED_PLACEHOLDER = re.compile(rb"\s*(<[^<>\n]+>|\$\{\w+\}|(change|replace)[ _-]?(me|this|with)[\w .-]*)\s*", re.I)
 

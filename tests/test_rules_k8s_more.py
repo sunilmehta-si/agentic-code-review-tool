@@ -262,6 +262,15 @@ class CommittedSecretValues(unittest.TestCase):
         self.assertEqual(self.found("ConfigMap", "data", "hunter2hunter2"), ["ACR-K8S-018"])
 
 
+    def test_a_value_with_a_less_than_sign_in_it_is_not_a_placeholder(self):
+        for value in ("'p<9Kz!x7Qw2'", "'7c>Vq<Tz81mNe4'", "'<<EOF8aGh2Lq'"):
+            self.assertEqual(self.found("Secret", "stringData", value), ["ACR-K8S-011"], value)
+            self.assertEqual(self.found("ConfigMap", "data", value), ["ACR-K8S-018"], value)
+        for value in ("<api-token>", "'<YOUR API TOKEN>'", "Bearer <token>", "postgres://app:<password>@db:5432/app"):
+            self.assertEqual(self.found("Secret", "stringData", value), [], value)
+            self.assertEqual(self.found("ConfigMap", "data", value), [], value)
+
+
 class ImagePinTests(unittest.TestCase):
     def found(self, src):
         return [(f.line, f.detail) for f in run_rules("x.yaml", src, K8S) if f.rule_id == "ACR-K8S-005"]
