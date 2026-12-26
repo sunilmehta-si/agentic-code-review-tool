@@ -128,13 +128,15 @@ def root_user(path, text, lines):
 
 
 # A downloaded script run without being saved and checked first; shared with the workflow rule ACR-GHA-012:
-# - piped into a shell, also through sudo with options (sudo -E bash, sudo -H sh) or env VAR=x;
+# - piped into a shell, also through sudo with options (sudo -E bash, sudo -H sh) or env VAR=x, each by its name or
+#   its full path (| /bin/bash, | /usr/bin/env bash);
 # - piped into an interpreter that reads its program from stdin (python3 -, bare perl), but not `| python -m json.tool`
 #   or `| python3 -c '...'`, which only read the download as data;
 # - a shell given the download as a file or a -c string: bash <(curl ...), sh -c "$(curl ...)".
+BIN = r"(?:[\w./-]{0,80}/)?"      # bounded, so a long run of slashes is not scanned again from each download
 REMOTE_SCRIPT = re.compile(
-    r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+(-[ugCDhpTr]\s+\S+\s+|-\S+\s+)*)?(env\s+(\w+=\S*\s+)*)?"
-    r"((ba|z|da|k)?sh\b|(python[\d.]*|perl|ruby|node)(\s+-(\s|$)|\s*($|[;&|)])))"
+    r"\b(curl|wget)\b[^|\n]*\|\s*(" + BIN + r"sudo\s+(-[ugCDhpTr]\s+\S+\s+|-\S+\s+)*)?(" + BIN + r"env\s+(\w+=\S*\s+)*)?"
+    + BIN + r"((ba|z|da|k)?sh\b|(python[\d.]*|perl|ruby|node)(\s+-(\s|$)|\s*($|[;&|)])))"
     r"|\b(ba|z|da|k)?sh\s+(-\w+\s+)*<\(\s*(curl|wget)\b"
     r"|\b(ba|z|da|k)?sh\s+(-\w+\s+)*-c\s+[\"']?\$\(\s*(curl|wget)\b")
 
@@ -159,7 +161,8 @@ def curl_pipe(path, text, lines):
       fix="Use COPY for local files; for remote files, download with checksum verification in a RUN step.",
       references=[CIS])
 def add_url(path, text, lines):
-    yield from line_matches(add_url.info, path, lines, re.compile(r"^\s*ADD\s+(--\S+\s+)*https?://", re.I))
+    # ADD --checksum=sha256:... fails the build when the download differs, which is the verification the fix asks for.
+    yield from line_matches(add_url.info, path, lines, re.compile(r"^\s*ADD\s+((?!--checksum=\S)--\S+\s+)*https?://", re.I))
 
 
 SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN(?!IZ)|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)
@@ -233,8 +236,11 @@ def world_writable(path, text, lines):
 
 
 # Download and install commands told to skip TLS or signature checks; shared with the workflow rule ACR-GHA-021.
-VERIFICATION_OFF = re.compile(r"\bcurl\b[^|\n]*\s(-[a-zA-Z]*k[a-zA-Z]*|--insecure)\b|\bwget\b[^|\n]*--no-check-certificate"
-                              r"|--trusted-host\b|strict-ssl\s+false|--allow-untrusted\b|--allow-unauthenticated\b"
+# curl's -k is its own only up to the end of its command (&&, ; or |): kubectl apply -k, sort -k 2 and kill -KILL after
+# it are not, and neither is -K, which names a config file. An & alone is part of a URL's query string.
+VERIFICATION_OFF = re.compile(r"\bcurl\b[^|&;\n]*(?:&(?!&)[^|&;\n]*)*\s(-(?-i:[a-zA-Z]*k[a-zA-Z]*)|--insecure)\b"
+                              r"|\bwget\b[^|\n]*--no-check-certificate"
+                              r"|--trusted-host\b|strict-ssl(\s+|=)false|--allow-untrusted\b|--allow-unauthenticated\b"
                               r"|--nogpgcheck\b|http\.sslVerify(\s+|=)false\b|GIT_SSL_NO_VERIFY|PIP_TRUSTED_HOST", re.I)
 
 
@@ -243,6 +249,9 @@ VERIFICATION_OFF = re.compile(r"\bcurl\b[^|\n]*\s(-[a-zA-Z]*k[a-zA-Z]*|--insecur
           "mirror instead of skipping checks; a man-in-the-middle can otherwise swap what gets installed.")
 def build_verification_off(path, text, lines):
     yield from line_matches(build_verification_off.info, path, lines, VERIFICATION_OFF)
+    # curl or wget on one line of a RUN and the option on a line of its own.
+    yield from _over_lines(build_verification_off.info, path, lines, VERIFICATION_OFF,
+                           re.compile(r"(?<!\S)(-[a-zA-Z]*k[a-zA-Z]*|--insecure|--no-check-certificate)\b"))
 
 
 CREDENTIAL_FILE = (r"(?<=[\s/\"\[,])(\.env(?![\w.-]*(example|sample|template))[\w.-]*|id_rsa|id_ecdsa|id_ed25519"
@@ -255,8 +264,9 @@ CREDENTIAL_FILE = (r"(?<=[\s/\"\[,])(\.env(?![\w.-]*(example|sample|template))[\
           "for build-time credentials and inject runtime secrets from the platform; add the files to .dockerignore.",
       references=["https://docs.docker.com/build/building/secrets/"])
 def copied_credentials(path, text, lines):
-    # Also the JSON form, COPY [".env", "/app/"].
-    pat = re.compile(r"^\s*(COPY|ADD)\s+(--\S+\s+)*[^\n;]*?" + CREDENTIAL_FILE, re.I)
+    # Also the JSON form, COPY [".env", "/app/"]. The last path is where the files go, so another has to follow the
+    # one that matches: COPY .env.example .env and COPY known_hosts /root/.ssh/ copy no credential.
+    pat = re.compile(r"^\s*(COPY|ADD)\s+(--\S+\s+)*[^\n;]*?" + CREDENTIAL_FILE + r"(?=[\s\",\]]*[^\s\",\]])", re.I)
     yield from line_matches(copied_credentials.info, path, lines, pat)
     yield from _over_lines(copied_credentials.info, path, lines, pat, re.compile(CREDENTIAL_FILE, re.I))
 

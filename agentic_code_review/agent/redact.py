@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import re
 
-from ..rules.secrets import GENERIC_TO_MASK, PROVIDER_PATTERNS
+from ..rules.dockerfile import _is_secret as env_secret
+from ..rules.secrets import GENERIC_TO_MASK, NAME_OR_URL_VALUE, PROVIDER_PATTERNS, SLUG_VALUE
 
 PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
@@ -21,6 +22,41 @@ QUOTED_NAME = re.compile(r"""(?i)(['"][a-z0-9_.-]*(password|passwd|secret|token|
 # "sample" somewhere in it: there a miss is a finding not reported, here it is a password sent to the model provider.
 NOT_A_VALUE = re.compile(r"(?i)\$\{[^}]*\}|\$\([^)]*\)|\$\w+|\{\{.*\}\}|<[^>]*>|%\(?\w+\)?s?|change-?me|placeholder|your[_-][a-z_-]+|x{4,}|\*{4,}")
 KEY_TEXT = re.compile(r"[A-Za-z0-9+/=]{16}")
+
+# A credential with no name beside it: the password of scheme://user:password@host (what ACR-K8S-018 reports in a
+# ConfigMap), and the token or encoded user:password after Bearer or Basic (what ACR-MCP-002 reports in a header).
+# docker://alpine:3.20@sha256:... is an image's tag and digest.
+URL_PASSWORD = re.compile(r"""(://[^/\s:@'"]*:)([^/\s@'"]+)(?=@)(?!@sha\d+:)""")
+AUTH_SCHEME = re.compile(r"(?i)\b((?:bearer|basic)[ \t]+)([A-Za-z0-9._~+/=-]{16,})")
+# Put into the string by the program, not written in it: {password}, %s, %(pw)s.
+FORMAT_FIELD = re.compile(r"\{[^{}]*\}|%\(?\w*\)?[sd]")
+
+# Values written without quotes, which is how the secrets ACR-DOCKER-005 and ACR-K8S-018 report are written. NAME=value
+# with the name in capitals is an env file, a shell export, a Compose entry or a Dockerfile's ENV and ARG, where what
+# follows the = is the value itself; ENV NAME value is the Dockerfile's older form.
+ENV_STYLE = re.compile(r"""(?<![\w.-])([A-Z][A-Z0-9_]*)=([^\s'"]+)""")
+ENV_LEGACY = re.compile(r"(?im)^([+ -]?[ \t]*ENV[ \t]+)(\w+)([ \t]+)(\S.*?)[ \t]*$")
+# Any other `name: value` or `name=value` (a YAML key, a properties file, a command-line option). In code the same shape
+# holds a variable, a type or a call, so only a value that looks like a credential is masked: see _credential_like.
+UNQUOTED = re.compile(r"""(?im)(?<![\w.-])([a-z0-9_.-]{0,80}(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
+                      r"""[a-z0-9_.-]{0,80})(["']?[ \t]*[:=][ \t]*)([^\s'"`,;(){}\[\]\\]{8,})(?=$|[\s,;)\]}\\])""")
+# No literal at all: a reference ($TOKEN, ${{ secrets.X }}), what an earlier pass left, a call, a path to a file, a
+# constant's name, or dots standing for a value.
+NOT_A_LITERAL = re.compile(r"\$|\[REDACTED|[^()]*\(|(\.{0,2}|~)/[\w./-]*:?$|[A-Z_]+$|[^A-Za-z0-9]*$")
+# A name for where a secret is kept or what it is called, or a setting about tokens: secretName, tokenUrl, max_tokens.
+REFERENCE_NAME = re.compile(r"(?i)(tokens|tokeni[sz]\w*|page[_-]?token|names?|refs?|path|file|dir|url|uri|endpoint|header|type|kind|mode|ttl"
+                            r"|length|count|id|env|var|field|label|prefix|suffix|format|version|enabled|required)$")
+
+
+def _credential_like(name: str, value: str) -> bool:
+    """Whether an unquoted value is a credential rather than code or a setting: not a reference or a placeholder, not
+    lower-case words joined by separators (a resource's name), not one word of letters (a type, a variable) or an
+    attribute of something (args.password), and not a number."""
+    if NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or REFERENCE_NAME.search(name):
+        return False
+    if SLUG_VALUE.match(value) or NAME_OR_URL_VALUE.match(value) or re.fullmatch(r"[\d.,:_-]+|[A-Za-z_]\w*(\.[A-Za-z_]\w*)+", value):
+        return False
+    return bool(re.search(r"\d|[^\w.]", value))
 
 
 def _redact_keys(text: str) -> str:
@@ -63,4 +99,33 @@ def redact(text: str) -> str:
             return m.group(0)
         start, end = m.start(3) - m.start(0), m.end(3) - m.start(0)
         return m.group(0)[:start] + "[REDACTED]" + m.group(0)[end:]
-    return QUOTED_NAME.sub(_value, GENERIC_TO_MASK.sub(_value, text))
+
+    def _url(m: re.Match) -> str:
+        value = m.group(2)
+        return m.group(0) if NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or FORMAT_FIELD.fullmatch(value) \
+            else m.group(1) + "[REDACTED]"
+
+    def _scheme(m: re.Match) -> str:
+        value = m.group(2)                       # a token mixes digits or cases; a word after "Basic" in a sentence does not
+        mixed = re.search(r"\d", value) or (value != value.lower() and value != value.upper())
+        return m.group(1) + "[REDACTED]" if mixed else m.group(0)
+    text = AUTH_SCHEME.sub(_scheme, URL_PASSWORD.sub(_url, text))
+
+    def _env(m: re.Match) -> str:
+        name, value = m.group(1), m.group(2).rstrip(").,;")          # the punctuation of the sentence or call around it
+        if NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or not env_secret(name, value):
+            return m.group(0)
+        return f"{name}=[REDACTED]{m.group(2)[len(value):]}"
+
+    def _env_legacy(m: re.Match) -> str:
+        value = m.group(4).strip("\"'")
+        if NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or not env_secret(m.group(2), value):
+            return m.group(0)
+        return m.group(1) + m.group(2) + m.group(3) + "[REDACTED]"
+
+    def _unquoted(m: re.Match) -> str:
+        # `--ServerApp.token= --ip=0.0.0.0` sets an empty token: what follows the space is the next option
+        next_option = m.group(2)[-1].isspace() and m.group(3).startswith("-")
+        return m.group(1) + m.group(2) + "[REDACTED]" if _credential_like(m.group(1), m.group(3)) and not next_option else m.group(0)
+    text = ENV_STYLE.sub(_env, ENV_LEGACY.sub(_env_legacy, text))
+    return UNQUOTED.sub(_unquoted, QUOTED_NAME.sub(_value, GENERIC_TO_MASK.sub(_value, text)))

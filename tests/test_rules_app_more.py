@@ -100,3 +100,80 @@ class AssertedAuthorisation(unittest.TestCase):
                      "assert token is not None", "assert pool in ('', 'avg', 'token', 'map')", "assert padding == 0, 'padding is not allowed'",
                      'assert content, f"Invalid message for role `{role}`: {msg}"'):
             self.assertFalse(self.reported(line), line)
+
+
+class SqlInAStringWithQuotes(unittest.TestCase):
+    PY = {"app", "lang:python"}
+
+    def found(self, path, src):
+        return [(f.line, f.end_line) for f in run_rules(path, src, {"app", "lang:javascript"} if path.endswith(".js") else self.PY)
+                if f.rule_id == "ACR-APP-001"]
+
+    def test_a_value_joined_to_sql_that_holds_a_quote_is_reported(self):
+        # the textbook case: the statement's own ' closed the string for the rule, and nothing after it looked like a join
+        for src in ("""cur.execute("SELECT * FROM users WHERE name = '" + name + "'")\n""",
+                    """cur.execute('SELECT * FROM "users" WHERE id = ' + uid)\n""",
+                    """cur.execute("SELECT * FROM users WHERE name = '{}'".format(name))\n""",
+                    """cur.execute("UPDATE t SET note = 'it''s' WHERE id = %d" % row_id)\n""",
+                    """cur.execute(rf"SELECT * FROM t WHERE name ~ '\\d+{suffix}'")\n"""):
+            self.assertEqual(self.found("store.py", src), [(1, None)], src)
+        self.assertEqual(self.found("store.js", """db.query("SELECT * FROM users WHERE name = '" + req.body.name + "'")\n"""), [(1, None)])
+
+    def test_a_statement_written_over_several_lines(self):
+        self.assertEqual(self.found("store.py", 'cur.execute(\n    f"SELECT * FROM users WHERE id = {uid}"\n)\n'), [(1, 2)])
+        self.assertEqual(self.found("store.py", 'cur.execute("""\n    SELECT * FROM users\n    WHERE id = %s\n""" % uid)\n'), [(1, 4)])
+        self.assertEqual(self.found("store.py", 'cur.execute(\n    "SELECT * FROM users "\n    "WHERE id = " + uid\n)\n'), [(1, 3)])
+
+    def test_a_percent_or_a_quote_inside_the_statement_is_not_formatting(self):
+        for src in ("""cur.execute("SELECT * FROM users WHERE name LIKE '%admin%'")\n""",
+                    """cur.execute("SELECT * FROM t WHERE created > '2026-01-01' AND name = %s", (name,))\n""",
+                    """cur.execute("SELECT * FROM users " + "WHERE id = %s", (uid,))\n""",
+                    """cur.execute(\n    "SELECT * FROM users "\n    "WHERE id = %s",\n    (uid,),\n)\n""",
+                    '''"""Run it with cur.execute("SELECT " + column) and see."""\n''',
+                    """# cur.execute("SELECT * FROM t WHERE id = " + uid)\n"""):
+            self.assertEqual(self.found("store.py", src), [], src)
+
+
+class ShellCallHoweverItIsWritten(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.end_line) for f in run_rules("job.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-002"]
+
+    def test_shell_true_on_a_later_line_of_the_call(self):
+        self.assertEqual(self.found('import subprocess\nsubprocess.run(\n    f"tar xf {name}",\n    shell=True,\n)\n'), [(2, 4)])
+        self.assertEqual(self.found("subprocess.Popen(cmd, stdout=PIPE,\n                 shell = True)\n"), [(1, 2)])
+
+    def test_the_module_or_its_functions_under_another_name(self):
+        self.assertEqual(self.found("import subprocess as sp\nsp.check_output(cmd, shell=True)\n"), [(2, None)])
+        self.assertEqual(self.found("import os, subprocess as sp\nsp.run(cmd, shell=True)\n"), [(2, None)])
+        self.assertEqual(self.found("from subprocess import Popen, run as launch\nPopen(cmd, shell=True)\nlaunch(cmd, shell=True)\n"),
+                         [(2, None), (3, None)])
+        self.assertEqual(self.found('from os import system\nsystem("rm -rf " + path)\n'), [(2, None)])
+
+    def test_other_calls_and_mentions_are_quiet(self):
+        for src in ('import subprocess\nsubprocess.run(\n    ["ls", "-l"],\n    check=True,\n)\n',
+                    "import subprocess\nsubprocess.run(cmd, shell=False)\nrender(page, shell=True)\n",
+                    "from invoke import run\nrun(cmd, shell=True)\n",                       # another library's run
+                    'def clean():\n    """Never call os.system(cmd) here."""\n',
+                    'log.info("subprocess.run(x, shell=True) is banned")\n',
+                    "# subprocess.run(cmd, shell=True)\n"):
+            self.assertEqual(self.found(src), [], src)
+
+
+class HashDeclaredNotForSecurity(unittest.TestCase):
+    """The rule is "Weak hash used for security". usedforsecurity=False is how Python code says a digest is a cache key
+    or a checksum, and what FIPS builds require of such calls."""
+
+    def found(self, src):
+        return [f.line for f in run_rules("cache.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-007"]
+
+    def test_a_digest_declared_not_for_security_is_quiet(self):
+        for src in ("key = hashlib.md5(data, usedforsecurity=False).hexdigest()\n",
+                    "etag = hashlib.sha1(body, usedforsecurity = False)\n",
+                    "h = hashlib.md5(\n    b''.join(parts),\n    usedforsecurity=False,\n)\n"):
+            self.assertEqual(self.found(src), [], src)
+
+    def test_the_others_are_still_reported(self):
+        self.assertEqual(self.found("sig = hashlib.md5(pw).hexdigest()\n"), [1])
+        self.assertEqual(self.found("sig = hashlib.md5(pw, usedforsecurity=True).hexdigest()\n"), [1])
+        self.assertEqual(self.found("a = hashlib.sha1(x)\nb = hashlib.md5(y, usedforsecurity=False)\n"), [1])
+        self.assertEqual(self.found("a = hashlib.md5(x); b = other(y, usedforsecurity=False)\n"), [1])

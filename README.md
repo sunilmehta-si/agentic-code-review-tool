@@ -139,7 +139,7 @@ entries without accepting anything new, so the baseline only ever shrinks.
 acr review --root examples/insecure-app --all --no-scanners --fail-on never
 ```
 
-reports **88 findings across 17 files** (8 critical, 40 high, 35 medium, 5 low). One finding from each rule family:
+reports **146 findings across 26 files** (11 critical, 61 high, 61 medium, 13 low). One finding from each rule family:
 
 | | Severity | Location | Issue | Rule |
 |---|---|---|---|---|
@@ -152,7 +152,7 @@ reports **88 findings across 17 files** (8 critical, 40 high, 35 medium, 5 low).
 | 🟠 | high | `.claude/settings.json:3` | Coding agent run with its permission checks or sandbox turned off (LLM06 Excessive Agency) | `ACR-AI-010` |
 | 🟠 | high | `Dockerfile:2` | Secret baked into the image via ENV or ARG | `ACR-DOCKER-005` |
 | 🟠 | high | `agent.py:24` | Dynamic code execution | `ACR-APP-003` |
-| 🟠 | high | `app.py:6` | Hardcoded password or token | `ACR-SEC-002` |
+| 🟠 | high | `requirements.txt:3` | Packages fetched over plain HTTP or from a host exempted from TLS checks | `ACR-DEP-002` |
 
 The full run is checked in CI by `tests/test_examples.py`, so a rule that stops firing fails the build.
 

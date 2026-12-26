@@ -381,19 +381,38 @@ GITHUB_URL_VAR = re.compile(r"\$\{?(GITHUB_API_URL|GITHUB_SERVER_URL|GITHUB_GRAP
       references=[HARDENING])
 def secret_exfil(path, text, lines):
     info = secret_exfil.info
+    for start, end, command in _commands(lines):
+        if ENV_DUMP.search(command):
+            f = make(info, path, start, "The step dumps its environment, secrets included, into a network command or an encoder.")
+        elif NETWORK_CMD.search(command) and SECRET_REF.search(command):
+            urls = re.findall(r"https?://[^\s\"\'\)]+", command)
+            external = [u for u in urls if not GITHUB_HOSTS.match(u)]
+            if not external and (urls or GITHUB_URL_VAR.search(command)):
+                continue
+            f = make(info, path, start, f"A secret is sent to {public_url(external[0]) if external else 'a host named outside the script'}.")
+        else:
+            continue
+        f.end_line = end if end > start else None
+        yield f
+
+
+def _commands(lines: list[str]) -> Iterator[tuple[int, int, str]]:
+    """(first line, last line, text) of each command line of the run: scripts. A line that ends in a backslash or a
+    pipe goes on with the next: curl is usually written with its address on one line and its headers and data on others."""
     run_lines = _run_block_lines(lines)
-    for i, line in enumerate(lines, start=1):
-        if i not in run_lines or line.lstrip().startswith("#"):
+    i = 1
+    while i <= len(lines):
+        start = end = i
+        i += 1
+        command = lines[start - 1]
+        # `run: |` opens the script; its | is YAML's, not a pipe
+        if start not in run_lines or command.lstrip().startswith("#") or re.match(r"^\s*(-\s*)?run\s*:\s*[|>][-+0-9]*\s*(#.*)?$", command):
             continue
-        if ENV_DUMP.search(line):
-            yield make(info, path, i, "The step dumps its environment, secrets included, into a network command or an encoder.")
-            continue
-        if not (NETWORK_CMD.search(line) and SECRET_REF.search(line)):
-            continue
-        urls = re.findall(r"https?://[^\s\"\'\)]+", line)
-        external = [u for u in urls if not GITHUB_HOSTS.match(u)]
-        if external or not (urls or GITHUB_URL_VAR.search(line)):
-            yield make(info, path, i, f"A secret is sent to {public_url(external[0]) if external else 'a host named outside the script'}.")
+        while end < len(lines) and end + 1 in run_lines and command.rstrip().endswith(("\\", "|")):
+            end += 1
+            command = command.rstrip().removesuffix("\\") + " " + lines[end - 1].strip()
+        i = end + 1
+        yield start, end, command
 
 
 def _untrusted_env_names(lines: list[str]) -> set[str]:
@@ -580,7 +599,7 @@ def _publishes(flow: dict) -> str:
     return ""
 
 
-def _restores_cache(uses: str, with_: dict) -> str:
+def _restores_cache(uses: str, with_: dict, uses_line: str = "") -> str:
     """What cache the step restores, or ''."""
     action, _, version = uses.partition("@")
     flag = lambda key: str(with_.get(key, "")).strip().lower()   # noqa: E731
@@ -588,15 +607,21 @@ def _restores_cache(uses: str, with_: dict) -> str:
         return action
     if action in ("actions/setup-node", "actions/setup-python", "actions/setup-java") and flag("cache"):
         return f"{action} cache: {with_['cache']}"
-    major = re.match(r"v?(\d+)", version)
-    if action == "actions/setup-go" and flag("cache") != "false" and (flag("cache") == "true" or
-                                                                       (major and int(major.group(1)) >= 4)):
+    if action == "actions/setup-go" and flag("cache") != "false" and (flag("cache") == "true" or _major(version, uses_line) >= 4):
         return "actions/setup-go (caches by default since v4)"
     if action == "astral-sh/setup-uv" and flag("enable-cache") == "true":
         return "astral-sh/setup-uv enable-cache"
     if action.startswith("docker/build-push-action") and "type=gha" in flag("cache-from"):
         return "docker/build-push-action cache-from type=gha"
     return ""
+
+
+def _major(ref: str, uses_line: str) -> int:
+    """The major version an action runs at: its tag (v4, v5.1.0) or, pinned to a commit, the version in the comment
+    beside the sha. A sha or a branch that says nothing is taken for a current release: the digits a sha happens to
+    start with are not a version."""
+    tag = re.fullmatch(r"v?(\d+)(\.\d+)*", ref) or re.search(r"#\s*v?(\d+)(?:\.\d+)*\b", uses_line)
+    return int(tag.group(1)) if tag else 10 ** 6
 
 
 @rule("ACR-GHA-020", "Release workflow restores a cache other workflows can write", Severity.MEDIUM, "ci-cd", GHA,
@@ -617,7 +642,7 @@ def release_cache(path, text, lines):
         writes = perms == "write-all" or (isinstance(perms, dict) and "write" in map(str, perms.values()))
         if not writes and not re.search(r"secrets\.(?!GITHUB_TOKEN\b)", str(job)):
             continue
-        if cache := _restores_cache(str(step["uses"]), _with(step)):
+        if cache := _restores_cache(str(step["uses"]), _with(step), lines[line - 1]):
             yield make(info, path, line, f"The workflow {why} and restores {cache}.")
 
 

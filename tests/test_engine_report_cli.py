@@ -346,6 +346,41 @@ class JsonGateTests(unittest.TestCase):
         self.assertEqual(gate("never")["gate"], {"fail_on": "never", "blocking": 0, "passed": True})
 
 
+class ReportOnlyTests(unittest.TestCase):
+    """--fail-on never reports and blocks nothing. Every report is made from the one result, so they say the same."""
+
+    def run_with(self, level):
+        root = git_repo({"a.py": "x = 1\n"})
+        (root / "a.py").write_text('import jwt\nclaims = jwt.decode(t, options={"verify_signature": False})\n')
+        md, js, out = root / "r.md", root / "r.json", io.StringIO()
+        with redirect_stdout(out):
+            code = main(["review", "--root", str(root), "--no-scanners", "--fail-on", level, "--format", "junit",
+                         "--markdown", str(md), "--json", str(js)])
+        return code, md.read_text(), json.loads(js.read_text()), out.getvalue()
+
+    def test_a_critical_finding_with_the_gate_off(self):
+        code, md, data, junit = self.run_with("never")
+        self.assertEqual((code, data["counts"]["critical"], data["gate"]["passed"]), (0, 1, True))
+        self.assertIn('failures="0"', junit)
+        self.assertIn("No blocking issues", md)
+        self.assertNotIn("Changes requested", md)
+        self.assertIn("ACR-APP-008", md)                                 # reported all the same
+
+    def test_the_same_finding_with_the_gate_on(self):
+        code, md, data, junit = self.run_with("critical")
+        self.assertEqual((code, data["gate"]["passed"]), (1, False))
+        self.assertIn('failures="1"', junit)
+        self.assertIn("Changes requested", md)
+
+    def test_the_pull_request_review_with_the_gate_off(self):
+        from agentic_code_review.engine import ReviewResult
+        from agentic_code_review.github import build_review
+        result = ReviewResult([Finding("ACR-APP-008", "JWT accepted without verifying", Severity.CRITICAL, "a.py", 2, "acr", "app-security")],
+                              {}, {})
+        self.assertIn("No blocking issues", build_review(result, None, "abc123")["body"])
+        self.assertIn("Changes requested", build_review(result, Severity.CRITICAL, "abc123")["body"])
+
+
 class MarkdownLinkTests(unittest.TestCase):
     def test_locations_link_to_the_pr_head_in_actions(self):
         import tempfile

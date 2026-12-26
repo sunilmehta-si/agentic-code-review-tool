@@ -62,6 +62,81 @@ class BlocksAndComments(unittest.TestCase):
         self.assertEqual(found(src, "ACR-TF-002"), [(2, "")])
 
 
+    def test_a_setting_spelt_out_in_a_comment_after_the_code_or_in_a_description_is_not_set(self):
+        for line, rule_id in (('publicly_accessible = false # publicly_accessible = true would expose it', "ACR-TF-002"),
+                              ('member = "user:a@example.com" // never "allUsers"', "ACR-TF-002"),
+                              ('storage_encrypted = true // storage_encrypted = false fails the audit', "ACR-TF-003"),
+                              ('role = "roles/viewer" /* was role = "roles/owner" */', "ACR-TF-004"),
+                              ('endpoint_public_access = false # endpoint_public_access = true for the demo', "ACR-TF-005"),
+                              ('description = "Set deletion_protection = false to allow terraform destroy"', "ACR-TF-007"),
+                              ('description = "http_tokens = \\"optional\\" keeps IMDSv1 working"', "ACR-TF-008"),
+                              ('enable_key_rotation = true # enable_key_rotation = false keeps one key', "ACR-TF-010"),
+                              ('uniform_bucket_level_access = true # uniform_bucket_level_access = false', "ACR-TF-012"),
+                              ('purge_protection_enabled = true # purge_protection_enabled = false', "ACR-TF-014")):
+            self.assertEqual(found(f'resource "aws_x" "x" {{\n  {line}\n}}\n', rule_id), [], line)
+        trail = 'resource "aws_cloudtrail" "x" {\n  enable_logging = true # enable_logging = false pauses the trail\n}\n'
+        self.assertEqual(found(trail, "ACR-TF-011"), [])
+        url = 'resource "aws_lambda_function_url" "x" {\n  authorization_type = "AWS_IAM" # not authorization_type = "NONE"\n}\n'
+        self.assertEqual(found(url, "ACR-TF-013"), [])
+
+    def test_a_setting_before_a_comment_in_a_list_or_in_a_heredoc_is_still_read(self):
+        for line, rule_id in (('publicly_accessible = true # for the demo', "ACR-TF-002"),
+                              ('members = ["user:a@example.com", "allUsers"] // public', "ACR-TF-002"),
+                              ('member = "${var.public ? "allUsers" : "user:a@example.com"}"', "ACR-TF-002"),
+                              ('db = { note = "a # b", deletion_protection = false }', "ACR-TF-007"),
+                              ('metadata = { "disable-legacy-endpoints" = "false" }', "ACR-TF-008")):
+            self.assertEqual(found(f'resource "aws_x" "x" {{\n  {line}\n}}\n', rule_id), [(2, "")], line)
+        policy = 'resource "google_x" "x" {\n  policy_data = <<EOF\n  {"bindings": [{"members": ["allUsers"]}]}\nEOF\n}\n'
+        self.assertEqual(found(policy, "ACR-TF-002"), [(3, "")])
+        trail = 'resource "aws_cloudtrail" "x" {\n  enable_logging = false # paused\n}\n'
+        self.assertEqual(found(trail, "ACR-TF-011"), [(2, "")])
+
+
+class ClusterEndpoint(unittest.TestCase):
+    def eks(self, cidrs):
+        return ('resource "aws_eks_cluster" "x" {\n  vpc_config {\n    endpoint_public_access = true\n'
+                f'    public_access_cidrs = {cidrs}\n  }}\n}}\n')
+
+    def lines(self, src):
+        return [line for line, _ in found(src, "ACR-TF-005")]
+
+    def test_an_endpoint_open_only_to_listed_networks_is_the_fix_not_the_finding(self):
+        for cidrs in ('["203.0.113.0/24"]', '[\n      "203.0.113.0/24",\n      "198.51.100.7/32",\n    ]', "var.office_cidrs"):
+            self.assertEqual(self.lines(self.eks(cidrs)), [], cidrs)
+        module = ('module "eks" {\n  source = "terraform-aws-modules/eks/aws"\n  version = "21.3.1"\n'
+                  '  cluster_endpoint_public_access = true\n  cluster_endpoint_public_access_cidrs = ["203.0.113.0/24"]\n}\n')
+        self.assertEqual(self.lines(module), [])
+
+    def test_an_endpoint_open_to_everyone_is_still_reported(self):
+        for cidrs in ('["0.0.0.0/0"]', '["203.0.113.0/24", "0.0.0.0/0"]', "[]", '[] # ["203.0.113.0/24"]'):
+            self.assertEqual(self.lines(self.eks(cidrs)), [3], cidrs)
+        other = 'resource "aws_eks_cluster" "y" {\n  vpc_config {\n    endpoint_public_access = true\n  }\n}\n'
+        self.assertEqual(self.lines(self.eks('["203.0.113.0/24"]') + other), [9])
+        legacy = self.eks('["203.0.113.0/24"]').replace("  vpc_config", "  enable_legacy_abac = true\n  vpc_config")
+        self.assertEqual(self.lines(legacy), [2])
+
+
+class ModulePins(unittest.TestCase):
+    def module(self, body):
+        return [line for line, _ in found('module "net" {\n' + body + '}\n', "ACR-TF-006")]
+
+    def test_a_ref_after_another_argument_of_the_url_is_a_pin(self):
+        for source in ("git::https://github.com/org/net.git?depth=1&ref=v1.2.0",
+                       "git::https://github.com/org/net.git//modules/vpc?depth=1&ref=v1.2.0",
+                       "github.com/org/net?sshkey=abc&ref=4f1e2d3"):
+            self.assertEqual(self.module(f'  source = "{source}"\n'), [], source)
+        for source in ("git::https://github.com/org/net.git?depth=1", "git::https://github.com/org/pref=x.git"):
+            self.assertEqual(self.module(f'  source = "{source}"\n'), [1], source)
+
+    def test_the_source_is_the_one_in_use(self):
+        remote = '  source = "terraform-aws-modules/vpc/aws"\n'
+        self.assertEqual(self.module('  # source = "../../modules/vpc"\n' + remote), [1])
+        self.assertEqual(self.module('  /* source = "./vpc" */\n' + remote), [1])
+        self.assertEqual(self.module('  event_source = "./events"\n' + remote), [1])
+        self.assertEqual(self.module(remote + '  /*\n  version = "5.8.1"\n  */\n'), [1])
+        self.assertEqual(self.module('  # source = "terraform-aws-modules/vpc/aws"\n  source = "../modules/vpc"\n'), [])
+
+
 class OpenIngress(unittest.TestCase):
     def rule(self, cidr, ports="    from_port = 22\n    to_port   = 22\n", protocol='"tcp"'):
         return ('resource "aws_security_group" "x" {\n  ingress {\n' + ports + f"    protocol = {protocol}\n    {cidr}\n" + "  }\n}\n")
@@ -96,6 +171,18 @@ class OpenIngress(unittest.TestCase):
                  '  destination_port_ranges = [\n    "443",\n    "22",\n  ]\n  source_address_prefix = "*"\n}\n')
         self.assertEqual(self.lines(azure), [8])
         self.assertEqual(self.lines(azure.replace('"22"', '"-"')), [])
+
+    def test_ports_written_as_numbers(self):
+        gcp = ('resource "google_compute_firewall" "x" {\n  allow {\n    protocol = "tcp"\n    ports = [80, 22]\n  }\n'
+               '  source_ranges = ["0.0.0.0/0"]\n}\n')
+        self.assertEqual(found(gcp, "ACR-TF-001"), [(6, "Ports [22] are reachable from anywhere.")])
+        for ports in ("[80, 443]", "[8022, 2200]", "[var.ssh_port]", "[local.ports[22]]"):
+            self.assertEqual(self.lines(gcp.replace("[80, 22]", ports)), [], ports)
+        azure = ('resource "azurerm_network_security_rule" "x" {\n  priority = 3389\n  direction = "Inbound"\n'
+                 '  access = "Allow"\n  destination_port_range = 22\n  source_address_prefix = "*"\n}\n')
+        self.assertEqual(found(azure, "ACR-TF-001"), [(6, "Ports [22] are reachable from anywhere.")])
+        self.assertEqual(self.lines(azure.replace("range = 22", "range = 443")), [])
+        self.assertEqual(self.lines(azure.replace("range = 22", "ranges = [443, 5432]")), [6])
 
     AZURE = ('  security_rule {{\n    direction = "{}"\n    access = "{}"\n    destination_port_range = "{}"\n'
              '    source_address_prefix = "*"\n  }}\n')

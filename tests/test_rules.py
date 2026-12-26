@@ -380,6 +380,7 @@ class BuildVerificationRule(unittest.TestCase):
         df = {"dockerfile"}
         for line in ("RUN curl -fsSLk https://x/tool.tgz -o t.tgz", "RUN curl --insecure https://x", "RUN wget --no-check-certificate https://x",
                      "RUN pip install --trusted-host pypi.internal pkg", "RUN npm config set strict-ssl false",
+                     "RUN npm install --strict-ssl=false", "RUN yarn config set strict-ssl=false",
                      "RUN apk add --allow-untrusted /tmp/x.apk", "RUN yum install -y --nogpgcheck pkg",
                      "RUN git config --global http.sslVerify false", "ENV GIT_SSL_NO_VERIFY=1"):
             self.assertIn("ACR-DOCKER-008", ids("Dockerfile", f"FROM a:1\n{line}\nUSER 1\n", df), line)
@@ -387,6 +388,18 @@ class BuildVerificationRule(unittest.TestCase):
     def test_verified_downloads_pass(self):
         src = "FROM a:1\nRUN curl -fsSL https://x/t.tgz -o t.tgz && sha256sum -c t.sha256\nUSER 1\n"
         self.assertNotIn("ACR-DOCKER-008", ids("Dockerfile", src, {"dockerfile"}))
+
+    def test_a_k_option_of_a_later_command_is_not_curls(self):
+        for run in ("curl -fsSLO https://dl.k8s.io/v1.37.0/bin/linux/amd64/kubectl && kubectl apply -k ./overlays",
+                    "curl -fsSL https://x/list -o list; sort -k 2 list",
+                    "curl -fsS https://x/health && kill -KILL 1",
+                    "curl -K /etc/curlrc https://x/t.tgz -o t.tgz"):
+            self.assertNotIn("ACR-DOCKER-008", ids("Dockerfile", f"FROM a:1\nRUN {run}\nUSER 1\n", {"dockerfile"}), run)
+            wf = f"on: push\npermissions: {{}}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: {run}\n"
+            self.assertNotIn("ACR-GHA-021", ids(".github/workflows/x.yml", wf, {"github-actions"}), run)
+        for run in ("curl -fsSL 'https://x/t?a=1&b=2' -k -o t.tgz", "true && curl -sk https://x -o t",
+                    "curl -fsSL https://x/a -o a && curl --insecure https://x/b -o b"):
+            self.assertIn("ACR-DOCKER-008", ids("Dockerfile", f"FROM a:1\nRUN {run}\nUSER 1\n", {"dockerfile"}), run)
 
 
 class UnconfinedRule(unittest.TestCase):
@@ -817,6 +830,16 @@ class ConfigMapCredentialRule(unittest.TestCase):
               "  DB_PASSWORD: s3cr3tV4lue\n  DATABASE_URL: postgres://app:hunter22@db:5432/app\n  API_TOKEN: \"${API_TOKEN}\"\n")
         found = [f.line for f in base.run_rules("cm.yaml", cm, {"kubernetes"}) if f.rule_id == "ACR-K8S-018"]
         self.assertEqual(found, [7, 8])
+
+    def test_a_url_with_a_password_and_no_user_name(self):
+        def found(value):
+            cm = f"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  CACHE: {value}\n"
+            return "ACR-K8S-018" in ids("cm.yaml", cm, {"kubernetes"})
+        for value in ("redis://:hunter22@redis:6379/0", "rediss://:hunter22@cache.internal:6380", "amqp://:hunter22@mq//"):
+            self.assertTrue(found(value), value)
+        for value in ("redis://redis:6379/0", "redis://:${REDIS_PASSWORD}@redis:6379/0", "http://[::1]:8080/a@b",
+                      "http://proxy:3128", "'see https://example.com/a:b and mail ops@example.com'"):
+            self.assertFalse(found(value), value)
 
     def test_secrets_are_not_configmaps(self):
         sec = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: app\nstringData:\n  DB_PASSWORD: s3cr3tV4lue\n"

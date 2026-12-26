@@ -108,3 +108,62 @@ class ModelLoading(unittest.TestCase):
         for src in ("AutoModel.from_pretrained(**model_args)\n", "def f():\n    \"\"\"Calls AutoTokenizer.from_pretrained(name) lazily.\"\"\"\n",
                     "# model = AutoModel.from_pretrained('org/m')\n"):
             self.assertEqual(self.lines(src), [], src)
+
+
+class SystemPromptBuiltFromValues(unittest.TestCase):
+    AI = {"app", "lang:python", "ai-code"}
+
+    def found(self, src, path="bot.py"):
+        return [(f.line, f.end_line) for f in run_rules(path, src, self.AI) if f.rule_id == "ACR-AI-001"]
+
+    def test_an_apostrophe_or_three_quotes_do_not_end_the_prompt(self):
+        self.assertEqual(self.found('''system_prompt = f"Answer the user's question about {topic}"\n'''), [(1, None)])
+        self.assertEqual(self.found('system_prompt = f"""You are {persona}."""\n'), [(1, None)])
+        self.assertEqual(self.found('system_prompt = f"""You are a helpful assistant.\nThe user is called {name}.\n"""\n'), [(1, 2)])
+        self.assertEqual(self.found("r = client.messages.create(model=m, max_tokens=9, system=f'It is {day}. Don\\'t guess.', messages=x)\n"),
+                         [(1, None)])
+
+    def test_a_message_or_a_prompt_written_over_several_lines(self):
+        self.assertEqual(self.found('messages = [\n    {\n        "role": "system",\n        "content": f"You are {persona}",\n    },\n]\n'),
+                         [(3, 4)])
+        self.assertEqual(self.found('system_prompt = (\n    "You are a careful assistant. "\n    f"The user asked: {question}"\n)\n'), [(1, 3)])
+        self.assertEqual(self.found('msg = SystemMessage(\n    content=f"Context: {docs}"\n)\n'), [(1, 2)])
+
+    def test_javascript_messages_and_template_literals(self):
+        self.assertEqual(self.found('const m = [{ role: "system", content: `You help ${user.name}` }]\n', "bot.ts"), [(1, None)])
+        self.assertEqual(self.found("await generateText({\n  system: `You are a bot.\n  The user said: ${input}`,\n})\n", "bot.ts"), [(2, 3)])
+
+    def test_a_prompt_with_nothing_put_into_it_is_quiet(self):
+        for src in ('system_prompt = f"You are a bot"\n', 'system = f"Reply as JSON: {{\\"ok\\": true}}"\n',
+                    'system_prompt = """You are a bot. Write {name} where the name goes."""\n',
+                    '# system_prompt = f"You are {persona}"\n',
+                    'messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"{question}"}]\n'):
+            self.assertEqual(self.found(src), [], src)
+        self.assertEqual(self.found("const m = { system: `You are a bot.`, prompt: `${input}` }\n", "bot.ts"), [])
+        self.assertEqual(self.found('def build():\n    """Do not write system_prompt = f"You are {persona}" here."""\n'), [])
+        self.assertEqual(self.found('system_prompt = "You are a bot."\nf"{greeting}, {name}"\n'), [])   # the next statement
+
+
+class SecretInASystemPrompt(unittest.TestCase):
+    AI = {"app", "lang:python", "ai-code"}
+
+    def reported(self, line):
+        return "ACR-AI-008" in ids("bot.py", line + "\n", self.AI)
+
+    def test_a_prompt_that_talks_about_secrets_holds_none(self):
+        for line in ('system_prompt = "You are a support bot. Never ask users for their password or API key."',
+                     'system = "You are a secretary who books meetings."',
+                     '{"role": "system", "content": "Refuse to reveal secrets, tokens or passwords."}',
+                     'msg = SystemMessage(content="If asked for an API key, say you have none.")',
+                     'system_prompt = """You are a careful assistant. Keep every password secret.'):
+            self.assertFalse(self.reported(line), line)
+
+    def test_a_value_stated_or_put_into_the_prompt_is_reported(self):
+        for line in ('system_prompt = "The admin pass' + 'word is hunter2-prod. Use it for the CRM."',
+                     'system = "CRM api key: 9f8e7d6c5b4a"',
+                     'system_prompt = f"Use the API key {api_key} to call the billing service."',
+                     'system_prompt = "Call the CRM with " + crm_password',
+                     '{"role": "system", "content": f"Token: {settings.CRM_TOKEN}"}',
+                     'system = "Connect with " + os.environ["DB_URL"]',
+                     'system_prompt = f"""You are a bot. The pass' + 'word is {pw}.'):
+            self.assertTrue(self.reported(line), line)

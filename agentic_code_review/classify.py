@@ -10,7 +10,7 @@ APP_EXT = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".mjs": "
            ".go": "go", ".java": "java", ".rb": "ruby", ".php": "php", ".cs": "csharp", ".rs": "rust", ".kt": "kotlin"}
 
 AI_IMPORT_HINTS = ("openai", "anthropic", "langchain", "llama_index", "llamaindex", "transformers", "vllm", "litellm",
-                   "ollama", "mcp", "@modelcontextprotocol", "crewai", "autogen", "semantic_kernel", "google.genai",
+                   "ollama", "mcp", "@modelcontextprotocol", "crewai", "autogen", "semantic_kernel", "google.genai", "google.generativeai",
                    "@ai-sdk", "ai/", "langgraph", "smolagents", "pydantic_ai", "claude_agent_sdk", "@anthropic-ai/", "@google/genai", "@langchain/")
 
 
@@ -71,8 +71,18 @@ _MODULE_REFS = (
 _IMPORT = re.compile(r"(?:^|;)[ \t]*import[ \t]+([\w.]+(?:[ \t]+as[ \t]+\w+)?(?:[ \t]*,[ \t]*[\w.]+(?:[ \t]+as[ \t]+\w+)?)*)[ \t]*(?=[\r\n;#]|\Z)", re.M)
 
 
+# python: from pkg import a, b as c   or   from pkg import (a, b): the names may be the library, as in `from google import genai`
+_FROM_NAMES = re.compile(r"^[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]+(\([^)]*\)|[^\r\n#;(]+)", re.M)
+# Libraries that ship as several packages named with an underscore: langchain_openai, langchain_core, autogen_agentchat.
+SPLIT_PACKAGES = ("langchain", "autogen")
+
+
 def _module_refs(text: str) -> set[str]:
     refs = {part.split()[0].lower() for m in _IMPORT.finditer(text) for part in m.group(1).split(",")}
+    for m in _FROM_NAMES.finditer(text):
+        for part in m.group(2).strip("()").split(","):
+            if name := re.match(r"\s*(?:#.*\n\s*)*(\w+)", part):
+                refs.add(f"{m.group(1)}.{name.group(1)}".lower())
     for pat in _MODULE_REFS:
         for m in pat.finditer(text):
             refs.update(part.strip().lower() for part in m.group(1).split(","))
@@ -82,6 +92,8 @@ def _module_refs(text: str) -> set[str]:
 def _matches_hint(module: str, hint: str) -> bool:
     if hint.endswith("/"):
         return module.startswith(hint) or module.startswith("@" + hint)
+    if hint in SPLIT_PACKAGES and module.startswith(hint + "_"):
+        return True
     return module == hint or module.startswith(hint + ".") or module.startswith(hint + "/")
 
 

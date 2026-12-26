@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
-from .app import _bracketed, _python_strings, _report_spans
+from .app import _bracketed, _python_strings, _report_spans, _string_end
 from .base import is_test, line_matches, make, rule
 
 AI = ["ai-code"]
@@ -19,12 +19,56 @@ OWASP_LLM = "https://genai.owasp.org/llm-top-10/"
       fix="Keep the system prompt static. Put untrusted input in the user turn, clearly delimited, and treat it as data.",
       references=[OWASP_LLM])
 def prompt_injection(path, text, lines):
-    pat = re.compile(
-        r"""(["']role["']\s*:\s*["']system["']\s*,\s*["']content["']\s*:\s*f["'][^"']*\{"""
-        r"""|\bsystem(_prompt|_message)?\s*=\s*f["'][^"']*\{"""
-        r"""|SystemMessage\(\s*(content\s*=\s*)?f["'][^"']*\{"""
-        r"""|\bsystem\s*:\s*`[^`]*\$\{)""")
-    yield from line_matches(prompt_injection.info, path, lines, pat)
+    """A system prompt is the content of a system message, a system= or system_prompt= value, a SystemMessage or, in
+    JavaScript, a system: property. It is read as a whole string: prompts are mostly triple-quoted or template literals
+    over several lines, with apostrophes in their text, and a message is often one key per line."""
+    info = prompt_injection.info
+    strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
+    reported = set()
+    for m in SYSTEM_PROMPT_AT.finditer(text):
+        at = _takes_a_value(text, m.end(), template_only=bool(m.group("js")), bracketed="(" in m.group(0))
+        line = text.count("\n", 0, m.start()) + 1
+        # the prompt opens a string of its own; one that began earlier is a docstring or a message showing the code
+        if at is None or line in reported or any(a < m.end() < b for a, b in strings):
+            continue
+        if lines[line - 1].lstrip().startswith(("#", "//")):
+            continue
+        reported.add(line)
+        f = make(info, path, line)
+        last = text.count("\n", 0, at) + 1
+        f.end_line = last if last > line else None
+        yield f
+
+
+SYSTEM_PROMPT_AT = re.compile(r"""(?:["']?\brole["']?\s*:\s*["']system["']\s*,\s*["']?content["']?\s*:"""
+                              r"""|\bsystem(?:_prompt|_message)?\s*=(?!=)"""
+                              r"""|\bSystemMessage\(\s*(?:content\s*=)?"""
+                              r"""|(?P<js>\bsystem\s*:))\s*\(?\s*""")
+F_PREFIX = re.compile(r"[rR]?[fF]|[fF][rR]")
+SPACE, SPACE_ON_THE_LINE = re.compile(r"\s*"), re.compile(r"[ \t]*")
+
+
+def _takes_a_value(text: str, pos: int, template_only: bool = False, bracketed: bool = False) -> int | None:
+    """Where the string that opens at `pos` has a value put into it: {x} in an f-string, which may be one of several
+    literals written side by side (on the following lines too, inside brackets), or ${x} in a template literal.
+    {{ and }} are braces, not values."""
+    while True:
+        if text.startswith("`", pos):
+            end = text.find("`", pos + 1)
+            at = text.find("${", pos, end if end != -1 else len(text))
+            return at if at != -1 else None
+        if template_only:
+            return None
+        prefix = F_PREFIX.match(text, pos)
+        start = prefix.end() if prefix else pos
+        end = _string_end(text, start)
+        if end is None:
+            return None
+        if prefix:
+            value = next((b for b in re.finditer(r"\{\{|\}\}|\{", text[start:end]) if b.group() == "{"), None)
+            if value:
+                return start + value.start()
+        pos = (SPACE if bracketed else SPACE_ON_THE_LINE).match(text, end).end()
 
 
 @rule("ACR-AI-002", "LLM output used as code, shell, SQL or HTML (LLM05 Improper Output Handling)", Severity.CRITICAL,
@@ -140,10 +184,25 @@ def prompt_logging(path, text, lines):
       fix="Assume users can extract the system prompt. Keep credentials server-side and enforce access in code, not in prompt text.",
       references=[OWASP_LLM])
 def system_prompt_secret(path, text, lines):
-    pat = re.compile(r"""(["']role["']\s*:\s*["']system["'][^\n]*|\bsystem(_prompt|_message)?\s*=[^\n]*|SystemMessage\([^\n]*)"""
-                     r"""(password|passwd|api[_ -]?key|secret|access[_ -]?token|connection string|os\.environ|getenv\(|settings\.\w*(KEY|TOKEN|SECRET))""",
-                     re.I)
-    yield from line_matches(system_prompt_secret.info, path, lines, pat)
+    """A credential is in the prompt when a value is put into it (an f-string field, a + or an environment read named
+    like one) or when its text states one: "the admin password is ...", "api key: ...". A prompt that only talks about
+    them ("never ask users for their password", "you are a secretary") holds none."""
+    start = re.compile(r"""["']role["']\s*:\s*["']system["']|\bsystem(_prompt|_message)?\s*=|SystemMessage\(""", re.I)
+    for f in line_matches(system_prompt_secret.info, path, lines, start):
+        rest = lines[f.line - 1][start.search(lines[f.line - 1]).end():]
+        # a triple-quoted prompt goes on below: what the line holds of it is its text
+        opened = re.search(r"""([fF][rR]?|[rR][fF])?("{3}|'{3})(?!.*\2)""", rest)
+        code = _without_text(rest[:opened.start()] if opened else rest)
+        said = [quoted or template for _, quoted, template in STRING_LITERAL.findall(rest)]
+        if opened:
+            said.append(rest[opened.end():])
+            code += " ".join(re.findall(r"\{[^{}]*\}", rest[opened.end():])) if opened.group(1) else ""
+        if SECRET_IN_CODE.search(code) or any(SECRET_STATED.search(re.sub(r"\{[^{}]*\}", "x", body)) for body in said):
+            yield f
+
+
+SECRET_IN_CODE = re.compile(r"password|passwd|api[_ -]?key|secret|access[_ -]?token|os\.environ|getenv\(|settings\.\w*(KEY|TOKEN|SECRET)", re.I)
+SECRET_STATED = re.compile(r"(?i)(?<![a-z])(password|passwd|api[ _-]?key|secret|(access[ _-]?)?token|connection string)\b\s*(is\b|[:=])\s*\S")
 
 
 @rule("ACR-AI-009", "Agent loop has no step or iteration limit (LLM10 Unbounded Consumption)", Severity.MEDIUM,

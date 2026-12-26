@@ -26,14 +26,77 @@ def sql_formatting(path, text, lines):
     tests); nothing an attacker controls reaches them, and the statements that matter are in the code under test."""
     if _is_test(path):
         return
-    pat = re.compile(r"""\.(execute|executemany|raw|query)\(\s*(f["']|["'][^"']*["']\s*(%|\+|\.format\())""", re.I)
+    info = sql_formatting.info
     sql_js = re.compile(r"""\.query\(\s*`[^`]*\$\{""")
     # database/sql, sqlx, pgx and GORM: the statement is the first argument; fmt.Sprintf or + on it is the bug
     # (not Get or Select: sqlx's take the destination first, and http.Client.Get takes a URL, which is often built)
     sql_go = re.compile(r"""\.(Query|QueryRow|Exec|Prepare|Raw|Where)(Context)?\(\s*(ctx,\s*)?(fmt\.Sprintf\(|"[^"]*"\s*\+)""")
-    yield from line_matches(sql_formatting.info, path, lines, pat)
-    yield from line_matches(sql_formatting.info, path, lines, sql_js)
-    yield from line_matches(sql_formatting.info, path, lines, sql_go)
+    # Python and JavaScript: the statement is read as a whole string, wherever it ends. Its own quotes ('" + name + "'")
+    # and percent signs (LIKE '%admin%') are text, and the call may run over several lines.
+    strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
+    reported = set()
+    for m in SQL_CALL.finditer(text):
+        end = _formatted_from(text, m.end())
+        line = text.count("\n", 0, m.start()) + 1
+        src = lines[line - 1]
+        if end is None or line in reported or any(a <= m.start() < b for a, b in strings):
+            continue
+        if ignored(src, info.rule_id) or src.lstrip().startswith(("#", "//")):
+            continue
+        reported.add(line)
+        f = make(info, path, line)
+        last = text.count("\n", 0, end) + 1
+        f.end_line = last if last > line else None
+        yield f
+    yield from (f for f in line_matches(info, path, lines, sql_js) if f.line not in reported)
+    yield from (f for f in line_matches(info, path, lines, sql_go) if f.line not in reported)
+
+
+SQL_CALL = re.compile(r"\.(execute|executemany|raw|query)\(\s*", re.I)
+F_STRING = re.compile(r"""(?:[rR]?[fF]|[fF][rR])["']""")
+PLAIN_STRING = re.compile(r"""[rRbBuU]{0,2}("{3}|'{3}|"|')""")
+BETWEEN = re.compile(r"(?:\s|\\\n)*")
+
+
+def _string_end(text: str, pos: int) -> int | None:
+    """Where the string literal that opens at `pos` ends (just past its closing quote), or None if none opens there
+    or it never closes."""
+    m = PLAIN_STRING.match(text, pos)
+    if not m:
+        return None
+    quote, i = m.group(1), m.end()
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text.startswith(quote, i):
+            return i + len(quote)
+        elif text[i] == "\n" and len(quote) == 1:
+            return None
+        else:
+            i += 1
+    return None
+
+
+def _formatted_from(text: str, pos: int) -> int | None:
+    """Where the statement that opens at `pos` is built from a value: an f-string, or string literals followed by %,
+    .format( or + and something that is not another literal. None for a statement of literals alone."""
+    while True:
+        if F_STRING.match(text, pos):
+            return pos
+        end = _string_end(text, pos)
+        if end is None:
+            return None
+        nxt = BETWEEN.match(text, end).end()
+        if text.startswith(".format(", nxt) or text.startswith("%", nxt):
+            return nxt
+        if text.startswith("+", nxt):
+            pos = BETWEEN.match(text, nxt + 1).end()
+            if _string_end(text, pos) is None and not F_STRING.match(text, pos):
+                return nxt
+        elif PLAIN_STRING.match(text, nxt) or F_STRING.match(text, nxt):
+            pos = nxt                                       # "SELECT ..." "WHERE ...": one literal written as two
+        else:
+            return None
 
 
 @rule("ACR-APP-002", "Shell command built from a string", Severity.HIGH, "app-security", PY + JS + GO,
@@ -41,7 +104,7 @@ def sql_formatting(path, text, lines):
           "and validate any user input.",
       references=["https://cwe.mitre.org/data/definitions/78.html"])
 def shell_injection(path, text, lines):
-    py = re.compile(r"\b(subprocess\.(run|call|Popen|check_output|check_call)\(.*shell\s*=\s*True|os\.system\(|os\.popen\()")
+    info = shell_injection.info
     # child_process's exec, by its module or by its bare name; /re/.exec(a + b) matches a string and session.exec(...) runs a
     # query, and in Python the bare name is the builtin that ACR-APP-003 reports
     js = re.compile(r"""(\b(child_process|childProcess|cp)\.|child_process["']\)\.|(?<![\w.$]))exec(Sync)?\(\s*(`[^`]*\$\{|[^)]*\+)""")  # acr:ignore
@@ -49,10 +112,61 @@ def shell_injection(path, text, lines):
     # something other than a quote (a variable, a Sprintf), or is a literal followed by a + rather than the )
     go = re.compile(r"""\bexec\.Command(Context)?\(\s*(ctx,\s*)?"(/bin/)?(sh|bash|zsh|dash|cmd|powershell)(\.exe)?",\s*"(-c|/[cC])",\s*"""
                     r"""(?:[^\s"]|"[^"]*"\s*[^\s)])""")
-    yield from line_matches(shell_injection.info, path, lines, py)
+    # Python: the whole call is read, since shell=True is often on a later line of it, under whatever name the file gave
+    # subprocess or its functions. A docstring or a message that shows a call makes none.
+    strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
+    for m in _shell_calls(text):
+        line = text.count("\n", 0, m.start()) + 1
+        src = lines[line - 1]
+        if any(a <= m.start() < b for a, b in strings) or ignored(src, info.rule_id) or src.lstrip().startswith(("#", "//")):
+            continue
+        f = make(info, path, line)
+        if m.lastgroup == "run":
+            flag = re.search(r"\bshell\s*=\s*True\b", _bracketed(text, m.start(), "(", ")"))
+            if not flag:
+                continue
+            last = text.count("\n", 0, m.start() + flag.start()) + 1
+            f.end_line = last if last > line else None
+        yield f
     if not path.endswith((".py", ".pyi", ".go")):
-        yield from line_matches(shell_injection.info, path, lines, js)
-    yield from line_matches(shell_injection.info, path, lines, go)
+        yield from line_matches(info, path, lines, js)
+    yield from line_matches(info, path, lines, go)
+
+
+RUNNERS = ("run", "call", "Popen", "check_output", "check_call")
+
+
+def _imported(text: str, module: str) -> tuple[set[str], dict[str, str]]:
+    """How a Python file reaches `module`: the names the module goes by (import subprocess as sp), always its own, and
+    the names its functions were imported under (from subprocess import run as launch gives launch -> run)."""
+    modules, functions = {module}, {}
+    for m in re.finditer(r"^[ \t]*import[ \t]+([^\n#;]+)", text, re.M):
+        for part in m.group(1).split(","):
+            words = part.split()
+            if words[:1] == [module] and len(words) == 3 and words[1] == "as":
+                modules.add(words[2])
+    for m in re.finditer(rf"^[ \t]*from[ \t]+{re.escape(module)}[ \t]+import[ \t]*(\([^)]*\)|[^\n#;]+)", text, re.M):
+        for part in re.sub(r"#[^\n]*|[()\\]", "", m.group(1)).split(","):
+            words = part.split()
+            if words and words[-1].isidentifier():
+                functions[words[-1]] = words[0]
+    return modules, functions
+
+
+def _shell_calls(text: str):
+    """Calls that hand a string to a shell: subprocess's runners (group "run", which still need shell=True) and
+    os.system and os.popen (group "sh")."""
+    sub, sub_names = _imported(text, "subprocess")
+    os_, os_names = _imported(text, "os")
+    bare_run = [n for n, fn in sub_names.items() if fn in RUNNERS]
+    bare_sh = [n for n, fn in os_names.items() if fn in ("system", "popen")]
+    alt = lambda names: "|".join(map(re.escape, sorted(names)))   # noqa: E731
+    parts = [rf"(?P<run>\b(?:{alt(sub)})\.(?:{'|'.join(RUNNERS)})\()", rf"(?P<sh>\b(?:{alt(os_)})\.(?:system|popen)\()"]
+    if bare_run:
+        parts[0] = parts[0][:-1] + rf"|(?<![\w.])(?<!def )(?:{alt(bare_run)})\()"
+    if bare_sh:
+        parts[1] = parts[1][:-1] + rf"|(?<![\w.])(?<!def )(?:{alt(bare_sh)})\()"
+    return re.finditer("|".join(parts), text)
 
 
 @rule("ACR-APP-003", "Dynamic code execution", Severity.HIGH, "app-security", PY + JS,
@@ -146,7 +260,12 @@ def weak_hash(path, text, lines):
     pat = re.compile(r"hashlib\.(md5|sha1)\(|createHash\(\s*['\"](md5|sha1)['\"]|\b(md5|sha1)\.(New|Sum)\(")   # acr:ignore[ACR-APP-007]
     if path.endswith(".go") and _is_test(path):
         return
-    yield from line_matches(weak_hash.info, path, lines, pat)
+    # Python's own way to say a digest is a cache key or a checksum, not security: hashlib.md5(data, usedforsecurity=False)
+    starts = [text.count("\n", 0, m.start()) + 1 for m in re.finditer(r"hashlib\.(?:md5|sha1)(?=\()", text)
+              if not re.search(r"\busedforsecurity\s*=\s*False\b", _bracketed(text, m.end(), "(", ")"))]
+    for f in line_matches(weak_hash.info, path, lines, pat):
+        if "hashlib." not in lines[f.line - 1] or f.line in starts:
+            yield f
 
 
 @rule("ACR-APP-008", "JWT accepted without verifying its signature or expiry", Severity.CRITICAL, "app-security", PY + JS + GO,

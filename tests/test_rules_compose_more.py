@@ -10,6 +10,17 @@ def service(body: str) -> str:
     return "services:\n  app:\n    image: nginx:1.29\n" + body
 
 
+class ComposePrivileged(unittest.TestCase):
+    def found(self, body):
+        return "ACR-COMPOSE-001" in ids("compose.yaml", service(body), C)
+
+    def test_true_in_the_other_spellings_compose_accepts(self):
+        for value in ("True", "TRUE", '"true"', "'true'", "true  # for the GPU"):
+            self.assertTrue(self.found(f"    privileged: {value}\n"), value)
+        for value in ("false", "False", '"false"', "${PRIVILEGED:-false}", "truely"):
+            self.assertFalse(self.found(f"    privileged: {value}\n"), value)
+
+
 class ComposeCapabilities(unittest.TestCase):
     def found(self, src):
         return [(f.line, f.severity.name, f.detail) for f in run_rules("compose.yaml", src, C)
@@ -90,3 +101,12 @@ class ComposeHostMount(unittest.TestCase):
                      "    volumes:\n      - \"/etc/:/host/etc:ro\"\n", "    volumes:\n      - /:/host\n",
                      "    volumes:\n      - source: /  # the whole node\n        target: /host\n        type: bind\n"):
             self.assertTrue(self.found(body), body)
+
+    def test_volumes_written_as_a_list_on_one_line(self):
+        for body in ("    volumes: [/var/run/docker.sock:/var/run/docker.sock]\n",
+                     "    volumes: ['./data:/data', \"/var/run/docker.sock:/var/run/docker.sock:ro\"]  # for the agent\n",
+                     "    volumes: [ /:/host:ro ]\n", "    volumes: [pgdata:/var/lib/postgresql/data, /etc:/host/etc]\n"):
+            self.assertTrue(self.found(body), body)
+        for body in ("    volumes: [./data:/data, pgdata:/var/lib/postgresql/data]\n", "    volumes: [/etc/localtime:/etc/localtime:ro]\n",
+                     "    volumes: [data:/root, /home]\n", "    command: [ls, /]\n", "    volumes: []  # was [/:/host]\n"):
+            self.assertFalse(self.found(body), body)

@@ -460,7 +460,9 @@ def restricted_profile_gaps(path, text, lines):
 
 
 # Not a committed value: a template field or placeholder, or one SOPS encrypted, which is the fix these rules recommend.
-NOT_LITERAL = re.compile(r"\{\{|\$\{|<|CHANGE|REPLACE|^ENC\[AES256_GCM,", re.I)
+# A placeholder in angle brackets is a word between the two (<password>, <YOUR TOKEN>); a < alone is a character of a
+# generated password.
+NOT_LITERAL = re.compile(r"\{\{|\$\{|<[a-z][\w .-]*>|CHANGE|REPLACE|^ENC\[AES256_GCM,", re.I)
 # The same once decoded. Anchored, because the bytes of a real key can hold any of those characters.
 ENCODED_PLACEHOLDER = re.compile(rb"\s*(<[^<>\n]+>|\$\{\w+\}|(change|replace)[ _-]?(me|this|with)[\w .-]*)\s*", re.I)
 
@@ -518,7 +520,8 @@ def exposed_service(path, text, lines):
 
 
 CREDENTIAL_KEY = re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)$")
-CREDENTIAL_URL = re.compile(r"://[^/\s:@]+:[^/\s@]{3,}@")  # scheme://user:password@host
+# scheme://user:password@host. The user may be empty, as Redis writes it: redis://:password@host.
+CREDENTIAL_URL = re.compile(r"://[^/\s:@]*:[^/\s@]{3,}@")
 
 
 @rule("ACR-K8S-018", "Credential stored in a ConfigMap", Severity.HIGH, "secrets", ["kubernetes"],

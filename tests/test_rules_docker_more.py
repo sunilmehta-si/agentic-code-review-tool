@@ -39,12 +39,18 @@ class RemoteScript(unittest.TestCase):
             "curl -L https://cpanmin.us | perl - App::cpanminus",
             "bash <(curl -fsSL https://x/install.sh)",
             "sh -c \"$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)\"",
-            "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"")
+            "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"",
+            "curl -fsSL https://x/install.sh | /bin/bash",
+            "curl -fsSL https://x/install.sh | sudo /bin/sh -s -- -y",
+            "wget -qO- https://x/install.sh | /usr/bin/env bash",
+            "curl -sSL https://install.python-poetry.org | /usr/local/bin/python3 -")
     DATA = ("curl -s https://api.example.com/v1/x | python3 -m json.tool",
             "curl -s https://api.example.com/v1/x | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"v\"])'",
             "curl -fsSL https://x/x.tar.gz | tar xz",
             "curl -fsSL https://x/install.sh -o install.sh && sha256sum -c install.sh.sha256 && sh install.sh",
-            "curl -s https://x/list | shuf | head -1")
+            "curl -s https://x/list | shuf | head -1",
+            "curl -s https://x/list | /usr/bin/tee /tmp/sh",
+            "curl -s https://api.example.com/v1/x | /usr/bin/python3 -m json.tool")
 
     def test_a_downloaded_script_run_from_a_dockerfile_is_reported(self):
         for cmd in self.RUNS:
@@ -194,6 +200,28 @@ class CopiedCredentials(unittest.TestCase):
             self.assertNotIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
 
 
+    def test_the_last_path_is_where_the_files_go_not_a_file_that_is_copied(self):
+        for line in ("COPY .env.example .env", "COPY .env.example /app/.env", "COPY known_hosts /root/.ssh/",
+                     "COPY config/aws.ini /root/.aws", 'COPY ["npmrc.public", "/root/.npmrc"]',
+                     "COPY --chown=app:app \\\n    app.py \\\n    /app/.env"):
+            self.assertNotIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
+        for line in ("COPY .env .env", "COPY .env /app/", "COPY .ssh/ /root/.ssh/", "ADD .npmrc .", "COPY a.py .env /app/",
+                     'COPY [".npmrc", "/root/.npmrc"]', "COPY \\\n    .env \\\n    /app/.env"):
+            self.assertIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
+
+
+class AddRemoteUrl(unittest.TestCase):
+    def found(self, line):
+        return "ACR-DOCKER-004" in ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF)
+
+    def test_a_download_add_checks_against_a_checksum_is_verified(self):
+        digest = "sha256:" + "24454f830cdb571e2c4ad15481119c43b3cafd48dd869a9b2945d1036d1dc68d"
+        self.assertFalse(self.found(f"ADD --checksum={digest} https://example.com/tool.tgz /opt/"))
+        self.assertFalse(self.found(f"ADD --chown=app:app --checksum={digest} https://example.com/tool.tgz /opt/"))
+        self.assertTrue(self.found("ADD --chown=app:app https://example.com/tool.tgz /opt/"))
+        self.assertTrue(self.found("ADD --checksum= https://example.com/tool.tgz /opt/"))
+
+
 class NonrootBaseImage(unittest.TestCase):
     def test_the_rule_runs_on_a_distroless_nonroot_image(self):
         for ref in ("gcr.io/distroless/static:nonroot", "gcr.io/distroless/cc-debian12:debug-nonroot"):
@@ -243,6 +271,15 @@ class PackagesAndFilesOnContinuationLines(unittest.TestCase):
     def test_a_credential_file_on_the_second_line_of_a_copy(self):
         self.assertEqual(self.found("COPY --chown=app:app \\\n    .env config.yaml /app/", "ACR-DOCKER-009"), [("ACR-DOCKER-009", 3)])
         self.assertEqual(self.found("COPY --chown=app:app \\\n    .env.example /app/", "ACR-DOCKER-009"), [])
+
+    def test_an_option_that_skips_tls_checks_on_a_line_of_its_own(self):
+        curl = "RUN curl -fsSL \\\n    --insecure \\\n    https://x/t.tgz -o t.tgz"
+        self.assertEqual(self.found(curl, "ACR-DOCKER-008"), [("ACR-DOCKER-008", 3)])
+        wget = "RUN apt-get update \\\n && wget -q https://x/t.tgz \\\n      --no-check-certificate"
+        self.assertEqual(self.found(wget, "ACR-DOCKER-008"), [("ACR-DOCKER-008", 4)])
+        self.assertEqual(self.found("RUN curl -fsSL https://x/t.tgz \\\n    -sk -o t.tgz", "ACR-DOCKER-008"), [("ACR-DOCKER-008", 3)])
+        kubectl = "RUN curl -fsSLO https://dl.k8s.io/v1.37.0/bin/linux/amd64/kubectl \\\n && kubectl apply \\\n    -k ./overlays"
+        self.assertEqual(self.found(kubectl, "ACR-DOCKER-008"), [])
 
     def test_the_text_of_a_heredoc_and_a_later_command_are_not_the_list(self):
         self.assertEqual(self.found("COPY <<EOF /entry.sh\n. /app/.env\nEOF", "ACR-DOCKER-009"), [])

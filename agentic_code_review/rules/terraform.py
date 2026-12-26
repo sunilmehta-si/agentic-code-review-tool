@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
-from .base import LINE_FILTERS, line_matches, make, rule
+from .base import LINE_FILTERS, make, rule
 
 TF = ["terraform"]
 SENSITIVE_PORTS = {22, 3389, 3306, 5432, 1433, 27017, 6379, 9200, 5601, 2375, 2376, 6443, 10250}
@@ -59,6 +59,21 @@ def _commented(lines: list[str]) -> set[int]:
 LINE_FILTERS["terraform"] = _commented
 
 
+def _settings(info, path: str, lines: list[str], pattern: re.Pattern[str]):
+    """A finding for each line that sets what `pattern` describes. A comment after the code is not a setting, and neither
+    is a string that spells one out (a variable's description): a match counts when it starts in the code or with a
+    quote of its own ("allUsers", also inside "${...}"). A heredoc's text is read as it is, less its own comment lines."""
+    code, heredoc = _code(lines)
+    for i, kept in enumerate(code, start=1):
+        if i in heredoc:
+            hit = not kept.lstrip().startswith(("#", "//")) and pattern.search(kept)
+        else:
+            strings = [m.span() for m in STRING.finditer(kept)]
+            hit = any(m.group(0)[0] == '"' or not any(a < m.start() < b for a, b in strings) for m in pattern.finditer(kept))
+        if hit:
+            yield make(info, path, i)
+
+
 def _balance(line: str) -> int:
     """How many blocks a line opens, less those it closes. A brace in a string is text."""
     line = STRING.sub("", line)
@@ -96,12 +111,20 @@ def _ports(block: str) -> set[int]:
     for lo, hi in zip(re.findall(r'\bfrom_port\s*=\s*"?(-?\d+)', block), re.findall(r'\bto_port\s*=\s*"?(-?\d+)', block)):
         add(lo, hi)
     for spec in re.findall(r"destination_port_ranges?\s*=\s*(\[[^\]]*|[^\n]*)", block):
-        for lo, hi in re.findall(r'"(\*|\d+)(?:-(\d+))?"', spec):
+        for lo, hi in _port_items(spec.lstrip("[")):
             add("0" if lo == "*" else lo, "65535" if lo == "*" else hi or lo)
     for spec in re.findall(r"\bports\s*=\s*\[([^\]]*)", block):          # GCP: "22" or "8000-9000"
-        for lo, hi in re.findall(r'"(\d+)(?:-(\d+))?"', spec):
-            add(lo, hi or lo)
+        for lo, hi in _port_items(spec):
+            if lo != "*":
+                add(lo, hi or lo)
     return ports
+
+
+def _port_items(spec: str) -> list[tuple[str, str]]:
+    """(first, last or "") for each port of a list or a single value: "22", "8000-9000", Azure's "*", or a bare 22,
+    which Terraform converts to the string the provider asks for. A number inside an expression (var.ports[0]) is not one."""
+    found = re.findall(r'"(\*|\d+)(?:-(\d+))?"|(?:^|[,\s])(\d+)(?=\s*(?:,|$))', spec.strip())
+    return [(lo or bare, hi) for lo, hi, bare in found]
 
 
 ALL_PORTS = re.compile(r'\b(ip_)?protocol\s*=\s*("(-1|all)"|-1\b)', re.I)  # AWS -1 / GCP "all": every port, every protocol
@@ -167,7 +190,7 @@ def public_data(path, text, lines):
     pat = re.compile(r'acl\s*=\s*"public-read(-write)?"|allow_nested_items_to_be_public\s*=\s*true|allow_blob_public_access\s*=\s*true'
                      r'|public_network_access_enabled\s*=\s*true|"all(Authenticated)?Users"|publicly_accessible\s*=\s*true'
                      r'|block_public_(acls|policy)\s*=\s*false')
-    yield from line_matches(public_data.info, path, lines, pat)
+    yield from _settings(public_data.info, path, lines, pat)
 
 
 @rule("ACR-TF-003", "Encryption or TLS weakened", Severity.HIGH, "iac", TF,
@@ -175,7 +198,7 @@ def public_data(path, text, lines):
 def encryption(path, text, lines):
     pat = re.compile(r'\b(encrypted|storage_encrypted|enable_https_traffic_only|https_traffic_only_enabled|encryption_at_host_enabled)\s*=\s*false'
                      r'|min(imum)?_tls_version\s*=\s*"(TLS1_0|TLS1_1|1\.0|1\.1|TLSv1|TLSv1\.1)"')
-    yield from line_matches(encryption.info, path, lines, pat)
+    yield from _settings(encryption.info, path, lines, pat)
 
 
 DENY = re.compile(r'\beffect"?\s*[:=]\s*"Deny"', re.I)
@@ -209,8 +232,8 @@ def _statement(text: str, pos: int) -> str:
 @rule("ACR-TF-004", "Wildcard or owner-level IAM permission", Severity.HIGH, "iac", TF,
       fix="Grant specific actions on specific resources; avoid Owner/Contributor and '*' at subscription or account scope.")
 def iam_wildcard(path, text, lines):
-    yield from line_matches(iam_wildcard.info, path, lines,
-                            re.compile(r'role_definition_name\s*=\s*"Owner"|role\s*=\s*"roles/(owner|editor)"'))
+    yield from _settings(iam_wildcard.info, path, lines,
+                         re.compile(r'role_definition_name\s*=\s*"Owner"|role\s*=\s*"roles/(owner|editor)"'))
     # Action "*" in JSON, in jsonencode({ Action = "*" }) and in an aws_iam_policy_document, alone or in a list.
     text = "\n".join(_code(lines)[0])
     for m in re.finditer(r'(?<!\w)("?Action"?\s*[:=]|actions\s*=)\s*(\[[^\]]*?)?(?P<star>"\*")', text):
@@ -223,22 +246,35 @@ def iam_wildcard(path, text, lines):
 def cluster_endpoint(path, text, lines):
     pat = re.compile(r'endpoint_public_access\s*=\s*true|private_cluster_enabled\s*=\s*false|enable_legacy_abac\s*=\s*true'
                      r'|local_account_disabled\s*=\s*false')
-    yield from line_matches(cluster_endpoint.info, path, lines, pat)
+    code, _heredoc = _code(lines)
+    # An EKS endpoint that is public only to the networks listed in public_access_cidrs is the fix this rule gives. An
+    # empty list is AWS's default, everyone.
+    listed = [(start, end) for start, end, _header in _blocks(lines)
+              if (m := re.search(r"public_access_cidrs\s*=\s*(\[[^\]]*\]|[^\n]+)", "\n".join(code[start - 1:end])))
+              and not ANYWHERE.search(m.group(1)) and not re.fullmatch(r"\[\s*\]\s*", m.group(1))]
+    for f in _settings(cluster_endpoint.info, path, lines, pat):
+        if not ("endpoint_public_access" in code[f.line - 1] and any(start <= f.line <= end for start, end in listed)):
+            yield f
 
 
 @rule("ACR-TF-006", "Module source not pinned to a version", Severity.LOW, "iac", TF,
       fix="Pin git modules with ?ref=<tag-or-sha> and registry modules with version = \"x.y.z\".")
 def module_pin(path, text, lines):
     info = module_pin.info
+    code, _heredoc = _code(lines)
     for start, end, header in _blocks(lines):
         if not header.startswith("module"):
             continue
-        block = "\n".join(lines[start - 1:end])
-        src = re.search(r'source\s*=\s*"([^"]+)"', block)
+        # Without comments, where an earlier source or a version is often left behind; and the argument named source,
+        # not an input of the module whose name ends in it (event_source).
+        block = "\n".join(code[start - 1:end])
+        src = re.search(r'(?<![\w-])source\s*=\s*"([^"]+)"', block)
         if not src or src.group(1).startswith(("./", "../")):
             continue
         s = src.group(1)
-        pinned = "?ref=" in s if s.startswith(("git::", "github.com", "git@")) else bool(re.search(r"^\s*version\s*=", block, re.M))
+        # ref is one argument of the URL's query and need not be the first: ?depth=1&ref=v1.2.0.
+        pinned = bool(re.search(r"[?&]ref=", s)) if s.startswith(("git::", "github.com", "git@")) else \
+            bool(re.search(r"^\s*version\s*=", block, re.M))
         if not pinned:
             yield make(info, path, start, f"Module source '{s}' is not pinned.")
 
@@ -247,7 +283,7 @@ def module_pin(path, text, lines):
       fix="Set deletion_protection = true and keep a final snapshot (skip_final_snapshot = false) on stateful data stores.")
 def db_protection(path, text, lines):
     pat = re.compile(r"\bdeletion_protection(_enabled)?\s*=\s*false|\bskip_final_snapshot\s*=\s*true|\bprevent_destroy\s*=\s*false")
-    yield from line_matches(db_protection.info, path, lines, pat)
+    yield from _settings(db_protection.info, path, lines, pat)
 
 
 @rule("ACR-TF-008", "Instance metadata reachable without session tokens (credential theft via SSRF)", Severity.MEDIUM, "iac", TF,
@@ -258,7 +294,7 @@ def db_protection(path, text, lines):
 def instance_metadata(path, text, lines):
     pat = re.compile(r'\bhttp_tokens\s*=\s*"optional"|\bmode\s*=\s*"GCE_METADATA"|"?disable-legacy-endpoints"?\s*=\s*"?false"?'
                      r'|\bnode_metadata\s*=\s*"(EXPOSE|UNSPECIFIED)"')
-    yield from line_matches(instance_metadata.info, path, lines, pat)
+    yield from _settings(instance_metadata.info, path, lines, pat)
 
 
 @rule("ACR-TF-009", "Resource policy allows any principal (\"*\") without conditions", Severity.HIGH, "iac", TF,
@@ -281,7 +317,7 @@ def public_principal(path, text, lines):
       fix="Set enable_key_rotation = true on customer-managed KMS keys so a leaked or over-used key material is replaced yearly.",
       references=["https://docs.aws.amazon.com/kms/latest/developerguide/rotate-keys.html"])
 def key_rotation(path, text, lines):
-    yield from line_matches(key_rotation.info, path, lines, re.compile(r"\benable_key_rotation\s*=\s*false\b"))
+    yield from _settings(key_rotation.info, path, lines, re.compile(r"\benable_key_rotation\s*=\s*false\b"))
 
 
 @rule("ACR-TF-011", "Cloud audit logging turned off", Severity.MEDIUM, "iac", TF,
@@ -290,12 +326,10 @@ def key_rotation(path, text, lines):
       references=["https://docs.aws.amazon.com/awscloudtrail/latest/userguide/best-practices-security.html"])
 def audit_logging(path, text, lines):
     pat = re.compile(r"\benable_logging\s*=\s*false\b|\binclude_global_service_events\s*=\s*false\b")
-    for start, end, header in _blocks(lines):
-        if "aws_cloudtrail" not in header:
-            continue
-        for i in range(start, end + 1):
-            if pat.search(lines[i - 1]):
-                yield make(audit_logging.info, path, i)
+    trails = [(start, end) for start, end, header in _blocks(lines) if "aws_cloudtrail" in header]
+    for f in _settings(audit_logging.info, path, lines, pat):
+        if any(start <= f.line <= end for start, end in trails):
+            yield f
 
 
 @rule("ACR-TF-012", "Bucket uses per-object ACLs instead of uniform access", Severity.LOW, "iac", TF,
@@ -303,7 +337,7 @@ def audit_logging(path, text, lines):
           "IAM alone and one object can't be made public by its own ACL.",
       references=["https://cloud.google.com/storage/docs/uniform-bucket-level-access"])
 def object_acls(path, text, lines):
-    yield from line_matches(object_acls.info, path, lines, re.compile(r"\buniform_bucket_level_access\s*=\s*false\b"))
+    yield from _settings(object_acls.info, path, lines, re.compile(r"\buniform_bucket_level_access\s*=\s*false\b"))
 
 
 @rule("ACR-TF-013", "Serverless function exposed on a public URL without authentication", Severity.HIGH, "iac", TF,
@@ -311,13 +345,10 @@ def object_acls(path, text, lines):
           "authorizer; a NONE function URL can be invoked (and billed) by anyone who finds it.",
       references=["https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html"])
 def public_function_url(path, text, lines):
-    info = public_function_url.info
-    for start, end, header in _blocks(lines):
-        if "aws_lambda_function_url" not in header:
-            continue
-        for i in range(start, end + 1):
-            if re.search(r'\bauthorization_type\s*=\s*"NONE"', lines[i - 1]):
-                yield make(info, path, i)
+    urls = [(start, end) for start, end, header in _blocks(lines) if "aws_lambda_function_url" in header]
+    for f in _settings(public_function_url.info, path, lines, re.compile(r'\bauthorization_type\s*=\s*"NONE"')):
+        if any(start <= f.line <= end for start, end in urls):
+            yield f
 
 
 @rule("ACR-TF-014", "Secrets and keys can be permanently deleted at once", Severity.MEDIUM, "iac", TF,
@@ -326,7 +357,7 @@ def public_function_url(path, text, lines):
       references=["https://learn.microsoft.com/en-us/azure/key-vault/general/soft-delete-overview"])
 def secret_store_purge(path, text, lines):
     pat = re.compile(r"\bpurge_protection_enabled\s*=\s*false\b|\brecovery_window_in_days\s*=\s*0\b")
-    yield from line_matches(secret_store_purge.info, path, lines, pat)
+    yield from _settings(secret_store_purge.info, path, lines, pat)
 
 
 @rule("ACR-TF-015", "Long-lived IAM user access key created in Terraform", Severity.MEDIUM, "iac", TF,

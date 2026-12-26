@@ -86,6 +86,36 @@ about, and containers that share a name are no longer merged, so a baseline made
 - Application and AI code: `ACR-APP-002`, `-003`, `-004` and `-026` and `ACR-AI-004`, `-007` and `-019` lose false reports
   (a `SafeLoader` on a later line, `weights_only=True`, a chat role read as an authorisation check, the word "prompt" in a
   log message). `ACR-DEP-004` and `-005` judge each git package by its own hash and ref.
+- Dockerfiles and workflows: a download piped to `/bin/bash` or `/usr/bin/env bash` is reported (`ACR-DOCKER-003`,
+  `ACR-GHA-012`). `kubectl apply -k` or `sort -k` after a curl is not curl told to skip TLS checks, while
+  `--insecure` on a line of its own and `strict-ssl=false` are reported (`ACR-DOCKER-008`, `ACR-GHA-021`).
+- `ACR-DOCKER-009` no longer reports `COPY .env.example .env` or `COPY known_hosts /root/.ssh/`, where the name is
+  the destination. `ACR-DOCKER-004` accepts `ADD --checksum=`, which is the fix it asks for.
+- Terraform: a comment after the code, or a variable's description that spells a setting out, sets nothing (eleven
+  rules reported them). `ACR-TF-001` reads ports written as numbers (`ports = [22]`). `ACR-TF-006` takes
+  `?depth=1&ref=v1.2.0` as pinned and ignores a commented-out source or version. `ACR-TF-005` is quiet on an EKS
+  endpoint open only to the networks in `public_access_cidrs`.
+- Compose: `privileged: True` and `privileged: "true"` are read (`ACR-COMPOSE-001`), and so are volumes written as a
+  list on one line (`ACR-COMPOSE-002`).
+- Kubernetes: a Secret's or ConfigMap's password with a `<` in it is a committed value, not a placeholder, and
+  `redis://:password@host` is a credential (`ACR-K8S-011`, `ACR-K8S-018`).
+- Dependencies: `ACR-DEP-005` reads `requirements/dev.txt`. For `ACR-DEP-002` the host is what follows
+  `user:password@`: `http://localhost:80@pypi.example` passed as local.
+- Application code: `ACR-APP-001` reads SQL strings with a quote or percent sign in them and calls over several
+  lines. `ACR-APP-002` finds `shell=True` on a later line of the call and `subprocess` under an alias. `ACR-APP-007`
+  accepts `hashlib.md5(data, usedforsecurity=False)`.
+- AI code: `ACR-AI-001` reads triple-quoted prompts and messages with one key per line. `ACR-AI-008` wants a
+  credential put into or stated in the prompt; one that only mentions passwords was reported at high.
+  `langchain_openai`, `autogen_agentchat`, `from google import genai` and `google.generativeai` count as AI imports.
+- Workflows: for an `actions/setup-go` pinned to a commit, `ACR-GHA-020` read the sha's leading digits as the
+  version. `ACR-GHA-014` reads a curl continued over several lines.
+- `--fail-on never`: the Markdown report and the PR review said "Changes requested" while the exit code, JSON and
+  JUnit said passed.
+- Before the AI review, the password in `scheme://user:password@host`, the token after `Authorization: Bearer` and
+  unquoted secrets (`ENV DB_PASSWORD=...`, `password: value`) are masked; they reached the model.
+- `scripts/check_secrets.py` reads file names outside ASCII and with spaces, and scans the text diff when git has
+  `diff.external` or a `-diff` attribute set.
+- README: the demo reports 146 findings across 26 files, not 88 across 17; a test holds the totals now.
 
 ## [0.12.0] - 2026-12-15
 

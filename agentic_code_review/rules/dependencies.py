@@ -10,7 +10,6 @@ from typing import Iterable, Iterator
 
 import yaml
 
-from ..classify import PIP_PINS
 from ..models import Finding, Severity
 from .base import ignored, line_matches, make, rule
 from .secrets import public_url
@@ -90,7 +89,14 @@ def certifi_with_compromised_roots(path: str, text: str, lines: list[str]) -> It
 # A package URL or index over plain http, except on this machine (a local mirror or a test server).
 INSECURE_SOURCE = re.compile(
     r"""(registry\s*=\s*"|url\s*=\s*"|"resolved"\s*:\s*"|--(?:extra-)?index-url[=\s]+|(?:^|\s)-i\s+|--find-links[=\s]+|-f\s+)"""
-    r"""(http://(?!(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$))[^\s"']+)""")
+    r"""(http://[^\s"']+)""")
+THIS_MACHINE = {"localhost", "127.0.0.1", "[::1]"}
+
+
+def _host(url: str) -> str:
+    """The host a URL connects to: what follows user:password@, so http://localhost:80@pypi.example is not local and
+    http://ci:secret@localhost:3141 is."""
+    return re.match(r"\w+://(?:[^/?#]*@)?(\[[^\]]*\]|[^:/?#]*)", url).group(1).lower()
 TRUSTED_HOST = re.compile(r"^\s*--trusted-host[=\s]+(\S+)")
 
 
@@ -104,8 +110,8 @@ def insecure_package_source(path: str, text: str, lines: list[str]) -> Iterable[
     for i, line in enumerate(lines, start=1):
         if line.lstrip().startswith("#") or ignored(line, info.rule_id):
             continue
-        if m := INSECURE_SOURCE.search(line):
-            yield make(info, path, i, f"{public_url(m.group(2))}: anyone on the network path can serve a different package.")
+        if url := next((m.group(2) for m in INSECURE_SOURCE.finditer(line) if _host(m.group(2)) not in THIS_MACHINE), None):
+            yield make(info, path, i, f"{public_url(url)}: anyone on the network path can serve a different package.")
         elif m := TRUSTED_HOST.match(line):
             yield make(info, path, i, f"--trusted-host {m.group(1)} accepts any certificate, or none, from that host.")
 
@@ -174,7 +180,7 @@ MOVING_GIT_REQUIREMENT = re.compile(
       references=("https://pip.pypa.io/en/stable/topics/vcs-support/",))
 def moving_git_requirement(path: str, text: str, lines: list[str]) -> Iterable[Finding]:
     info = moving_git_requirement.info
-    if not PIP_PINS.search(path.rsplit("/", 1)[-1]):
+    if not path.lower().endswith((".txt", ".in")):       # every pip file, requirements/dev.txt too; not a lock file
         return
     for i, line in enumerate(lines, start=1):
         m = MOVING_GIT_REQUIREMENT.match(line)

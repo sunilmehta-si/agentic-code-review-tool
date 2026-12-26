@@ -72,10 +72,11 @@ def _by_area(findings: list[Finding]) -> list[str]:
     return ["**By area:** " + " · ".join(f"{name} {n}" for name, n in ordered), ""]
 
 
-def to_markdown(result: ReviewResult, threshold: Severity = Severity.HIGH) -> str:
+def to_markdown(result: ReviewResult, threshold: Severity | None = Severity.HIGH) -> str:
+    """threshold None means the gate is off (--fail-on never): the findings are listed and none of them blocks."""
     shown = _visible(result)
     counts = {s: sum(1 for f in shown if f.severity == s) for s in sorted(Severity, reverse=True)}
-    blocking = [f for f in shown if f.severity >= threshold]
+    blocking = [f for f in shown if threshold is not None and f.severity >= threshold]
     status = "❌ **Changes requested**" if blocking else "✅ **No blocking issues**"
     lines = [f"## Agentic code review · {status}", "",
              " · ".join(f"{ICON[s]} {counts[s]} {s.label()}" for s in counts if s != Severity.INFO), "",
