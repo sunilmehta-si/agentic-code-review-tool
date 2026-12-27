@@ -294,7 +294,7 @@ def _load(text: str) -> list[dict] | None:
     Loader.add_constructor("tag:yaml.org,2002:map", _construct_mapping)
     Loader.add_constructor("tag:yaml.org,2002:seq", _construct_sequence)
     try:
-        docs = [d for d in yaml.load_all(text, Loader) if isinstance(d, dict)]  # noqa: S506 (a SafeLoader)
+        docs = [d for d in yaml.load_all(text, Loader) if isinstance(d, dict)]  # noqa: S506 (a SafeLoader)  acr:ignore[ACR-APP-004]
         return [d for doc in docs for d in [doc, *(filter(_map, _seq(doc.get("items"))) if doc.get("kind") == "List" else ())]]
     except (yaml.YAMLError, ValueError, RecursionError):
         return None
