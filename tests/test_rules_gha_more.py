@@ -118,6 +118,24 @@ class PermissionForms(unittest.TestCase):
             self.assertEqual(self.found(permissions, "ACR-GHA-007") + self.found(permissions, "ACR-GHA-004"), [], permissions)
 
 
+class SelfHostedRunnerForms(unittest.TestCase):
+    def lines(self, runs_on):
+        return [line for line, *_ in found("on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on:" + runs_on
+                                           + "\n    steps:\n      - run: echo self-hosted\n", "ACR-GHA-009")]
+
+    def test_each_way_of_naming_the_labels(self):
+        for runs_on, line in ((" self-hosted", 5), (" [self-hosted, gpu]", 5), (" {group: x, labels: [self-hosted]}", 5),
+                              ("\n      group: x\n      labels: [self-hosted, linux]", 7), ("\n      labels: self-hosted", 6),
+                              ("\n      labels:\n        - linux\n        - self-hosted", 8), (" [\n      self-hosted, linux]", 6),
+                              ("\n      # the GPU machine\n      - self-hosted", 7), ("\n    - 'self-hosted'", 6)):
+            self.assertEqual(self.lines(runs_on), [line], runs_on)
+
+    def test_a_comment_that_names_it_is_not_a_label(self):
+        for runs_on in (" ubuntu-latest # not self-hosted", "\n      # self-hosted was too slow\n      - ubuntu-latest",
+                        "\n      group: large\n    name: self-hosted tests"):
+            self.assertEqual(self.lines(runs_on), [], runs_on)
+
+
 class ActorBotCheck(unittest.TestCase):
     def wf(self, trigger, cond):
         return (f"on:\n  {trigger}:\n    types: [opened, synchronize]\njobs:\n  automerge:\n    runs-on: ubuntu-latest\n"

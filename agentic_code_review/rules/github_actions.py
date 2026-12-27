@@ -309,19 +309,19 @@ def self_hosted_pr(path, text, lines):
     if not _starts_on(text, "pull_request", "pull_request_target"):
         return
     info = self_hosted_pr.info
-    in_runs_on = False
+    runs_on = None                                       # the indentation of the runs-on: whose value goes on below it
     for i, line in enumerate(lines, start=1):
-        m = re.match(r"^(\s*)runs-on\s*:\s*(.*)$", line)
-        if m:
-            in_runs_on = m.group(2).strip() in ("", "|", ">")
-            if "self-hosted" in m.group(2):
-                yield make(info, path, i)
+        code = re.sub(r"(^|\s)#.*$", "", line)
+        if m := re.match(r"^(\s*)runs-on\s*:(.*)$", code):
+            runs_on = len(m.group(1))
+            code = m.group(2)
+        elif not code.strip():
             continue
-        if in_runs_on:
-            if re.match(r"^\s*-\s*['\"]?self-hosted\b", line):
-                yield make(info, path, i)
-            elif not re.match(r"^\s*-", line):
-                in_runs_on = False
+        elif runs_on is not None and _indent(code) <= runs_on and not (_indent(code) == runs_on and code.lstrip().startswith("-")):
+            runs_on = None
+        # A label, a list of them, or labels: under a runner group.
+        if runs_on is not None and "self-hosted" in code:
+            yield make(info, path, i)
 
 
 @rule("ACR-GHA-010", "Insecure workflow commands re-enabled (ACTIONS_ALLOW_UNSECURE_COMMANDS)", Severity.HIGH, "ci-cd", GHA,
