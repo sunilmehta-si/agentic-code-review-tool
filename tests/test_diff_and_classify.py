@@ -157,6 +157,17 @@ class QuotedPathTests(unittest.TestCase):
         self.assertEqual(len(review(root, staged=True, use_scanners=False).findings), 2)
 
 
+    def test_a_line_separator_in_a_name_does_not_hide_the_file(self):
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        name = "a\u2028b.py"
+        root = git_repo({"README.md": "x\n"})
+        (root / name).write_text("os.system(cmd)\n")
+        self.assertEqual([f.path for f in review(root, use_scanners=False).findings], [name])                # untracked
+        root = git_repo({name: "os.system(cmd)\n"})
+        self.assertEqual([f.path for f in review(root, full=True, use_scanners=False).findings], [name])     # tracked
+
+
 class NoMergeBaseTests(unittest.TestCase):
     def test_falls_back_to_a_direct_diff(self):
         import io
