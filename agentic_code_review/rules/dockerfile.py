@@ -117,9 +117,9 @@ def root_user(path, text, lines):
         seen.add(parent["ref"])
         parent = by_alias[parent["ref"]]
         user = parent["user"]
-    # distroless's nonroot tags (static:nonroot, cc-debian12:debug-nonroot) are built with USER 65532.
+    # distroless's nonroot tags (static:nonroot, cc-debian12:debug-nonroot, static:nonroot-arm64) are built with USER 65532.
     if user is None:
-        if not re.search(r"[:-]nonroot(@|$)", parent["ref"]):
+        if not re.search(r"[:-]nonroot(-(amd64|arm64|arm|ppc64le|s390x|riscv64))?(@|$)", parent["ref"]):
             yield make(info, path, final["line"], "The final stage never switches away from root.")
         return
     i, l = user

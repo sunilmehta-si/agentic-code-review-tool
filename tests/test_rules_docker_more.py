@@ -228,6 +228,11 @@ class NonrootBaseImage(unittest.TestCase):
             self.assertEqual(ids("Dockerfile", f"FROM golang:1.27 AS b\nFROM {ref} AS run\nFROM run\n", DF), [], ref)
             self.assertEqual(ids("Dockerfile", f"FROM {ref}\nUSER root\n", DF), ["ACR-DOCKER-002"], ref)
 
+    def test_the_nonroot_tag_of_one_architecture(self):
+        for tag, user in (("nonroot-amd64", True), ("nonroot-arm64", True), ("debug-nonroot-arm64@sha256:" + "a" * 64, True),
+                          ("latest-amd64", False), ("debug-arm64", False)):
+            self.assertEqual("ACR-DOCKER-002" in ids("Dockerfile", f"FROM gcr.io/distroless/static-debian12:{tag}\n", DF), not user, tag)
+
 
 class LinesInsideAnInstruction(unittest.TestCase):
     """A line of a script that happens to start with an instruction's name is not one."""
