@@ -176,6 +176,16 @@ def mcp_secret(path, text, lines):
                 yield make(info, path, find_line(lines, f"{key}="), f"Server '{name}' has '{key}' in its URL (value not shown).")
 
 
+def _host_path(arg: str) -> str:
+    """The directory of this machine that an argument hands over: a directory as it is, the source of a container's mount
+    (/src:/dst, --volume=/src:/dst, type=bind,source=/src,target=/dst)."""
+    if m := re.search(r"(?:^|,)(?:source|src)=([^,]*)", arg.removeprefix("--mount=")):
+        return m.group(1)
+    arg = re.sub(r"^(--volume=|-v(?=.))", "", arg)
+    m = re.match(r"([^:]*):/", arg)
+    return m.group(1) if m and not re.match(r"[A-Za-z]:/", arg) else arg
+
+
 @rule("ACR-MCP-003", "MCP server over plain HTTP or with broad host access", Severity.HIGH, "ai-security", MCP,
       fix="Use HTTPS for remote servers, and scope filesystem/docker servers to a project directory, never / or $HOME; "
           "never hand a containerised server the Docker socket or the host's PID or network namespace.",
@@ -187,7 +197,7 @@ def mcp_exposure(path, text, lines):
         if url.lower().startswith("http://") and not THIS_MACHINE.match(url):
             yield make(info, path, find_line(lines, url), f"Server '{name}' talks to {public_url(url)} without TLS.")
         args = _args(cfg)
-        broad = [a for a in args if a in ("/", "~", "$HOME", "${HOME}", "/Users", "/home", "C:\\") or a.startswith("/:/")]
+        broad = [a for a in map(_host_path, args) if a.rstrip("/\\") in {b.rstrip("/\\") for b in BROAD_DIRS} and a]
         # A container server given the host's Docker socket, or its PID or network namespace, is no longer contained:
         # the socket alone lets it start a privileged container on the host.
         host = [a for a in args if re.search(r"(^|[=,:])/(var/)?run/docker\.sock\b", a)

@@ -142,6 +142,16 @@ class McpHostAccess(unittest.TestCase):
         found = [f for f in run_rules(".mcp.json", cfg, MCP) if f.rule_id == "ACR-MCP-003"]
         self.assertEqual([(f.line, f.detail) for f in found], [(4, "Server 'r' talks to http://mcp.corp/sse without TLS.")])
 
+    def test_the_whole_disk_or_home_directory_however_it_is_given(self):
+        for path in ("/", "~/", "~", "$HOME", "${HOME}/", "/home/", "/Users/", "/root", "C:\\", "C:/"):
+            self.assertEqual(details(["mcp-fs@1.0.0", path]), [f"Server 'gh' is given {path} access."], path)
+        for mount in (["-v", "~:/work"], ["-v", "$HOME:/work:ro"], ["--volume=/home:/work"], ["-v/root/:/work"],
+                      ["--mount", "type=bind,source=/,target=/work"], ["--mount=type=bind,src=${HOME},dst=/work"]):
+            self.assertEqual(len(details(["run", *mount, self.IMAGE])), 1, mount)
+        for args in (["~/work"], ["/home/ana/docs"], ["-v", "/srv/docs:/home"], ["-v", "docs:/"], ["--path=/"], ["-v", "/srv:/root"],
+                     ["--mount", "type=volume,source=docs,target=/root"], ["C:/work"], [""], ["-v"]):
+            self.assertEqual(details(["run", *args, self.IMAGE]), [], args)
+
     def test_a_contained_server_is_quiet(self):
         self.assertEqual(details(["run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", "-v", "./repo:/work",
                                   "--network", "bridge", self.IMAGE]), [])
