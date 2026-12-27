@@ -15,7 +15,8 @@ from .base import LINE_FILTERS, is_fixture, line_matches, make, rule
 K8S = ["kubernetes", "helm-template"]
 PSS = "https://kubernetes.io/docs/concepts/security/pod-security-standards/"
 POLICY_DOC = re.compile(r"^apiVersion:\s*(kyverno\.io|templates\.gatekeeper\.sh|constraints\.gatekeeper\.sh)/")
-WORKLOADS = {"Pod", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob"}
+WORKLOADS = {"Pod", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "ReplicationController", "Job",
+             "CronJob"}
 
 CRD_KIND = re.compile(r"^kind:\s*CustomResourceDefinition\s*(?:#.*)?$")
 DOC_BREAK = re.compile(r"^---\s*(?:#.*)?$")

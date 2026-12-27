@@ -291,6 +291,15 @@ class ImagePinTests(unittest.TestCase):
         self.assertEqual([line for line, _ in self.found(policy + "---\n" + pod)], [13])
 
 
+class ReplicationControllerWorkload(unittest.TestCase):
+    def test_its_pod_template_is_read_like_a_replica_sets(self):
+        src = ("apiVersion: {0}\nkind: {1}\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n"
+               "      - name: web\n        image: web:1.2\n        ports:\n        - hostPort: 80\n")
+        want = ids("a.yaml", src.format("apps/v1", "ReplicaSet"), K8S)
+        self.assertIn("ACR-K8S-013", want)
+        self.assertEqual(ids("a.yaml", src.format("v1", "ReplicationController"), K8S), want)
+
+
 class ObjectsInsideAList(unittest.TestCase):
     """kubectl apply creates every item of a `kind: List`, the form kubectl get -o yaml writes."""
     HEAD = "apiVersion: v1\nkind: List\nitems:\n"
