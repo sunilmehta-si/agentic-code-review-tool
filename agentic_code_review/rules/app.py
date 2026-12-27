@@ -222,6 +222,8 @@ def unsafe_deserialise(path, text, lines):
     # ruamel.yaml's `yaml = YAML()` is safe or round-trip unless told otherwise, and its load takes no Loader
     spans += [m.start() for m in _calls_to(text, "yaml", ("load", "load_all"))
               if not re.search(r"SafeLoader|BaseLoader", _bracketed(text, m.start(), "(", ")")) and not RUAMEL.search(text)]
+    strings = _python_strings(text)
+    spans = [pos for pos in spans if not any(a <= pos < b for a, b in strings)]
     first = {text.count("\n", 0, pos): pos for pos in sorted(spans, reverse=True)}          # one finding for a line
     yield from _report_spans(unsafe_deserialise.info, path, text, lines, sorted(first.values()), "")
 
@@ -258,7 +260,7 @@ def tls_off(path, text, lines):
     jwt = [(m.start(), m.start() + len(_bracketed(text, m.start(), "(", ")"))) for m in re.finditer(r"\bjwt\.decode\(", text)]
     on = {text.count("\n", 0, m.start()) + 1 for m in pat.finditer(text)
           if not m.group("name") or not (NEGATED.search(m.group("name")) or any(a <= m.start() < b for a, b in jwt))}
-    yield from (f for f in line_matches(tls_off.info, path, lines, pat) if f.line in on)
+    yield from (f for f in _code_matches(tls_off.info, path, text, lines, pat) if f.line in on)
 
 
 NEGATED = re.compile(r"(?i)skip|disable|insecure|bypass|without|(?:^|_)(?:no|not|dont)_")
@@ -269,7 +271,7 @@ NEGATED = re.compile(r"(?i)skip|disable|insecure|bypass|without|(?:^|_)(?:no|not
 def debug_on(path, text, lines):
     # asyncio's debug mode logs slow callbacks; it serves nobody a debugger.
     yield from _calls_with(debug_on.info, path, text, lines, r"(?<!\basyncio)\.run\(", r"\bdebug\s*=\s*True\b")
-    yield from line_matches(debug_on.info, path, lines, re.compile(r"^\s*DEBUG\s*=\s*True\b"))
+    yield from _code_matches(debug_on.info, path, text, lines, re.compile(r"^\s*DEBUG\s*=\s*True\b"))
 
 
 @rule("ACR-APP-007", "Weak hash used for security", Severity.LOW, "app-security", PY + JS + GO,
@@ -283,7 +285,7 @@ def weak_hash(path, text, lines):
     # Python's own way to say a digest is a cache key or a checksum, not security: hashlib.md5(data, usedforsecurity=False)
     starts = [text.count("\n", 0, m.start()) + 1 for m in re.finditer(r"hashlib\.(?:md5|sha1)(?=\()", text)
               if not re.search(r"\busedforsecurity\s*=\s*False\b", _bracketed(text, m.end(), "(", ")"))]
-    for f in line_matches(weak_hash.info, path, lines, pat):
+    for f in _code_matches(weak_hash.info, path, text, lines, pat):
         if "hashlib." not in lines[f.line - 1] or f.line in starts:
             yield f
 
@@ -384,7 +386,7 @@ def _value(src: str, start: int) -> str:
 def xxe(path, text, lines):
     pat = re.compile(r"resolve_entities\s*=\s*True|no_network\s*=\s*False|feature_external_(ges|pes)\s*,\s*(True|1)\b"
                      r"|\bnoent\s*:\s*true\b")
-    yield from line_matches(xxe.info, path, lines, pat)
+    yield from _code_matches(xxe.info, path, text, lines, pat)
 
 
 @rule("ACR-APP-012", "Redirect to a URL taken straight from the request (open redirect)", Severity.MEDIUM, "app-security",
@@ -428,7 +430,7 @@ def weak_tls(path, text, lines):
                      r"|\bMinVersion:\s*tls\.(VersionSSL30|VersionTLS10|VersionTLS11)\b")
     if path.endswith(".go") and _is_test(path):
         return
-    yield from line_matches(weak_tls.info, path, lines, pat)
+    yield from _code_matches(weak_tls.info, path, text, lines, pat)
 
 
 @rule("ACR-APP-015", "Session or auth cookie without Secure or HttpOnly", Severity.MEDIUM, "app-security", PY + JS + GO,
@@ -532,6 +534,18 @@ def _bracketed(text: str, start: int, open_: str, close: str) -> str:
             return text[start:i + 1]
         i += 1
     return text[start:]
+
+
+def _code_matches(info, path, text, lines, pattern):
+    """line_matches for a pattern that is code: in a Python file a docstring or a message that shows it runs nothing."""
+    strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
+    starts = [0]
+    for line in lines if strings else ():
+        starts.append(starts[-1] + len(line) + 1)
+    for f in line_matches(info, path, lines, pattern):
+        if not strings or not all(any(a <= starts[f.line - 1] + m.start() < b for a, b in strings)
+                                  for m in pattern.finditer(lines[f.line - 1])):
+            yield f
 
 
 def _own_arguments(call: str) -> str:
@@ -655,7 +669,7 @@ def predictable_temp_file(path, text, lines):
         return
     pat = re.compile(r"\btempfile\.mktemp\(|\bos\.path\.join\(\s*(tempfile\.gettempdir\(\)|\"/tmp\"|'/tmp')\s*,\s*[\"']\w"
                      r"""|\bopen\(\s*[\"']/tmp/\w[^\"']*[\"']\s*,\s*[\"']w|\bfilepath\.Join\(os\.TempDir\(\),\s*"\w|\bos\.(Create|WriteFile)\("/tmp/\w""")
-    yield from line_matches(predictable_temp_file.info, path, lines, pat)
+    yield from _code_matches(predictable_temp_file.info, path, text, lines, pat)
 
 
 @rule("ACR-APP-024", "Go HTTP server with no request timeouts", Severity.MEDIUM, "app-security", GO,
@@ -738,4 +752,4 @@ def broken_cipher(path, text, lines):
     pat = re.compile(r"\b(DES3?|ARC4|Blowfish)\.new\(|\.MODE_ECB\b|\bmodes\.ECB\(|\balgorithms\.(TripleDES|ARC4|Blowfish)\("  # acr:ignore[ACR-APP-027]
                      r"""|create(De)?[cC]ipheriv\(\s*['"`](\w+-)*(ecb|des|rc4|bf)\b|\bcrypto\.create(De)?[cC]ipher\("""  # acr:ignore[ACR-APP-027]
                      r"|\b(des\.NewCipher|des\.NewTripleDESCipher|rc4\.NewCipher)\(", re.I)  # acr:ignore[ACR-APP-027]
-    yield from line_matches(broken_cipher.info, path, lines, pat)
+    yield from _code_matches(broken_cipher.info, path, text, lines, pat)

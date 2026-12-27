@@ -2,6 +2,7 @@ import unittest
 
 from agentic_code_review.rules.base import run_rules
 from tests.helpers import ids
+from tests.helpers import ids
 
 
 class BrokenCipher(unittest.TestCase):
@@ -314,3 +315,20 @@ class UnsafeLoads(unittest.TestCase):
             self.assertEqual(self.found(src), [1], src)
         for src in ("docs = yaml.load_all(f, Loader=yaml.SafeLoader)\n", "docs = yaml.safe_load_all(f)\n", "f = open(path)\n"):
             self.assertEqual(self.found(src), [], src)
+
+
+class CallsShownInAString(unittest.TestCase):
+    CALLS = (("pickle.load(f)", "ACR-APP-004"), ("requests.get(url, verify=False)", "ACR-APP-005"), ("DEBUG = True", "ACR-APP-006"),
+             ("hashlib.md5(data)", "ACR-APP-007"), ("etree.XMLParser(resolve_entities=True)", "ACR-APP-011"),
+             ("ssl.SSLContext(ssl.PROTOCOL_TLSv1)", "ACR-APP-014"), ("tempfile.mktemp()", "ACR-APP-023"),
+             ("AES.new(key, AES.MODE_ECB)", "ACR-APP-027"))
+
+    def test_a_docstring_or_a_message_runs_nothing(self):
+        for call, rule_id in self.CALLS:
+            for src in (f'def f():\n    """Do not write\n\n    {call}\n    """\n', f'log.warning("{call} is not allowed")\n'):
+                self.assertNotIn(rule_id, ids("a.py", src, {"app", "lang:python"}), src)
+
+    def test_the_call_itself_is_reported_with_a_string_beside_it(self):
+        for call, rule_id in self.CALLS:
+            for src in (f'"""{call}"""\n{call}\n', f'{call}; log("{call}")\n'):
+                self.assertEqual(ids("a.py", src, {"app", "lang:python"}).count(rule_id), 1, src)
