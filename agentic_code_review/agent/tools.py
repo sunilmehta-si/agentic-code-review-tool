@@ -13,9 +13,11 @@ import subprocess
 from pathlib import Path
 
 from ..diff import source_text, unquote
+from ..engine import MAX_BYTES
 from .redact import redact
 
 MAX_FILE_LINES = 400
+MAX_LINE = 1000           # characters of one line: 400 lines of a minified bundle or a notebook's image are megabytes
 MAX_SEARCH_RESULTS = 40
 MAX_PATTERN = 200
 # Files that usually hold credentials. Their contents would otherwise be sent to the model provider.
@@ -64,7 +66,8 @@ TOOL_SPECS = [
     {
         "name": "read_file",
         "description": "Read lines from a file in the repository under review. Use it to see the code around a finding "
-                       f"before deciding. Returns at most {MAX_FILE_LINES} numbered lines.",
+                       f"before deciding. Returns at most {MAX_FILE_LINES} numbered lines, "
+                       "and the start of a very long one.",
         "schema": {
             "type": "object",
             "properties": {
@@ -93,6 +96,10 @@ TOOL_SPECS = [
         "schema": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
     },
 ]
+
+
+def _cut(line: str) -> str:
+    return line if len(line) <= MAX_LINE else f"{line[:MAX_LINE]} ... [{len(line) - MAX_LINE} more characters]"
 
 
 class RepoTools:
@@ -135,10 +142,12 @@ class RepoTools:
             raise PermissionError(f"Refused: '{rel}' usually holds credentials, so it is never sent to the model.")
         if not path.is_file():
             return f"No such file: {rel}"
+        if path.stat().st_size > MAX_BYTES:
+            return f"{rel} is over {MAX_BYTES} bytes: too large to read here, and not part of the review."
         lines = self._lines(path)
         start = max(1, start)
         end = min(len(lines), end if end >= start else start + MAX_FILE_LINES - 1, start + MAX_FILE_LINES - 1)
-        body = "\n".join(f"{n:>5}  {lines[n - 1]}" for n in range(start, end + 1))
+        body = "\n".join(f"{n:>5}  {_cut(lines[n - 1])}" for n in range(start, end + 1))
         return f"{rel} (lines {start}-{end} of {len(lines)})\n{body}"
 
     def _lines(self, path: Path) -> list[str]:
@@ -164,7 +173,8 @@ class RepoTools:
                 hits.append((m.group(1), int(m.group(2))))
         shown = []
         for name, number in hits[:MAX_SEARCH_RESULTS]:
-            lines = self._lines(self.root / name)
+            path = self.root / name
+            lines = self._lines(path) if path.stat().st_size <= MAX_BYTES else ["(the file is too large to show)"] * number
             shown.append(f"{name}:{number}:{lines[number - 1] if number <= len(lines) else ''}"[:300])
         more = f"\n... {len(hits) - len(shown)} more" if len(hits) > len(shown) else ""
         return "\n".join(shown) + more if shown else "No matches."

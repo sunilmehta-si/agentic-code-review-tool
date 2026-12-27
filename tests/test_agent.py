@@ -46,6 +46,18 @@ class RepoToolsTests(unittest.TestCase):
         self.assertFalse(err)
         self.assertIn("x = 1", text)
 
+    def test_a_long_line_or_a_huge_file_is_not_returned_whole(self):
+        (self.root / "bundle.js").write_text("var a=1;" * 50_000 + "\nshort line\n")
+        text, _ = self.tools.call("read_file", {"path": "bundle.js", "start_line": 1, "end_line": 2})
+        self.assertLess(len(text), 1200)
+        self.assertIn("var a=1;", text)
+        self.assertIn("more characters]\n    2  short line", text)
+        (self.root / "src/app.py").write_text("needle = 1\n" + "x = 1\n" * 200_000)
+        text, _ = self.tools.call("read_file", {"path": "src/app.py", "start_line": 1, "end_line": 1})
+        self.assertIn("too large", text)
+        self.assertNotIn("needle", text)
+        self.assertEqual(self.tools.call("search_repo", {"pattern": "needle"})[0], "src/app.py:1:(the file is too large to show)")
+
     def test_refuses_escape_and_unknown_tools(self):
         for path in ("../outside.txt", "/etc/passwd", "src/../../x"):
             _, err = self.tools.call("read_file", {"path": path, "start_line": 1, "end_line": 1})
