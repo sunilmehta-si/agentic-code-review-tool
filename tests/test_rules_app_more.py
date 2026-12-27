@@ -209,3 +209,14 @@ class DebugMode(unittest.TestCase):
                     "asyncio.run(main(), debug=True)\n", 'app.run(title="debug=True")\n',
                     'def serve():\n    """Never app.run(debug=True) in production."""\n', "app.run(debug=False)\n"):
             self.assertEqual(self.found(src), [], src)
+
+
+class CookieFlags(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.end_line) for f in run_rules("app.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-015"]
+
+    def test_a_flag_after_a_nested_call_or_on_a_later_line(self):
+        self.assertEqual(self.found('resp.set_cookie("session", sign(uid), httponly=False)\n'), [(1, None)])
+        self.assertEqual(self.found('resp.set_cookie(\n    "session",\n    token,\n    secure=False,\n)\n'), [(1, 5)])
+        self.assertEqual(self.found('resp.set_cookie(\n    "session",\n    token,\n    secure=True,\n    httponly=True,\n)\n'), [])
+        self.assertEqual(self.found('resp.set_cookie("session", sign(uid, secure=False), httponly=True)\n'), [])

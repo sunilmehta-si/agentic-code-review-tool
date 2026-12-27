@@ -377,9 +377,10 @@ def weak_tls(path, text, lines):
 def insecure_cookie(path, text, lines):
     """Go: an http.Cookie literal whose Name says session, auth, token, sid or jwt and which does not set both Secure
     and HttpOnly to true (Go's zero values are false, so leaving them out is leaving them off). Tests are skipped."""
-    pat = re.compile(r"\b(SESSION|CSRF)_COOKIE_(SECURE|HTTPONLY)\s*=\s*False\b|\bset_cookie\([^)]*\b(secure|httponly)\s*=\s*False"
-                     r"|\bhttpOnly\s*:\s*false\b")
+    pat = re.compile(r"\b(SESSION|CSRF)_COOKIE_(SECURE|HTTPONLY)\s*=\s*False\b|\bhttpOnly\s*:\s*false\b")
     yield from line_matches(insecure_cookie.info, path, lines, pat)
+    if path.endswith((".py", ".pyi")):
+        yield from _calls_with(insecure_cookie.info, path, text, lines, r"\bset_cookie\(", r"\b(secure|httponly)\s*=\s*False\b")
     if path.endswith(".go") and not _is_test(path):
         spans = []
         for m in re.finditer(r"\bhttp\.Cookie\{", text):
