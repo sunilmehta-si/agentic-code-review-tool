@@ -139,6 +139,11 @@ class CustomRuleConfigTests(unittest.TestCase):
         self.assertEqual((r.rule_id, r.severity, r.files, r.category), ("ORG-001", Severity.HIGH, ("*.py",), "other"))
         self.assertTrue(r.pattern.search("x = 'http://billing.internal/api'"))
 
+    def test_a_field_left_empty_is_the_same_as_one_left_out(self):
+        r = self._load("custom_rules:\n  - id: ORG-1\n    title: t\n    pattern: x\n    severity:\n    category:\n    fix:\n"
+                       "    files:\n    references:\n").custom_rules[0]
+        self.assertEqual((r.severity, r.category, r.fix, r.files, r.references), (Severity.MEDIUM, "other", "", (), ()))
+
     def test_mistakes_are_explained(self):
         cases = {
             "custom_rules: {}\n": "must be a list",
