@@ -281,3 +281,10 @@ class PredictableSecrets(unittest.TestCase):
         self.assertEqual(self.found("const resetToken: string = pick(a, Math.random())\n", "a.ts", "lang:typescript"), [1])
         go = 'import "math/rand"\nfunc f() {\n\ttoken := rand.Intn(9)\n\tnumTokens := rand.Intn(9)\n}\n'
         self.assertEqual(self.found(go, "a.go", "lang:go"), [3])
+
+    def test_characters_joined_over_several_lines(self):
+        src = 'token = "".join(\n    random.choice(string.ascii_letters + string.digits) for _ in range(32)\n)\n'
+        self.assertEqual(self.found(src), [1])
+        for other in (src.replace("random.choice", "secrets.choice"), src.replace("token", "label"), "# " + src,
+                      'token = "".join(\n    parts\n)\nx = random.choice(y)\n'):
+            self.assertEqual(self.found(other), [], other)

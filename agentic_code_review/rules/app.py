@@ -331,7 +331,17 @@ def weak_random(path, text, lines):
         src = lines[f.line - 1]
         if any(not MODEL_TOKENS.fullmatch(m.group("name")) and found.search(_value(src, m.end())) for m in SECRET_NAME.finditer(src)):
             yield f
+    # token = "".join( with the draw on a line below, which is how a formatter breaks the usual one-liner
+    for m in SECRET_NAME.finditer(text) if path.endswith((".py", ".pyi")) else ():
+        joined = JOIN.match(text, m.end())
+        if joined and not MODEL_TOKENS.fullmatch(m.group("name")):
+            call = _bracketed(text, joined.end() - 1, "(", ")")
+            drawn = found.search(call)
+            if drawn and "\n" in call[:drawn.start()]:
+                yield from _report_spans(weak_random.info, path, text, lines, [m.start()], "")
 
+
+JOIN = re.compile(r"""\s*["'][^"'\n]*["']\.join\(""")
 
 # A name that holds a secret, up to the = or : that gives it its value (:= in Go), not the == of a comparison.
 SECRET_NAME = re.compile(r"""(?i)\b(?P<name>\w*(?:token|secret|passw|nonce|(?<![a-z])otp|(?-i:Otp|OTP)|salt|session_?id|csrf|api_?key|reset_?code|"""
