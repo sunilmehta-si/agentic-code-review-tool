@@ -311,6 +311,20 @@ class UnsafeIndexStrategy(unittest.TestCase):
                           ("README.md", "Run with --index-strategy unsafe-best-match if you must.\n")):
             self.assertNotIn("ACR-DEP-007", ids(path, src, kinds(path, src)), src)
 
+    def test_a_container_env_entry_and_the_older_form_of_env(self):
+        def lines(path, src, kind):
+            return [f.line for f in base.run_rules(path, src, {kind}) if f.rule_id == "ACR-DEP-007"]
+        pod = "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n    - name: build\n      env:\n"
+        for env, line in (("        - name: UV_INDEX_STRATEGY\n          value: unsafe-best-match\n", 8),
+                          ("        - value: \"unsafe-first-match\"\n          name: UV_INDEX_STRATEGY\n", 7),
+                          ("        - {name: UV_INDEX_STRATEGY, value: unsafe-best-match}\n", 7)):
+            self.assertEqual(lines("k8s/pod.yaml", pod + env, "kubernetes"), [line], env)
+        for env in ("        - name: UV_INDEX_STRATEGY\n          value: first-index\n        - name: NOTE\n          value: unsafe-best-match\n",
+                    "        - name: NOTE\n          value: unsafe-best-match\n        - name: UV_INDEX_STRATEGY\n          value: first-index\n"):
+            self.assertEqual(lines("k8s/pod.yaml", pod + env, "kubernetes"), [], env)
+        self.assertEqual(lines("Dockerfile", "FROM python:3.14\nENV UV_INDEX_STRATEGY unsafe-best-match\n", "dockerfile"), [2])
+        self.assertEqual(lines("Dockerfile", "FROM python:3.14\nENV UV_INDEX_STRATEGY first-index\n", "dockerfile"), [])
+
 
 class DependabotCodeExecution(unittest.TestCase):
     SRC = ("version: 2\nupdates:\n  - package-ecosystem: pip\n    directory: /\n    schedule:\n      interval: weekly\n"
