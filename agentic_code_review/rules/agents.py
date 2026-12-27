@@ -332,6 +332,11 @@ def agent_shell_allow(path, text, lines):
                        severity=Severity.MEDIUM)
 
 
+# One tool of allowed-tools, with what it is limited to: Read, Bash(git diff:*). The list is written with spaces or commas,
+# in brackets, or one to a line.
+TOOL = re.compile(r"(?<![\w-])[A-Za-z]\w*(?:\([^)]*\))?")
+
+
 @rule("ACR-SKILL-004", "Agent skill pre-approves unrestricted shell access", Severity.MEDIUM, "ai-security", SKILL,
       fix="List only the commands the skill needs in allowed-tools, e.g. Bash(git diff:*), so loading the skill can't "
           "silently grant the agent any shell command.",
@@ -345,17 +350,17 @@ def skill_shell(path, text, lines):
         return
     in_list = False
     for i in range(1, end):
-        line = lines[i]
+        line = re.sub(r"(^|\s)#.*", "", lines[i])
         m = re.match(r"^allowed-tools\s*:\s*(.*)$", line)
         if m:
             in_list = not m.group(1).strip()
-            entries = [e.strip(" '\"[]") for e in m.group(1).split(",")]
+            entries = TOOL.findall(m.group(1))
         elif in_list and re.match(r"^\s*-\s*", line):
-            entries = [line.strip()[1:].strip(" '\"")]
+            entries = TOOL.findall(line)
         else:
             in_list = in_list and line.startswith((" ", "\t"))
             continue
-        if any(re.fullmatch(r"Bash(\(\s*\*?\s*\))?", e) for e in entries):
+        if any(re.fullmatch(r"Bash(\(\s*(:?\*)?\s*\))?", e) for e in entries):
             yield make(info, path, i + 1)
 
 

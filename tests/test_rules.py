@@ -688,6 +688,13 @@ class SkillShellRule(unittest.TestCase):
         from agentic_code_review.rules import base
         self.assertEqual([f.line for f in base.run_rules("skills/d/SKILL.md", listed, sk) if f.rule_id == "ACR-SKILL-004"], [5])
 
+    def test_a_list_written_with_spaces_or_followed_by_a_comment(self):
+        for value in ("Read Grep Bash", "Bash Read", "Read, Bash # deploys need it", "[Read, Bash]", '"Bash Read"', "Bash(git diff:*) Bash(*)",
+                      "# the tools\n  - Bash # all of it"):
+            self.assertIn("ACR-SKILL-004", ids("skills/d/SKILL.md", f"---\nallowed-tools: {value}\n---\n", {"agent-skill"}), value)
+        for value in ("Bash(git diff:*) Bash(jq:*) Read", "Read # not Bash", "BashOutput Read", "Bash(npm run Bash *)", "Read\nname: Bash"):
+            self.assertEqual(ids("skills/d/SKILL.md", f"---\nallowed-tools: {value}\n---\n", {"agent-skill"}), [], value)
+
     def test_scoped_commands_and_body_text_pass(self):
         sk = {"agent-skill"}
         self.assertEqual(ids("skills/d/SKILL.md", "---\nallowed-tools: Read, Bash(git diff:*)\n---\nallowed-tools: Bash\n", sk), [])
