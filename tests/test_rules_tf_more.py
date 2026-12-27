@@ -222,6 +222,21 @@ class OpenIngress(unittest.TestCase):
         self.assertEqual(self.lines(self.group(web, self.dynamic("ingress", 22, "0.0.0.0/0"))), [13])
         self.assertEqual(self.lines(self.group(web, self.dynamic("ingress", 22, "10.0.0.0/8"))), [])
 
+    def test_rules_given_as_a_list_of_objects_are_judged_one_by_one(self):
+        item = '{{\n    from_port = {0}\n    to_port = {0}\n    protocol = "tcp"\n    description = "a }} in text"\n    cidr_blocks = ["{1}"]\n  }}'
+        ssh, web = item.format(22, "10.0.0.0/8"), item.format(443, "0.0.0.0/0")
+        self.assertEqual(self.lines(self.group(f"  ingress = [{ssh}, {web}]\n")), [])
+        self.assertEqual(self.lines(self.group(f"  ingress = [{web}, {item.format(22, '0.0.0.0/0')}]\n")), [13])
+        everything = '  egress = [{ from_port = 0, to_port = 0, protocol = "-1", cidr_blocks = ["0.0.0.0/0"] }]\n'
+        self.assertEqual(self.lines(self.group(everything, f"  ingress = [{ssh}]\n")), [])
+        one_line = '  ingress = [{ from_port = 22, to_port = 22, cidr_blocks = ["%s"] }, { from_port = 443, to_port = 443, cidr_blocks = ["%s"] }]\n'
+        self.assertEqual(self.lines(self.group(one_line % ("10.0.0.0/8", "0.0.0.0/0"))), [])
+        self.assertEqual(self.lines(self.group(one_line % ("0.0.0.0/0", "10.0.0.0/8"))), [2])
+        rule = '{{ direction = "Inbound", access = "Allow", destination_port_range = "{}", source_address_prefix = "{}", destination_address_prefix = "*" }}'
+        azure = 'resource "azurerm_network_security_group" "x" {\n  security_rule = [\n    %s,\n    %s,\n  ]\n}\n'
+        self.assertEqual(self.lines(azure % (rule.format(443, "*"), rule.format(22, "10.0.0.0/8"))), [])
+        self.assertEqual(self.lines(azure % (rule.format(443, "*"), rule.format(22, "*"))), [4])
+
 
 class PolicyStatements(unittest.TestCase):
     def policy(self, *statements):

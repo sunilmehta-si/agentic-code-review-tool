@@ -11,8 +11,9 @@ from .base import LINE_FILTERS, make, rule
 
 TF = ["terraform"]
 SENSITIVE_PORTS = {22, 3389, 3306, 5432, 1433, 27017, 6379, 9200, 5601, 2375, 2376, 6443, 10250}
-# Where a rule's sources are listed, up to the end of the list, which terraform fmt often puts one item to a line.
-SOURCES = re.compile(r"(cidr_blocks|source_ranges|source_address_prefix(es)?|cidr_ipv[46])\s*=\s*(?P<value>\[[^\]]*|[^\n]*)")
+# Where a rule's sources are listed, up to the end of the list, which terraform fmt often puts one item to a line, or of
+# the single value, which a comma ends in an object written on one line.
+SOURCES = re.compile(r"(cidr_blocks|source_ranges|source_address_prefix(es)?|cidr_ipv[46])\s*=\s*(?P<value>\[[^\]]*|[^\n,]*)")
 ANYWHERE = re.compile(r'"(0\.0\.0\.0/0|::/0|\*|Internet)"')
 
 
@@ -110,7 +111,7 @@ def _ports(block: str) -> set[int]:
     # Either may be written first, and -1 (ICMP) is no port.
     for lo, hi in zip(re.findall(r'\bfrom_port\s*=\s*"?(-?\d+)', block), re.findall(r'\bto_port\s*=\s*"?(-?\d+)', block)):
         add(lo, hi)
-    for spec in re.findall(r"destination_port_ranges?\s*=\s*(\[[^\]]*|[^\n]*)", block):
+    for spec in re.findall(r"destination_port_ranges?\s*=\s*(\[[^\]]*|[^\n,]*)", block):
         for lo, hi in _port_items(spec.lstrip("[")):
             add("0" if lo == "*" else lo, "65535" if lo == "*" else hi or lo)
     for spec in re.findall(r"\bports\s*=\s*\[([^\]]*)", block):          # GCP: "22" or "8000-9000"
@@ -141,15 +142,21 @@ def _closes(blank: str, start: int) -> int | None:
 
 
 def _nested(text: str, name: str) -> list[tuple[int, int]]:
-    """(start, end) in `text` of each `name { ... }` block, and of each `dynamic "name" { ... }` block that writes them."""
+    """(start, end) in `text` of each `name { ... }` block, of each `dynamic "name" { ... }` block that writes them, and
+    of each object of a `name = [{ ... }, { ... }]` list, which is the same thing as an attribute."""
     blank = STRING.sub(lambda m: "x" * len(m.group(0)), text)
     out, pos = [], 0
-    header = re.compile(rf'^[ \t]*(?:{name}|dynamic\s+"{name}")\s*(?=\{{)', re.M)
+    header = re.compile(rf'^[ \t]*(?:(?:{name}|dynamic\s+"{name}")\s*(?=\{{)|{name}\s*=\s*(?=\[))', re.M)
     while (m := header.search(text, pos)):
         end = _closes(blank, m.end())
         pos = end or m.end()
-        if end:
+        if end and text[m.end()] == "{":
             out.append((m.start(), end))
+        elif end:
+            i = m.end() + 1
+            while (i := blank.find("{", i, end)) >= 0:
+                out.append((i, _closes(blank, i) or end))
+                i = out[-1][1]
     return out
 
 
