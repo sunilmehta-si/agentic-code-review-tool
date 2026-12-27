@@ -101,6 +101,11 @@ class ActionStepTests(unittest.TestCase):
         self.assertNotIn("--fail-on", self.run_step("Review the pull request", report, FAIL_ON="")[2])
         self.assertIn("--fail-on medium", self.run_step("Review the pull request", report, FAIL_ON="medium")[2])
 
+    def test_a_run_that_stopped_early_keeps_its_exit_code(self):
+        proc, out, _ = self.run_step("Review the pull request", {}, ACR="echo 'acr: config error' >&2; exit 2")
+        self.assertEqual((proc.returncode, out), (2, ""))
+        self.assertEqual(proc.stderr.strip(), "acr: config error")
+
 
 class RepeatCommentTests(unittest.TestCase):
     def test_findings_commented_earlier_are_not_repeated(self):

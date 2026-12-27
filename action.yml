@@ -114,7 +114,8 @@ runs:
         else
           acr "${args[@]}" > /dev/null || status=$?
         fi
-        cat acr-summary.md >> "$GITHUB_STEP_SUMMARY"
+        # Absent when acr stopped early (a mistake in .acr.yml): its own message and exit code are the result then.
+        if [ -f acr-summary.md ]; then cat acr-summary.md >> "$GITHUB_STEP_SUMMARY"; fi
         if [ -f acr-report.json ]; then
           echo "report=acr-report.json" >> "$GITHUB_OUTPUT"
           # -I here too: a json.py in the pull request would run with this step's API keys and token.
