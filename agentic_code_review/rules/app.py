@@ -472,8 +472,12 @@ def regex_injection(path, text, lines):
           "password-reset links and caches.",
       references=["https://docs.djangoproject.com/en/stable/ref/settings/#allowed-hosts"])
 def django_allowed_hosts(path, text, lines):
-    pat = re.compile(r"""^\s*ALLOWED_HOSTS\s*=\s*[\[(][^\])]*["']\*["']""")
-    yield from line_matches(django_allowed_hosts.info, path, lines, pat)
+    # the list may be typed, and is often written one host to a line
+    for m in re.finditer(r"^[ \t]*ALLOWED_HOSTS[ \t]*(?::[^=\n]+)?=\s*(?=[\[(])", text, re.M):
+        listed = _bracketed(text, m.end(), text[m.end()], "])"[text[m.end()] == "("])
+        star = re.search(r"""["']\*["']""", re.sub(r"#[^\n]*", lambda c: " " * len(c.group(0)), listed))
+        if star:
+            yield from _report_spans(django_allowed_hosts.info, path, text, lines, [m.end() + star.start()], "")
 
 
 @rule("ACR-APP-018", "CSRF protection turned off", Severity.MEDIUM, "app-security", PY,

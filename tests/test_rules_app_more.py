@@ -358,3 +358,15 @@ class WorldWritableModes(unittest.TestCase):
     def test_a_umask_takes_the_bits_away(self):
         self.assertEqual(self.found("old = os.umask(0o177)\n"), [])
         self.assertEqual(self.found("os.umask(0o177); os.chmod(sock, 0o777)\n"), [(1, None)])
+
+
+class AllowedHosts(unittest.TestCase):
+    def found(self, src):
+        return [f.line for f in run_rules("settings.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-017"]
+
+    def test_a_wildcard_on_a_line_of_its_own_or_in_a_typed_list(self):
+        self.assertEqual(self.found('ALLOWED_HOSTS = [\n    "api.example.com",\n    "*",\n]\n'), [3])
+        self.assertEqual(self.found('ALLOWED_HOSTS: list[str] = ["*"]\n'), [1])
+        for src in ('ALLOWED_HOSTS = [\n    "api.example.com",\n    # "*",\n]\n', 'ALLOWED_HOSTS = []\nCORS = ["*"]\n',
+                    'ALLOWED_HOSTS = [".example.com"]\n'):
+            self.assertEqual(self.found(src), [], src)
