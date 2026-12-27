@@ -93,6 +93,31 @@ class WhereAScriptEnds(unittest.TestCase):
             self.assertEqual(self.lines(step), [7], first)
 
 
+class PermissionForms(unittest.TestCase):
+    """permissions: written on one line or with its values in quotes, for ACR-GHA-004 and ACR-GHA-007."""
+
+    def found(self, permissions, rule_id):
+        return [(line, severity) for line, severity, _ in found(
+            f"on: push\n{permissions}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make\n", rule_id)]
+
+    def test_write_all_in_quotes(self):
+        for value in ("write-all", '"write-all"', "'write-all'  # for now"):
+            self.assertEqual(self.found(f"permissions: {value}", "ACR-GHA-004"), [(2, "MEDIUM")], value)
+            self.assertEqual(self.found(f"permissions: {value}", "ACR-GHA-007"), [], value)
+
+    def test_the_oidc_token_on_the_line_of_permissions_or_in_quotes(self):
+        for permissions, line in (("permissions: {id-token: write}", 2), ("permissions: { contents: read, 'id-token': \"write\" }", 2),
+                                  ("permissions:\n  id-token: 'write'", 3), ("permissions: {\n  id-token: write }", 3),
+                                  ("permissions:\n# for the deploy\n  id-token: write", 4)):
+            self.assertEqual(self.found(permissions, "ACR-GHA-007"), [(line, "MEDIUM")], permissions)
+            self.assertEqual(self.found(permissions, "ACR-GHA-004"), [], permissions)
+
+    def test_a_token_not_granted_is_quiet(self):
+        for permissions in ("permissions: {contents: read, id-token: none}", "permissions: {contents: read}  # no id-token: write here",
+                            "permissions: read-all  # was write-all", "permissions:\n  contents: read  # id-token: write is the deploy job's"):
+            self.assertEqual(self.found(permissions, "ACR-GHA-007") + self.found(permissions, "ACR-GHA-004"), [], permissions)
+
+
 class ActorBotCheck(unittest.TestCase):
     def wf(self, trigger, cond):
         return (f"on:\n  {trigger}:\n    types: [opened, synchronize]\njobs:\n  automerge:\n    runs-on: ubuntu-latest\n"

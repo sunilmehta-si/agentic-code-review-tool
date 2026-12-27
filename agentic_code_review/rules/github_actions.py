@@ -203,7 +203,7 @@ def unpinned_action(path, text, lines):
       references=[HARDENING])
 def permissions(path, text, lines):
     info = permissions.info
-    write_all = list(line_matches(info, path, lines, re.compile(r"^\s*permissions\s*:\s*write-all\b")))
+    write_all = list(line_matches(info, path, lines, re.compile(r"^\s*permissions\s*:\s*['\"]?write-all\b")))
     yield from write_all
     if not write_all and not re.search(r"^\s*permissions\s*:", text, re.M):
         yield make(info, path, 1, "No permissions block, so the token gets the repository default (often read/write).",
@@ -264,16 +264,16 @@ def workflow_oidc(path, text, lines):
     info = workflow_oidc.info
     in_top = False
     for i, line in enumerate(lines, start=1):
+        code = re.sub(r"(^|\s)#.*$", "", line)
         if re.match(r"^permissions\s*:", line):
             in_top = True
-            if re.search(r"write-all", line):
+            if re.search(r"write-all", code):
                 return  # covered by ACR-GHA-004
-            continue
-        if in_top:
-            if line.strip() and not line.startswith((" ", "\t")):
-                in_top = False
-            elif re.match(r"^\s+id-token\s*:\s*write\b", line):
-                yield make(info, path, i)
+        elif code.strip() and not line.startswith((" ", "\t")):
+            in_top = False
+        # on a line of its own, or on one line: permissions: {contents: read, id-token: write}
+        if in_top and re.search(r"(^\s+|[{,]\s*)['\"]?id-token['\"]?\s*:\s*['\"]?write\b", code):
+            yield make(info, path, i)
 
 
 @rule("ACR-GHA-008", "Every repository secret handed to an external reusable workflow", Severity.MEDIUM, "ci-cd", GHA,
