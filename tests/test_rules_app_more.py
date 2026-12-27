@@ -307,3 +307,10 @@ class UnsafeLoads(unittest.TestCase):
                     "import numpy as np\na = np.load(p)\n"):
             self.assertEqual(self.found(src), [], src)
         self.assertEqual(self.found("a, b = pickle.load(f), pickle.load(g)\n"), [1])
+
+    def test_several_yaml_documents_and_a_shelf(self):
+        for src in ("docs = list(yaml.load_all(f, Loader=yaml.FullLoader))\n", "docs = yaml.load_all(f)\n", "docs = yaml.unsafe_load_all(f)\n",
+                    "db = shelve.open(path)\n"):
+            self.assertEqual(self.found(src), [1], src)
+        for src in ("docs = yaml.load_all(f, Loader=yaml.SafeLoader)\n", "docs = yaml.safe_load_all(f)\n", "f = open(path)\n"):
+            self.assertEqual(self.found(src), [], src)

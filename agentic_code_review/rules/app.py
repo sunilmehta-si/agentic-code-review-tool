@@ -220,7 +220,7 @@ def unsafe_deserialise(path, text, lines):
     spans += [m.start() for m in _calls_to(text, "numpy", ("load",), "np")
               if re.search(r"\ballow_pickle\s*=\s*True\b", _bracketed(text, m.start(), "(", ")"))]
     # ruamel.yaml's `yaml = YAML()` is safe or round-trip unless told otherwise, and its load takes no Loader
-    spans += [m.start() for m in _calls_to(text, "yaml", ("load",))
+    spans += [m.start() for m in _calls_to(text, "yaml", ("load", "load_all"))
               if not re.search(r"SafeLoader|BaseLoader", _bracketed(text, m.start(), "(", ")")) and not RUAMEL.search(text)]
     first = {text.count("\n", 0, pos): pos for pos in sorted(spans, reverse=True)}          # one finding for a line
     yield from _report_spans(unsafe_deserialise.info, path, text, lines, sorted(first.values()), "")
@@ -228,7 +228,7 @@ def unsafe_deserialise(path, text, lines):
 
 PICKLES = {"pickle": ("load", "loads", "Unpickler"), "cPickle": ("load", "loads", "Unpickler"), "_pickle": ("load", "loads", "Unpickler"),
            "dill": ("load", "loads", "Unpickler"), "joblib": ("load",), "pandas": ("read_pickle",), "pd": ("read_pickle",),
-           "yaml": ("unsafe_load",)}
+           "yaml": ("unsafe_load", "unsafe_load_all"), "shelve": ("open",)}       # a shelf unpickles what is read from it
 
 
 def _calls_to(text: str, module: str, functions: tuple[str, ...], *usual: str):
