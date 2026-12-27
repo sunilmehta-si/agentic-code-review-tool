@@ -61,12 +61,15 @@ def _timed(fn, *args):
     return fn(*args), time.perf_counter() - start
 
 
+def _covers(pattern: str, rule_id: str) -> bool:
+    """Whether a rule id or glob from .acr.yml names the rule, in any case, as `acr:ignore[...]` and `acr explain` read it."""
+    return fnmatch.fnmatchcase(rule_id.upper(), pattern.strip().upper())
+
+
 def _override(rule_id: str, overrides: dict[str, Severity]) -> Severity | None:
     """Exact rule id first, then the most specific matching glob (longest pattern), e.g. 'hadolint:*'."""
-    if rule_id in overrides:
-        return overrides[rule_id]
-    for pat in sorted(overrides, key=len, reverse=True):
-        if fnmatch.fnmatchcase(rule_id, pat):
+    for pat in sorted(overrides, key=lambda pat: (pat.upper() == rule_id.upper(), len(pat)), reverse=True):
+        if _covers(pat, rule_id):
             return overrides[pat]
     return None
 
@@ -77,7 +80,7 @@ def _is_lock(path: str) -> bool:
 
 def apply_policy(findings: list[Finding], disable: tuple[str, ...], overrides: dict[str, Severity]) -> list[Finding]:
     """Repository policy: drop disabled rules (ids or globs) and apply per-rule severity overrides."""
-    findings = [f for f in findings if not any(fnmatch.fnmatch(f.rule_id, pat) for pat in disable)]
+    findings = [f for f in findings if not any(_covers(pat, f.rule_id) for pat in disable)]
     for f in findings:
         level = _override(f.rule_id, overrides)
         if level is not None:

@@ -90,6 +90,18 @@ class SeverityGlobTests(unittest.TestCase):
         self.assertIsNone(_override("ACR-TF-001", o))
 
 
+    def test_ids_are_read_in_any_case(self):
+        from agentic_code_review.engine import apply_policy
+        from agentic_code_review.models import Finding
+
+        def left(disable, overrides):
+            found = [Finding(r, "t", Severity.HIGH, "a", 1, "acr") for r in ("ACR-K8S-001", "ACR-TF-001", "hadolint:DL3007")]
+            return [(f.rule_id, f.severity) for f in apply_policy(found, disable, overrides)]
+        self.assertEqual(left(("acr-k8s-001", "Hadolint:*"), {"acr-*": Severity.INFO, "acr-tf-001": Severity.LOW}),
+                         [("ACR-TF-001", Severity.LOW)])
+        self.assertEqual(len(left(("acr-k8s-01", "hadolint"), {})), 3)
+
+
 class IncludeConfigTests(unittest.TestCase):
     def test_include_from_file_and_flag_precedence(self):
         import io
