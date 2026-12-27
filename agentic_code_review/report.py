@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from urllib.parse import quote
 
 from . import __version__
@@ -231,6 +232,10 @@ def to_gitlab(result: ReviewResult) -> str:
     return json.dumps(issues, indent=2)
 
 
+# Characters XML 1.0 has no way to write, escaped or not: a scanner's coloured error message carries \x1b.
+NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
 def to_junit(result: ReviewResult, threshold: Severity | None = Severity.HIGH) -> str:
     """JUnit XML for CI systems that display test reports (Jenkins, Azure DevOps, CircleCI, GitLab).
 
@@ -256,4 +261,4 @@ def to_junit(result: ReviewResult, threshold: Severity | None = Severity.HIGH) -
         ET.SubElement(case, "error", message=why, type="ScannerError")
     root = ET.Element("testsuites", name="acr")
     root.append(suite)
-    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + NOT_XML.sub("", ET.tostring(root, encoding="unicode"))

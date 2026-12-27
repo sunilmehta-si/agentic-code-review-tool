@@ -507,6 +507,16 @@ class JUnitReportTests(unittest.TestCase):
         self.assertEqual((suite.get("tests"), suite.get("failures")), ("1", "0"))
 
 
+    def test_a_control_character_does_not_break_the_file(self):
+        import xml.etree.ElementTree as ET
+        result = review(git_repo({"README.md": "x\n"}), use_scanners=False)
+        result.scanners_failed = {"semgrep": "exited with 2: \x1b[31mbad rule\x1b[0m"}
+        result.findings = [Finding("semgrep:x", "nul \x00 and caf\u00e9 \U0001f534", Severity.LOW, "a.py", 1, "semgrep")]
+        suite = ET.fromstring(report.to_junit(result).encode())[0]
+        self.assertEqual([c.get("name") for c in suite], ["semgrep:x line 1: nul  and caf\u00e9 \U0001f534", "semgrep"])
+        self.assertEqual(suite[1][0].get("message"), "exited with 2: [31mbad rule[0m")
+
+
 class MinSeverityTests(unittest.TestCase):
     def test_noise_floor_from_flag_and_config(self):
         root = git_repo({"a.py": "x = 1\n"})
