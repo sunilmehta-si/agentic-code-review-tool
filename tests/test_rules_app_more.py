@@ -288,3 +288,22 @@ class PredictableSecrets(unittest.TestCase):
         for other in (src.replace("random.choice", "secrets.choice"), src.replace("token", "label"), "# " + src,
                       'token = "".join(\n    parts\n)\nx = random.choice(y)\n'):
             self.assertEqual(self.found(other), [], other)
+
+
+class UnsafeLoads(unittest.TestCase):
+    def found(self, src):
+        return [f.line for f in run_rules("load.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-004"]
+
+    def test_the_module_or_its_functions_under_another_name(self):
+        for src in ("import pickle as pkl\nm = pkl.load(f)\n", "from pickle import loads\nm = loads(data)\n",
+                    "import _pickle as cp\nm = cp.loads(data)\n", "from joblib import load as read\nm = read(path)\n",
+                    "import pandas\ndf = pandas.read_pickle(p)\n", "from yaml import load, FullLoader\nc = load(f, Loader=FullLoader)\n",
+                    "import numpy\na = numpy.load(p, allow_pickle=True)\n"):
+            self.assertEqual(self.found(src), [2], src)
+
+    def test_other_functions_of_that_name_are_quiet(self):
+        for src in ("from json import loads\nm = loads(data)\n", "from yaml import load, SafeLoader\nc = load(f, Loader=SafeLoader)\n",
+                    "from pickle import dumps\ndef loads(x): pass\nloads(y)\n", "import pickle as pkl\npkl.dump(m, f)\n",
+                    "import numpy as np\na = np.load(p)\n"):
+            self.assertEqual(self.found(src), [], src)
+        self.assertEqual(self.found("a, b = pickle.load(f), pickle.load(g)\n"), [1])

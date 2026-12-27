@@ -213,22 +213,33 @@ def _rebound_builtins(text: str) -> set[str]:
           "safetensors or ONNX over pickle-based joblib/.pkl files.",
       references=["https://cwe.mitre.org/data/definitions/502.html"])
 def unsafe_deserialise(path, text, lines):
-    pat = re.compile(r"\b(pickle|cPickle|dill|shelve)\.(loads?|Unpickler)\(|\byaml\.unsafe_load\("
-                     # joblib and pandas pickles run arbitrary code on load as well
-                     r"|\bjoblib\.load\(|\b(pd|pandas)\.read_pickle\(")
-    yield from line_matches(unsafe_deserialise.info, path, lines, pat)
+    # Under whatever name the file gave the module or its functions: import pickle as pkl, from pickle import loads.
+    # joblib and pandas pickles run arbitrary code on load as well.
+    spans = [m.start() for module, functions in PICKLES.items() for m in _calls_to(text, module, functions)]
     # These two depend on an argument, which can come after a nested call or on a later line: yaml.load(open(p), Loader=...)
-    spans = []
-    for m in re.finditer(r"\byaml\.load\(|\b(np|numpy)\.load\(", text):
-        args = _bracketed(text, m.start(), "(", ")")
-        if m.group(1):
-            unsafe = re.search(r"\ballow_pickle\s*=\s*True\b", args)
-        else:
-            # ruamel.yaml's `yaml = YAML()` is safe or round-trip unless told otherwise, and its load takes no Loader
-            unsafe = not re.search(r"SafeLoader|BaseLoader", args) and not RUAMEL.search(text)
-        if unsafe:
-            spans.append(m.start())
-    yield from _report_spans(unsafe_deserialise.info, path, text, lines, spans, "")
+    spans += [m.start() for m in _calls_to(text, "numpy", ("load",), "np")
+              if re.search(r"\ballow_pickle\s*=\s*True\b", _bracketed(text, m.start(), "(", ")"))]
+    # ruamel.yaml's `yaml = YAML()` is safe or round-trip unless told otherwise, and its load takes no Loader
+    spans += [m.start() for m in _calls_to(text, "yaml", ("load",))
+              if not re.search(r"SafeLoader|BaseLoader", _bracketed(text, m.start(), "(", ")")) and not RUAMEL.search(text)]
+    first = {text.count("\n", 0, pos): pos for pos in sorted(spans, reverse=True)}          # one finding for a line
+    yield from _report_spans(unsafe_deserialise.info, path, text, lines, sorted(first.values()), "")
+
+
+PICKLES = {"pickle": ("load", "loads", "Unpickler"), "cPickle": ("load", "loads", "Unpickler"), "_pickle": ("load", "loads", "Unpickler"),
+           "dill": ("load", "loads", "Unpickler"), "joblib": ("load",), "pandas": ("read_pickle",), "pd": ("read_pickle",),
+           "yaml": ("unsafe_load",)}
+
+
+def _calls_to(text: str, module: str, functions: tuple[str, ...], *usual: str):
+    """Calls to a module's functions, by the names the file imported either under (and `usual` ones for the module)."""
+    modules, names = _imported(text, module)
+    bare = [n for n, fn in names.items() if fn in functions]
+    alt = lambda parts: "|".join(map(re.escape, sorted(parts)))   # noqa: E731
+    pattern = rf"\b(?:{alt(modules | set(usual))})\.(?:{alt(functions)})\("
+    if bare:
+        pattern += rf"|(?<![\w.])(?<!def )(?:{alt(bare)})\("
+    return re.finditer(pattern, text)
 
 
 RUAMEL = re.compile(r"""^\s*yaml\s*=\s*(\w+\.)*YAML\((?![^)\n]*["']unsafe["'])""", re.M)
