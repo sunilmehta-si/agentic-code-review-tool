@@ -56,8 +56,13 @@ def _blob_base() -> str | None:
     return f"{server}/{repo}/blob/{sha}" if server and repo and sha else None
 
 
+def _cell(text: str) -> str:
+    """Text for one cell of a Markdown table: a | ends the cell, inside a code span too, and a line end ends the row."""
+    return re.sub(r"[\r\n]+", " ", text).replace("|", "\\|")
+
+
 def _location(f: Finding, base: str | None) -> str:
-    text = f"`{f.path}:{f.line}`"
+    text = f"`{_cell(f.path)}:{f.line}`"
     return f"[{text}]({base}/{quote(f.path)}#L{f.line})" if base else text
 
 
@@ -109,8 +114,7 @@ def to_markdown(result: ReviewResult, threshold: Severity | None = Severity.HIGH
         header = ["| | Severity | Location | Issue | Rule |", "|---|---|---|---|---|"]
         rows = []
         for f in shown:
-            title = f.title.replace("|", "\\|")
-            rows.append(f"| {ICON[f.severity]} | {f.severity.label()} | {_location(f, base)} | {title} | `{f.rule_id}` |")
+            rows.append(f"| {ICON[f.severity]} | {f.severity.label()} | {_location(f, base)} | {_cell(f.title)} | `{f.rule_id}` |")
         # Findings are sorted most severe first, so the visible rows are the ones that matter.
         lines += ["", *header, *rows[:TABLE_ROWS]]
         if len(rows) > TABLE_ROWS:

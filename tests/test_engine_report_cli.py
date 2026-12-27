@@ -437,6 +437,15 @@ class MarkdownLinkTests(unittest.TestCase):
         self.assertIn("[`src/my app.py:7`](https://github.com/o/r/blob/abc123/src/my%20app.py#L7)", md)
 
 
+class TableCellTests(unittest.TestCase):
+    def test_a_file_name_or_a_title_does_not_split_the_row(self):
+        from agentic_code_review.engine import ReviewResult
+        f = Finding("ACR-AGENT", "Token is logged\nand a | b", Severity.HIGH, "src/a|b.py", 7, "agent", "app-security")
+        with mock.patch.dict("os.environ", {"GITHUB_SERVER_URL": "", "GITHUB_REPOSITORY": ""}):
+            md = report.to_markdown(ReviewResult([f], {}, {}))
+        self.assertIn("| high | `src/a\\|b.py:7` | Token is logged and a \\| b | `ACR-AGENT` |\n", md)
+
+
 class LongTableTests(unittest.TestCase):
     def test_rows_beyond_the_limit_are_collapsed(self):
         from agentic_code_review.engine import ReviewResult
