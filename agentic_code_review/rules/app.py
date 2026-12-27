@@ -485,7 +485,8 @@ def django_allowed_hosts(path, text, lines):
           "with a token header (not a cookie), and say so in a comment.",
       references=["https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html"])
 def csrf_off(path, text, lines):
-    pat = re.compile(r"^\s*@csrf_exempt\b|\bWTF_CSRF_ENABLED\s*[=:]\s*False\b|\bWTF_CSRF_CHECK_DEFAULT\s*[=:]\s*False\b")
+    # a class-based view takes the decorator through method_decorator, alone or in a list
+    pat = re.compile(r"^\s*@csrf_exempt\b|^\s*@method_decorator\(\s*[\[(]?[^)\]]*\bcsrf_exempt\b|\bWTF_CSRF_ENABLED\s*[=:]\s*False\b|\bWTF_CSRF_CHECK_DEFAULT\s*[=:]\s*False\b")
     yield from line_matches(csrf_off.info, path, lines, pat)
 
 

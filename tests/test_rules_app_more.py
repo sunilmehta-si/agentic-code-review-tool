@@ -370,3 +370,11 @@ class AllowedHosts(unittest.TestCase):
         for src in ('ALLOWED_HOSTS = [\n    "api.example.com",\n    # "*",\n]\n', 'ALLOWED_HOSTS = []\nCORS = ["*"]\n',
                     'ALLOWED_HOSTS = [".example.com"]\n'):
             self.assertEqual(self.found(src), [], src)
+
+
+class CsrfExempt(unittest.TestCase):
+    def test_a_class_based_view(self):
+        for line, want in (('@method_decorator(csrf_exempt, name="dispatch")', True), ("@method_decorator([never_cache, csrf_exempt])", True),
+                           ('@method_decorator(csrf_protect, name="dispatch")', False), ("# @method_decorator(csrf_exempt)", False)):
+            found = ids("views.py", line + "\nclass Hook(View):\n    pass\n", {"app", "lang:python"})
+            self.assertEqual("ACR-APP-018" in found, want, line)
