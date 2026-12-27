@@ -294,6 +294,21 @@ def workflow_oidc(path, text, lines):
             yield make(info, path, i)
 
 
+def _job_uses(lines: list[str], line: int, indent: int) -> str:
+    """What the job that holds `line` calls. Its `uses:` is a sibling key: the same indentation, above or below, before a
+    line further left ends the job."""
+    for span in (range(line - 2, -1, -1), range(line, len(lines))):
+        for j in span:
+            if not lines[j].strip() or lines[j].lstrip().startswith("#"):
+                continue
+            if _indent(lines[j]) < indent:
+                break
+            m = re.match(r"^\s*uses\s*:\s*['\"]?([^'\"\s#]+)", lines[j])
+            if m and _indent(lines[j]) == indent:
+                return m.group(1)
+    return ""
+
+
 @rule("ACR-GHA-008", "Every repository secret handed to an external reusable workflow", Severity.MEDIUM, "ci-cd", GHA,
       fix="Pass only the secrets that workflow needs (secrets: { NPM_TOKEN: ${{ secrets.NPM_TOKEN }} }) and pin it to a commit SHA.",
       references=["https://docs.github.com/en/actions/sharing-automations/reusing-workflows#passing-secrets-to-nested-workflows"])
@@ -303,20 +318,9 @@ def secrets_inherit(path, text, lines):
         m = re.match(r"^(\s*)secrets\s*:\s*inherit\b", line)
         if not m:
             continue
-        indent = len(m.group(1))
-        # The job's `uses:` is a sibling key: same indentation, above this line, within the same job.
-        for j in range(i - 2, -1, -1):
-            prev = lines[j]
-            if not prev.strip() or prev.lstrip().startswith("#"):
-                continue
-            lead = len(prev) - len(prev.lstrip())
-            if lead < indent:
-                break
-            u = re.match(r"^\s*uses\s*:\s*['\"]?([^'\"\s#]+)", prev)
-            if lead == indent and u:
-                if not u.group(1).startswith("./"):
-                    yield make(info, path, i, f"'{u.group(1)}' receives every secret in this repository.")
-                break
+        uses = _job_uses(lines, i, len(m.group(1)))
+        if uses and not uses.startswith("./"):
+            yield make(info, path, i, f"'{uses}' receives every secret in this repository.")
 
 
 @rule("ACR-GHA-009", "Self-hosted runner used by a pull-request workflow", Severity.MEDIUM, "ci-cd", GHA,

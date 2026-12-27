@@ -174,6 +174,14 @@ class MovingGitInstall(unittest.TestCase):
             self.assertEqual(self.lines(script), [7], script)
 
 
+class SecretsInheritedAboveUses(unittest.TestCase):
+    def test_the_called_workflow_may_be_named_after_the_secrets(self):
+        src = ("on: push\njobs:\n  local:\n    secrets: inherit\n    uses: ./.github/workflows/build.yml\n  release:\n    secrets: inherit\n"
+               "    # shared by every repository\n    with:\n      env: prod\n    uses: other-org/ci/.github/workflows/release.yml@v1\n")
+        self.assertEqual(found(src, "ACR-GHA-008"),
+                         [(7, "MEDIUM", "'other-org/ci/.github/workflows/release.yml@v1' receives every secret in this repository.")])
+
+
 class ActorBotCheck(unittest.TestCase):
     def wf(self, trigger, cond):
         return (f"on:\n  {trigger}:\n    types: [opened, synchronize]\njobs:\n  automerge:\n    runs-on: ubuntu-latest\n"
