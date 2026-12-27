@@ -318,13 +318,42 @@ def cors_wildcard(path, text, lines):
           "predicted from earlier outputs.",
       references=["https://cwe.mitre.org/data/definitions/338.html"])
 def weak_random(path, text, lines):
-    names = r"(?i)\b\w*(token|secret|passw|nonce|otp|salt|session_?id|csrf|api_?key|reset_?code|verification_?code)\w*"
-    pat = re.compile(names + r"""["']?\s*[:=][^\n]*(\brandom\.(random|randint|choice|choices|randrange|getrandbits|sample)\(|\bMath\.random\(\))""")
-    yield from line_matches(weak_random.info, path, lines, pat)
+    """The value itself must be random: api_key=key, seed=random.randint(...) draws a seed. And the name must be a
+    secret's: a count of a model's tokens, or a footprint (which has otp in it), is not."""
+    draw = r"\brandom\.(?:random|randint|choice|choices|randrange|getrandbits|sample)\(|\bMath\.random\(\)"
     # Go: only math/rand's package functions; crypto/rand has Read and Int too, so a file that imports it is left alone
-    if '"math/rand"' in text and '"crypto/rand"' not in text:
-        go = re.compile(names + r"\s*:?=[^\n]*\brand\.(Int|Intn|Int31|Int31n|Int63|Int63n|Uint32|Uint64|Float64|Read|Perm|Shuffle)\(")
-        yield from line_matches(weak_random.info, path, lines, go)
+    if path.endswith(".go"):
+        if '"math/rand"' not in text or '"crypto/rand"' in text:
+            return
+        draw = r"\brand\.(?:Int|Intn|Int31|Int31n|Int63|Int63n|Uint32|Uint64|Float64|Read|Perm|Shuffle)\("
+    found = re.compile(draw)
+    for f in line_matches(weak_random.info, path, lines, found):
+        src = lines[f.line - 1]
+        if any(not MODEL_TOKENS.fullmatch(m.group("name")) and found.search(_value(src, m.end())) for m in SECRET_NAME.finditer(src)):
+            yield f
+
+
+# A name that holds a secret, up to the = or : that gives it its value (:= in Go), not the == of a comparison.
+SECRET_NAME = re.compile(r"""(?i)\b(?P<name>\w*(?:token|secret|passw|nonce|(?<![a-z])otp|(?-i:Otp|OTP)|salt|session_?id|csrf|api_?key|reset_?code|"""
+                         r"""verification_?code)\w*)["']?\s*(?::=|:(?!=)[^=\n,(){}\[\]]*=(?!=)|[:=](?!=))""")
+# What a language model reads and writes: num_tokens, max_tokens, token_count, token_ids, prompt_tokens, tokenizer.
+MODEL_TOKENS = re.compile(r"(?i)(?!.*(?:auth|access|csrf|refresh|reset|session|bearer|secret|api))"
+                          r"(?:(?:.*_)?(?:num|max|min|n|total)_?tokens?|.*tokens?_?(?:count|ids?|len|length|limit|budget|index|num|size)s?|"
+                          r"(?:(?:prompt|completion|input|output|generated|new|context|target|draft)_)?tokens|.*tokeni[sz].*)")
+
+
+def _value(src: str, start: int) -> str:
+    """The expression that starts at `start`, up to the comma, bracket or end of line that ends it."""
+    depth, i = 0, start
+    while i < len(src):
+        if src[i] in "\"'" and (end := _string_end(src, i)):
+            i = end
+            continue
+        depth += (src[i] in "([{") - (src[i] in ")]}")
+        if depth < 0 or (depth == 0 and src[i] in ",;"):
+            break
+        i += 1
+    return src[start:i]
 
 
 @rule("ACR-APP-011", "XML parser resolves external entities (XXE)", Severity.HIGH, "app-security", PY + JS,

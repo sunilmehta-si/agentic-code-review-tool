@@ -253,3 +253,31 @@ class TlsVerification(unittest.TestCase):
             self.assertEqual(self.found(src), [1], src)
         for src in ("configuration.verify_ssl = True\n", "no_verify_ssl = False\n", "verify_signature = False\n"):
             self.assertEqual(self.found(src), [], src)
+
+
+class PredictableSecrets(unittest.TestCase):
+    def found(self, src, path="a.py", kind="lang:python"):
+        return [f.line for f in run_rules(path, src, {"app", kind}) if f.rule_id == "ACR-APP-010"]
+
+    def test_counts_and_ids_of_a_models_tokens_are_not_secrets(self):
+        for src in ("num_tokens = random.randint(1, 512)\n", "max_tokens=random.choice([64, 128]),\n", "tokens = random.choices(vocab, k=8)\n",
+                    "token_ids = [random.randint(0, 100) for _ in range(8)]\n", "footprint = random.random()\n",
+                    '{"prompt_tokens": random.randint(1, 9)}\n'):
+            self.assertEqual(self.found(src), [], src)
+
+    def test_the_random_value_has_to_be_the_secrets_own(self):
+        for src in ("client(api_key=key, seed=random.randint(0, 9))\n", '{"token": token, "jitter": random.random()}\n',
+                    "if token == expected and random.random() < 0.1:\n"):
+            self.assertEqual(self.found(src), [], src)
+
+    def test_secrets_are_still_reported(self):
+        for src in ('token = "".join(random.choice(chars) for _ in range(32))\n', "reset_token = str(random.randint(0, 999999))\n",
+                    "otp = random.randint(100000, 999999)\n", "user_otp: str = str(random.randrange(10**6))\n",
+                    '{"id": 1, "password": random.choice(words)}\n', "invite_tokens = [random.random() for _ in users]\n",
+                    "admin_token = random.random()\n", "loginToken = random.random()\n", "userOtp = random.random()\n",
+                    "save(token=random.getrandbits(64), user=user)\n"):
+            self.assertEqual(self.found(src), [1], src)
+        self.assertEqual(self.found("const sessionId = Math.random().toString(36)\n", "a.js", "lang:javascript"), [1])
+        self.assertEqual(self.found("const resetToken: string = pick(a, Math.random())\n", "a.ts", "lang:typescript"), [1])
+        go = 'import "math/rand"\nfunc f() {\n\ttoken := rand.Intn(9)\n\tnumTokens := rand.Intn(9)\n}\n'
+        self.assertEqual(self.found(go, "a.go", "lang:go"), [3])
