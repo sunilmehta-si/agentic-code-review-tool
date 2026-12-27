@@ -240,9 +240,16 @@ def tls_off(path, text, lines):
     """Tests talk to self-signed servers of their own; verification off there is the norm, not the bug."""
     if _is_test(path):
         return
-    pat = re.compile(r"verify\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0|ssl\._create_unverified_context"
+    pat = re.compile(r"(?P<name>\w*verify)\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0|ssl\._create_unverified_context"
                      r"|InsecureSkipVerify:\s*true\b|\.InsecureSkipVerify\s*=\s*true\b|grpc\.WithInsecure\(\)")
-    yield from line_matches(tls_off.info, path, lines, pat)
+    # skip_verify=False leaves verification on, and jwt.decode's verify is about the token (ACR-APP-008).
+    jwt = [(m.start(), m.start() + len(_bracketed(text, m.start(), "(", ")"))) for m in re.finditer(r"\bjwt\.decode\(", text)]
+    on = {text.count("\n", 0, m.start()) + 1 for m in pat.finditer(text)
+          if not m.group("name") or not (NEGATED.search(m.group("name")) or any(a <= m.start() < b for a, b in jwt))}
+    yield from (f for f in line_matches(tls_off.info, path, lines, pat) if f.line in on)
+
+
+NEGATED = re.compile(r"(?i)skip|disable|insecure|bypass|without|(?:^|_)(?:no|not|dont)_")
 
 
 @rule("ACR-APP-006", "Debug mode enabled in application code", Severity.MEDIUM, "app-security", PY,

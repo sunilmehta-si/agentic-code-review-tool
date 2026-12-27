@@ -234,3 +234,16 @@ class JwtDecode(unittest.TestCase):
     def test_none_anywhere_among_the_algorithms(self):
         self.assertEqual(self.found('jwt.decode(token, key, algorithms=["HS256", "none"])\n'), [(1, None)])
         self.assertEqual(self.found('jwt.decode(token, key, algorithms=["HS256"], options=["none"])\n'), [])
+
+
+class TlsVerification(unittest.TestCase):
+    def found(self, src):
+        return [f.line for f in run_rules("client.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-005"]
+
+    def test_a_negated_name_set_to_false_leaves_verification_on(self):
+        for src in ("Config(insecure_skip_tls_verify=False)\n", "skip_verify = False\n", "no_verify = False\n",
+                    "jwt.decode(token(), verify=False)\n", "jwt.decode(\n    token,\n    verify=False,\n)\n"):
+            self.assertEqual(self.found(src), [], src)
+        for src in ("requests.get(url, verify=False)\n", "session.verify = False\n", "tls_verify = False\n",
+                    "c(skip_verify=False, verify=False)\n", "a = jwt.decode(t, k); requests.get(url, verify=False)\n"):
+            self.assertEqual(self.found(src), [1], src)
