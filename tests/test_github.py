@@ -94,6 +94,14 @@ class ActionStepTests(unittest.TestCase):
         self.assertIn("findings=1\nblocking=1\n", out)
 
 
+    def test_the_gate_of_the_repositorys_config_is_not_overridden(self):
+        action = yaml.safe_load((ROOT / "action.yml").read_text())
+        self.assertEqual(action["inputs"]["fail-on"]["default"], "")
+        report = {"acr-report.json": self.REPORT, "acr-summary.md": "x\n"}
+        self.assertNotIn("--fail-on", self.run_step("Review the pull request", report, FAIL_ON="")[2])
+        self.assertIn("--fail-on medium", self.run_step("Review the pull request", report, FAIL_ON="medium")[2])
+
+
 class RepeatCommentTests(unittest.TestCase):
     def test_findings_commented_earlier_are_not_repeated(self):
         root = git_repo({"README.md": "x\n"})

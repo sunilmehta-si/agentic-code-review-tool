@@ -7,8 +7,8 @@ branding:
 
 inputs:
   fail-on:
-    description: Fail the check if a finding at or above this severity remains (critical, high, medium, low, never).
-    default: high
+    description: Fail the check if a finding at or above this severity remains (critical, high, medium, low, never). Empty uses fail_on in .acr.yml, else high.
+    default: ""
   ai:
     description: AI reviewer to verify findings and write fixes (none, claude, openai).
     default: none
@@ -92,7 +92,8 @@ runs:
         ACR_OPENAI_BASE_URL: ${{ inputs.openai-base-url }}
         GITHUB_TOKEN: ${{ github.token }}
       run: |
-        args=(review --fail-on "$FAIL_ON" --markdown acr-summary.md --json acr-report.json)
+        args=(review --markdown acr-summary.md --json acr-report.json)
+        if [ -n "$FAIL_ON" ]; then args+=(--fail-on "$FAIL_ON"); fi
         # stdout carries the annotations (GitHub reads workflow commands from it); other reports go to files.
         if [ "$ANNOTATIONS" = "true" ]; then args+=(--format github); fi
         if [ -n "$BASE_REF" ]; then
