@@ -66,6 +66,13 @@ class SecretRules(unittest.TestCase):
                             ("cfg.DB." + "Pass" + "word", "Tr0ub4dor&3xyz")):
             self.assertEqual(ids("a.py", f'{name} = "{value}"\n', PY), ["ACR-SEC-002"], name)
 
+    def test_a_google_key_that_ends_in_a_hyphen(self):
+        for last in ("-", "_", "7"):
+            key = "AI" + "za" + "Sy4x" * 8 + "Q9" + last
+            for text in (f'key = "{key}"\n', f"key={key}\n", f"https://maps.example.com/js?key={key}&v=3\n"):
+                self.assertEqual(ids("a.html", text, set()), ["ACR-SEC-001"], text[:8] + last)
+        self.assertEqual(ids("a.html", "AI" + "za" + "Sy4x" * 8 + "Q9-7\n", set()), [])         # one character too many
+
 
 class AppRules(unittest.TestCase):
     def test_injection_patterns(self):

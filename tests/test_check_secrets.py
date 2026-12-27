@@ -50,6 +50,13 @@ class WhatGitIsToldToShow(InARepository):
         self.assertEqual(self.found(check_secrets.run_history()), [("aws-access-key-id", "deploy.cfg")])
 
 
+class LinesThatHoldACredential(unittest.TestCase):
+    def test_a_google_key_that_ends_in_a_hyphen(self):
+        key = "AI" + "za" + "Sy4x" * 8 + "Q9-"
+        self.assertEqual(check_secrets.scan_line(f'maps_js = "{key}"'), ["google-api-key"])
+        self.assertEqual(check_secrets.scan_line(f"{key}7"), [])
+
+
 class FilesThatMustNotBeCommitted(InARepository):
     """git prints a name with a non-ASCII letter in quotes with escapes ("caf\\303\\251.pem"), which ends in a quote and
     not in .pem; and a list of names split on spaces cuts a name with a space in two."""
