@@ -73,7 +73,7 @@ def host_path(path, text, lines):
     sock = re.compile(r"\b(docker|containerd|crio|cri-dockerd)\.sock\b")
     # hostPath may open the volume's list entry. It is a mapping there; the plain path a kind cluster's extraMounts and
     # kubeadm's extraVolumes take under the same name configures the node itself, not a pod.
-    pat = re.compile(r"(^\s*(-\s+)*|[{,]\s*)(?P<key>hostPath)\s*:\s*($|[#{&*])")
+    pat = re.compile(r"(^\s*(-\s+)*|[{,]\s*)(?P<key>['\"]?hostPath)['\"]?\s*:\s*($|[#{&*])")
     for f in line_matches(info, path, lines, pat):
         m = pat.search(lines[f.line - 1])
         # Its value: the rest of the line and the lines indented below the key, not the volume after it.
@@ -208,7 +208,7 @@ def host_port(path, text, lines):
     # hostPort is a pod-spec field; a kind cluster config's extraPortMappings has one too and is not a workload
     if _parsed_without_workloads(text):
         return
-    yield from line_matches(host_port.info, path, lines, re.compile(r"(^\s*-?\s*|[{,]\s*)hostPort\s*:\s*['\"]?[1-9]\d*"))
+    yield from line_matches(host_port.info, path, lines, re.compile(FIELD + r"hostPort['\"]?\s*:\s*['\"]?[1-9]\d*"))
 
 
 @rule("ACR-K8S-014", "Container sees the host's unmasked /proc (procMount: Unmasked)", Severity.HIGH, "kubernetes", K8S,

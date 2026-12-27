@@ -315,6 +315,18 @@ class ReplicationControllerWorkload(unittest.TestCase):
         self.assertEqual(ids("a.yaml", src.format("v1", "ReplicationController"), K8S), want)
 
 
+class FieldNamesInQuotes(unittest.TestCase):
+    def test_host_path_and_host_port_written_as_json(self):
+        pod = ('apiVersion: v1\nkind: Pod\nspec:\n  "containers":\n  - "name": "a"\n    "ports":\n    - "hostPort": 8080\n'
+               '  "volumes":\n  - "name": "sock"\n    "hostPath":\n      "path": "/run/containerd/containerd.sock"\n'
+               '  - {"name": "logs", "hostPath": {"path": "/var/log"}}\n')
+        found = [(f.rule_id, f.line, f.severity.name) for f in run_rules("pod.yaml", pod, K8S)]
+        for want in (("ACR-K8S-013", 7, "MEDIUM"), ("ACR-K8S-003", 10, "CRITICAL"), ("ACR-K8S-003", 12, "HIGH")):
+            self.assertIn(want, found)
+        kind = 'apiVersion: kind.x-k8s.io/v1alpha4\nkind: Cluster\nnodes:\n- "extraMounts":\n  - "hostPath": "/data"\n'
+        self.assertEqual(run_rules("kind.yaml", kind, K8S), [])
+
+
 class ObjectsInsideAList(unittest.TestCase):
     """kubectl apply creates every item of a `kind: List`, the form kubectl get -o yaml writes."""
     HEAD = "apiVersion: v1\nkind: List\nitems:\n"
