@@ -127,9 +127,11 @@ def _run_custom(custom_rules, path: str, lines: list[str]) -> list[Finding]:
         if cr.files and not any(fnmatch.fnmatch(path, g) or fnmatch.fnmatch(name, g) for g in cr.files):
             continue
         for i, line in enumerate(lines, start=1):
-            if cr.pattern.search(line) and not rules_base.ignored(line, cr.rule_id):
-                out.append(Finding(rule_id=cr.rule_id, title=cr.title, severity=cr.severity, path=path, line=i, tool="acr",
-                                   category=cr.category, fix=cr.fix, references=list(cr.references)))
+            if cr.pattern.search(line):
+                f = Finding(rule_id=cr.rule_id, title=cr.title, severity=cr.severity, path=path, line=i, tool="acr",
+                            category=cr.category, fix=cr.fix, references=list(cr.references))
+                if not rules_base.suppressed(lines, f):         # notes a marker whose date has passed
+                    out.append(f)
     return out
 
 

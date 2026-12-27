@@ -202,6 +202,17 @@ class CustomRuleEngineTests(unittest.TestCase):
         self.assertEqual(run(), (0, [("ORG-001", "svc/a.py", 2, "low")]))
 
 
+    def test_a_lapsed_exemption_is_noted_as_for_a_built_in_rule(self):
+        from agentic_code_review.engine import review
+        root = git_repo({"README.md": "x\n"})
+        (root / "a.py").write_text("os.system(FLAG)  # acr:ignore[ACR-*, ORG-*] until=2020-01-31\n")
+        (root / "b.py").write_text("os.system(FLAG)  # acr:ignore[ACR-*, ORG-*] until=2999-01-31\n")
+        (root / ".acr.yml").write_text("custom_rules:\n  - {id: ORG-001, title: t, pattern: FLAG, files: ['*.py']}\n")
+        found = review(root, use_scanners=False, custom_rules=tuple(load(root).custom_rules)).findings
+        self.assertEqual([(f.rule_id, f.path, f.detail) for f in found],
+                         [(r, "a.py", "The acr:ignore on this line expired on 2020-01-31.") for r in ("ACR-APP-002", "ORG-001")])
+
+
 class CustomRuleListingTests(unittest.TestCase):
     def test_rules_and_explain_include_custom_rules(self):
         import io
