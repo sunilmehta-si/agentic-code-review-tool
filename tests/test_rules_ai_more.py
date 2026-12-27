@@ -23,6 +23,24 @@ class CallsWithoutAnOutputLimit(unittest.TestCase):
         self.assertEqual(self.lines("resp = client.messages.create(\n    messages=build(x),\n    max_tokens=500)\n"), [])
 
 
+class PublicDemoLinks(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.end_line, f.severity.label()) for f in run_rules("demo.py", src, {"app", "lang:python"})
+                if f.rule_id == "ACR-AI-013"]
+
+    def test_the_options_of_a_launch_over_several_lines(self):
+        self.assertEqual(self.found("demo.launch(share=True)\n"), [(1, None, "medium")])
+        self.assertEqual(self.found("demo.queue(max_size=2).launch(\n    server_port=int(os.environ['PORT']),\n    share=True,\n)\n"),
+                         [(1, 3, "medium")])
+        self.assertEqual(self.found("demo.launch(\n    share=True,\n    auth=check,\n)\n"), [(1, 2, "low")])
+        self.assertEqual(self.found("demo.launch(share=True, auth=None)\n"), [(1, None, "medium")])
+
+    def test_a_launch_without_a_link_is_quiet(self):
+        for src in ("demo.launch(\n    share=False,\n)\nplot(share=True)\n", "# demo.launch(share=True)\n",
+                    '"""Never use demo.launch(share=True)."""\n', "demo.launch(share=args.share)\n", "demo.launch(\n    # share=True,\n    server_port=80)\n"):
+            self.assertEqual(self.found(src), [], src)
+
+
 class OllamaAnyOrigin(unittest.TestCase):
     def test_a_wildcard_origin_in_each_place_it_is_set(self):
         cases = [("Dockerfile", "FROM ollama/ollama:0.12.3\nENV OLLAMA_ORIGINS=*\n", {"dockerfile"}),

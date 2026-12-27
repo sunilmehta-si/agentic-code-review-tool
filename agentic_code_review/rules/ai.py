@@ -252,11 +252,20 @@ def server_remote_code(path, text, lines):
           "deploy it behind authentication instead, or pass auth=... at the very least.",
       references=["https://www.gradio.app/guides/sharing-your-app"])
 def public_demo(path, text, lines):
-    pat = re.compile(r"\.(launch|queue\([^)]*\)\.launch)\([^)]*\bshare\s*=\s*True")
-    for f in line_matches(public_demo.info, path, lines, pat):
-        if "auth=" in lines[f.line - 1]:
-            f.severity, f.detail = Severity.LOW, "The link is public but protected by auth=; check the credentials are not hardcoded."
-        yield f
+    launches = list(re.finditer(r"\.launch\(", text))
+    strings = _python_strings(text) if launches else []
+    for m in launches:
+        # the whole call: gradio's options are mostly written one to a line, some of them commented out
+        args = re.sub(r"(?m)^[ \t]*#.*$", lambda c: " " * len(c.group()), _bracketed(text, m.start(), "(", ")"))
+        share = re.search(r"\bshare\s*=\s*True\b", args)
+        if not share or any(a <= m.start() < b for a, b in strings):
+            continue
+        for f in _report_spans(public_demo.info, path, text, lines, [m.start()], ""):
+            last = text.count("\n", 0, m.start() + share.start()) + 1
+            f.end_line = last if last > f.line else None
+            if re.search(r"\bauth\s*=(?!\s*None\b)", args):
+                f.severity, f.detail = Severity.LOW, "The link is public but protected by auth=; check the credentials are not hardcoded."
+            yield f
 
 
 @rule("ACR-AI-018", "Ollama accepts requests from any website (OLLAMA_ORIGINS=*)", Severity.MEDIUM, "ai-security",
