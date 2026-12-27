@@ -73,6 +73,12 @@ class SecretRules(unittest.TestCase):
                 self.assertEqual(ids("a.html", text, set()), ["ACR-SEC-001"], text[:8] + last)
         self.assertEqual(ids("a.html", "AI" + "za" + "Sy4x" * 8 + "Q9-7\n", set()), [])         # one character too many
 
+    def test_a_token_of_xs_shows_the_form_and_is_not_a_token(self):
+        for form in ("gh" + "p_" + "x" * 36, "s" + "k-" + "x" * 48, "s" + "k-proj-" + "X" * 40, "h" + "f_" + "x" * 34, "AK" + "IA" + "X" * 16):
+            self.assertEqual(ids(".env.example", f"TOKEN_VALUE={form}\n", set()), [], form[:8])
+        real = "gh" + "p_" + "a1B2" * 9
+        self.assertEqual(ids("notes.md", "gh" + "p_" + "x" * 36 + f" becomes {real}\n", set()), ["ACR-SEC-001"])
+
 
 class AppRules(unittest.TestCase):
     def test_injection_patterns(self):
