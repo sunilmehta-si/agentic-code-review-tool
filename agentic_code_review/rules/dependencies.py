@@ -112,7 +112,7 @@ def insecure_package_source(path: str, text: str, lines: list[str]) -> Iterable[
             continue
         if url := next((m.group(2) for m in INSECURE_SOURCE.finditer(line) if _host(m.group(2)) not in THIS_MACHINE), None):
             yield make(info, path, i, f"{public_url(url)}: anyone on the network path can serve a different package.")
-        elif m := TRUSTED_HOST.match(line):
+        elif (m := TRUSTED_HOST.match(line)) and _host(f"https://{m.group(1)}") not in THIS_MACHINE:
             yield make(info, path, i, f"--trusted-host {m.group(1)} accepts any certificate, or none, from that host.")
 
 

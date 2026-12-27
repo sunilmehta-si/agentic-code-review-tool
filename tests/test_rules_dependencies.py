@@ -94,6 +94,12 @@ class InsecurePackageSourceRule(unittest.TestCase):
         both = "--index-url http://localhost:3141/simple --extra-index-url http://pypi.corp/simple"
         self.assertEqual(self.details(both), ["//pypi.corp/simple"])
 
+    def test_trusting_this_machine_is_not_an_exemption(self):
+        for host in ("localhost", "localhost:3141", "127.0.0.1", "[::1]:3141"):
+            self.assertNotIn("ACR-DEP-002", ids("requirements.txt", f"--index-url http://localhost:3141/simple\n--trusted-host {host}\n", LOCK), host)
+        for host in ("pypi.corp", "localhost.pypi.corp", "127.0.0.10"):
+            self.assertIn("ACR-DEP-002", ids("requirements.txt", f"--trusted-host {host}\n", LOCK), host)
+
 
 class ExtraIndexRule(unittest.TestCase):
     def test_an_extra_index_in_a_pip_file_is_flagged(self):
