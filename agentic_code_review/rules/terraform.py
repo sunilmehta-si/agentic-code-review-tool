@@ -215,7 +215,9 @@ def public_data(path, text, lines):
       fix="Enable encryption at rest, require HTTPS, and set the minimum TLS version to 1.2.")
 def encryption(path, text, lines):
     pat = re.compile(r'\b(encrypted|storage_encrypted|enable_https_traffic_only|https_traffic_only_enabled|encryption_at_host_enabled)\s*=\s*false'
-                     r'|min(imum)?_tls_version\s*=\s*"(TLS1_0|TLS1_1|1\.0|1\.1|TLSv1|TLSv1\.1)"')
+                     # Azure's TLS1_0, Google's TLS_1_0, Cloudflare's 1.0; CloudFront's minimum_protocol_version has a policy's year
+                     r'|min(imum)?_tls_version\s*=\s*"(TLS_?1_0|TLS_?1_1|1\.0|1\.1|TLSv1|TLSv1\.1)"'
+                     r'|\bminimum_protocol_version\s*=\s*"(SSLv3|TLSv1(_2016)?|TLSv1\.1_2016)"')
     yield from _settings(encryption.info, path, lines, pat)
 
 

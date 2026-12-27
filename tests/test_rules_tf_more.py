@@ -134,6 +134,15 @@ class ClusterEndpoint(unittest.TestCase):
             self.assertEqual(self.lines(aks(ranges)), [2], ranges)
 
 
+class MinimumTls(unittest.TestCase):
+    def test_the_old_versions_as_google_and_cloudfront_write_them(self):
+        for line in ('min_tls_version = "TLS_1_0"', 'min_tls_version = "TLS_1_1"', 'minimum_protocol_version = "TLSv1"',
+                     'minimum_protocol_version = "TLSv1.1_2016"'):
+            self.assertEqual(found(f'resource "x" "x" {{\n  {line}\n}}\n', "ACR-TF-003"), [(2, "")], line)
+        for line in ('min_tls_version = "TLS_1_2"', 'minimum_protocol_version = "TLSv1.2_2021"', 'minimum_protocol_version = "TLSv1.3_2025"'):
+            self.assertEqual(found(f'resource "x" "x" {{\n  {line}\n}}\n', "ACR-TF-003"), [], line)
+
+
 class DeletionProtection(unittest.TestCase):
     def lines(self, kind):
         return [line for line, _ in found(f'resource "{kind}" "x" {{\n  name = "x"\n  deletion_protection = false\n}}\n', "ACR-TF-007")]
