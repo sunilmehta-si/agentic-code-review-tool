@@ -400,3 +400,4 @@ def build_password(path, text, lines):
     pat = re.compile(r"\|\s*(sudo\s+)?chpasswd\b|\bchpasswd\b[^\n]*<<<|\|\s*(sudo\s+)?passwd\b|\bpasswd\s+--stdin\b"
                      r"|\b(useradd|usermod|adduser)\b[^\n#;&|]*\s(-p|--password)[\s=]+\S")      # not mkdir -p after &&
     yield from line_matches(build_password.info, path, lines, pat)
+    yield from _over_lines(build_password.info, path, lines, pat, re.compile(r"(?<!\S)(-p|--password|--stdin)\b"))

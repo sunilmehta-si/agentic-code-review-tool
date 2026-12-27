@@ -26,6 +26,21 @@ class BuildPassword(unittest.TestCase):
             self.assertNotIn("ACR-DOCKER-013", ids("Dockerfile", f"FROM debian:13\n{line}\n", DF), line)
 
 
+class BuildPasswordOverLines(unittest.TestCase):
+    def lines(self, run):
+        from agentic_code_review.rules.base import run_rules
+        return [f.line for f in run_rules("Dockerfile", f"FROM debian:13\n{run}\nUSER 10001\n", DF) if f.rule_id == "ACR-DOCKER-013"]
+
+    def test_the_password_option_on_a_line_of_its_own(self):
+        self.assertEqual(self.lines("RUN useradd --create-home \\\n    --password \"$HASH\" \\\n    dev"), [3])
+        self.assertEqual(self.lines("RUN apt-get update && usermod \\\n  -p abc app"), [3])
+        self.assertEqual(self.lines("RUN echo pw | passwd \\\n  --stdin dev"), [2])
+
+    def test_another_commands_option_on_a_later_line_is_quiet(self):
+        self.assertEqual(self.lines("RUN useradd -m app \\\n && mkdir -p /data \\\n && chown app /data"), [])
+        self.assertEqual(self.lines("RUN useradd -m app && install \\\n  -p src dst"), [])
+
+
 class RemoteScript(unittest.TestCase):
     """ACR-DOCKER-003 and the workflow rule ACR-GHA-012 share one pattern."""
 
