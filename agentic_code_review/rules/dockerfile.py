@@ -167,8 +167,9 @@ def add_url(path, text, lines):
 
 SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN(?!IZ)|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)
 # Names that hold where a secret is or what it is called, not the secret: POSTGRES_PASSWORD_FILE=/run/secrets/pg,
-# TOKEN_URL, SECRET_NAME, API_KEY_HEADER.
-NOT_A_SECRET = re.compile(r"_(FILE|PATH|DIR|URL|URI|ENDPOINT|NAME|HEADER|LENGTH|TTL|EXPIRY|ENABLED|REQUIRED|TYPE|ENV|VAR)$", re.I)
+# TOKEN_URL, SECRET_NAME, API_KEY_HEADER; or how it is handled: PASSWORD_HASH_ROUNDS, TOKEN_ALGORITHM, SECRETS_MANAGER=aws.
+NOT_A_SECRET = re.compile(r"_(FILE|PATH|DIR|URL|URI|ENDPOINT|NAME|HEADER|LENGTH|TTL|EXPIRY|ENABLED|REQUIRED|TYPE|ENV|VAR"
+                          r"|ALGORITHM|ROUNDS|MANAGER|PROVIDER|BACKEND|ISSUER|AUDIENCE)$", re.I)
 # A switch (ALLOW_EMPTY_PASSWORD=yes) or, for a model's tokens, a count (MAX_TOKENS=4096).
 SWITCH = re.compile(r"true|false|yes|no|on|off|[01]", re.I)
 

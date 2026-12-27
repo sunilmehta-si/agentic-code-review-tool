@@ -158,6 +158,13 @@ class SecretInEnv(unittest.TestCase):
         for line in ("ENV DB_PASSWORD=12345678", "ENV API_KEY=4096", "ENV HF_TOKEN=hf_4096", "ENV TOKENIZER=x HF_TOKEN=hf_a"):
             self.assertTrue(self.found(line), line)
 
+    def test_settings_about_passwords_and_tokens_are_not_secrets(self):
+        for line in ("ENV PASSWORD_HASH_ROUNDS=12", "ENV TOKEN_ALGORITHM=HS256 JWT_SECRET_ALGORITHM=RS256", "ENV SECRETS_MANAGER=aws",
+                     "ENV SECRETS_PROVIDER=vault SECRETS_BACKEND=vault", "ENV TOKEN_ISSUER=accounts TOKEN_AUDIENCE=api"):
+            self.assertFalse(self.found(line), line)
+        for line in ("ENV PASSWORD_HASH=pbkdf2", "ENV SECRET_KEY_BASE=abcdef", "ENV TOKEN_SECRET=abc", "ENV PASSWORD_ROUNDSX=abc"):
+            self.assertTrue(self.found(line), line)
+
 
 class AptLists(unittest.TestCase):
     def found(self, run):
