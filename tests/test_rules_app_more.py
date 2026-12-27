@@ -247,3 +247,9 @@ class TlsVerification(unittest.TestCase):
         for src in ("requests.get(url, verify=False)\n", "session.verify = False\n", "tls_verify = False\n",
                     "c(skip_verify=False, verify=False)\n", "a = jwt.decode(t, k); requests.get(url, verify=False)\n"):
             self.assertEqual(self.found(src), [1], src)
+
+    def test_the_kubernetes_and_elasticsearch_clients(self):
+        for src in ("configuration.verify_ssl = False\n", 'Elasticsearch(url, verify_certs=False)\n', "connect(verify_tls=False)\n"):
+            self.assertEqual(self.found(src), [1], src)
+        for src in ("configuration.verify_ssl = True\n", "no_verify_ssl = False\n", "verify_signature = False\n"):
+            self.assertEqual(self.found(src), [], src)
