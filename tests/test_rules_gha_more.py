@@ -136,6 +136,23 @@ class SelfHostedRunnerForms(unittest.TestCase):
             self.assertEqual(self.lines(runs_on), [], runs_on)
 
 
+class EnvironmentFileWrites(unittest.TestCase):
+    def lines(self, run):
+        src = ("on: pull_request_target\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n"
+               f"          TITLE: ${{{{ github.event.pull_request.title }}}}\n        run: {run}\n")
+        return [line for line, *_ in found(src, "ACR-GHA-015")]
+
+    def test_each_way_of_writing_the_file(self):
+        for run in ('echo "T=$TITLE" >> "$GITHUB_ENV"', 'echo "T=$TITLE" | tee -a "$GITHUB_ENV"', "echo T=$TITLE | tee --append $GITHUB_ENV",
+                    "echo $TITLE | tee $GITHUB_PATH", 'echo "T=$TITLE" >> ${{ github.env }}', 'echo "$TITLE" >> "${{ github.path }}"'):
+            self.assertEqual(self.lines(run), [8], run)
+
+    def test_reading_the_file_or_writing_another_is_quiet(self):
+        for run in ('echo "$TITLE" | tee -a "$GITHUB_STEP_SUMMARY"', 'cat "$GITHUB_ENV"; echo "$TITLE"', 'echo "$TITLE" >> title.txt',
+                    'echo "T=ok" | tee -a "$GITHUB_ENV"'):
+            self.assertEqual(self.lines(run), [], run)
+
+
 class ActorBotCheck(unittest.TestCase):
     def wf(self, trigger, cond):
         return (f"on:\n  {trigger}:\n    types: [opened, synchronize]\njobs:\n  automerge:\n    runs-on: ubuntu-latest\n"

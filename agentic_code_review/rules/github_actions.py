@@ -31,7 +31,8 @@ OTHER_CALL = re.compile(r"\b\w+\s*\(([^()]*)\)")
 OPERAND = r"[\w.*'\[\]-]+"
 NOT_PRINTED = re.compile(rf"{OPERAND}\s*(?:[=!]=|[<>]=?)\s*{OPERAND}|!\s*{OPERAND}|{OPERAND}\s*(?=&&)")
 FIRST_PARTY = ("actions/", "github/")
-ENV_FILE_WRITE = re.compile(r">>?\s*\"?\$\{?(GITHUB_ENV|GITHUB_PATH)\b")
+# Redirected into the file or through tee, by its variable or as ${{ github.env }}.
+ENV_FILE_WRITE = re.compile(r"(?:>>?|\btee\s(?:\s*-\S+\s)*)\s*\"?(?:\$\{?(?:GITHUB_ENV|GITHUB_PATH)\b|\$\{\{\s*github\.(?:env|path)\s*\}\})")
 
 
 def _printed(expression: str) -> str:
