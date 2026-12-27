@@ -2,7 +2,6 @@ import unittest
 
 from agentic_code_review.rules.base import run_rules
 from tests.helpers import ids
-from tests.helpers import ids
 
 
 class BrokenCipher(unittest.TestCase):
@@ -332,3 +331,26 @@ class CallsShownInAString(unittest.TestCase):
         for call, rule_id in self.CALLS:
             for src in (f'"""{call}"""\n{call}\n', f'{call}; log("{call}")\n'):
                 self.assertEqual(ids("a.py", src, {"app", "lang:python"}).count(rule_id), 1, src)
+
+
+class WorldWritableModes(unittest.TestCase):
+    def found(self, src, path="a.py"):
+        kind = "lang:go" if path.endswith(".go") else "lang:python"
+        return [(f.line, f.end_line) for f in run_rules(path, src, {"app", kind}) if f.rule_id == "ACR-APP-025"]
+
+    def test_the_mode_after_a_nested_call_or_on_a_later_line(self):
+        self.assertEqual(self.found('os.WriteFile(filepath.Join(dir, "x"), data, 0666)\n', "a.go"), [(1, None)])
+        self.assertEqual(self.found("os.MkdirAll(filepath.Dir(p), 0o777)\n", "a.go"), [(1, None)])
+        self.assertEqual(self.found("os.chmod(os.path.join(a, b), 0o777)\n"), [(1, None)])
+        self.assertEqual(self.found("os.chmod(\n    path,\n    0o666,\n)\n"), [(1, 4)])
+
+    def test_other_modes_and_text_are_quiet(self):
+        for src in ("os.chmod(os.path.join(a, b), 0o755)\n", "os.chmod(\n    path,\n    0o600,  # not 0o777\n)\n",
+                    'os.chmod(path("0o777"), 0o600)\n', '"""os.chmod(p, 0o777) is wrong."""\n', "os.chmod(a, 0o600)\nx = 0o777\n"):
+            self.assertEqual(self.found(src), [], src)
+        self.assertEqual(self.found("os.MkdirAll(filepath.Dir(p), 0777 &^ mask)\n", "a.go"), [])
+        self.assertEqual(self.found("os.Mkdir(filepath.Dir(p), 0755) // 0777\n", "a.go"), [])
+
+    def test_a_mode_copied_from_another_file(self):
+        self.assertEqual(self.found("tmp.chmod(target.stat().st_mode & 0o777)\n"), [])
+        self.assertEqual(self.found("os.chmod(tmp, os.stat(target).st_mode | 0o666)\n"), [(1, None)])

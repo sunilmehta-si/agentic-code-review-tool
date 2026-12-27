@@ -694,20 +694,32 @@ def go_server_no_timeouts(path, text, lines):
 def world_writable_mode(path, text, lines):
     if _is_test(path):
         return
-    # any call whose mode argument is octal 777/666/ends in 7 or 6 for others: chmod, mkdir, open, WriteFile, MkdirAll
-    pat = re.compile(r"\b(os\.(chmod|mkdir|makedirs|open|fchmod|mkfifo|mknod|umask)|os\.(Chmod|Mkdir|MkdirAll|WriteFile|OpenFile)|"
-                     r"ioutil\.WriteFile|Path\([^)]*\)\.(chmod|mkdir|touch)|\.chmod|\.mkdir|\.touch)\([^)\n]*?\b0o?[0-7]*[67][67]?[67]\b")
+    # any call with a mode that is octal 777, 666 or ends in 7 or 6 for others: chmod, mkdir, open, WriteFile, MkdirAll. The
+    # mode comes last, often after a nested call (filepath.Join(dir, "x")) or on a line of its own.
+    call = re.compile(r"\b(os\.(chmod|mkdir|makedirs|open|fchmod|mkfifo|mknod|umask)|os\.(Chmod|Mkdir|MkdirAll|WriteFile|OpenFile)|"
+                      r"ioutil\.WriteFile)\(|\.(chmod|mkdir|touch)\(")
     # a leading 0 in Go, 0o in Python; the last digit is "others", so any mode ending in 6 or 7 is world-writable
     strict = re.compile(r"\b0o?[0-7]{0,2}[67]\b(?![.\d])")
-    for i, line in enumerate(lines, start=1):
-        m = pat.search(line)
-        if not m or ignored(line, world_writable_mode.info.rule_id) or line.lstrip().startswith(("#", "//")):
+    strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
+    reported = set()
+    for m in call.finditer(text):
+        i = text.count("\n", 0, m.start()) + 1
+        line = lines[i - 1]
+        if i in reported or any(a <= m.start() < b for a, b in strings):
             continue
-        modes = [x for x in strict.findall(line) if x.lstrip("0o")[-1] in "67" and len(x.lstrip("0o")) in (3, 4)]
-        if re.search(r"0o?[0-7]{3,4}\s*&", line):          # masked by the umask: the caller is asking for the default
+        if ignored(line, world_writable_mode.info.rule_id) or line.lstrip().startswith(("#", "//")):
             continue
+        whole = _bracketed(text, m.start(), "(", ")")
+        code = re.sub(r"//[^\n]*|\"(?:[^\"\\\n]|\\.)*\"" if path.endswith(".go") else r"#[^\n]*|'[^'\n]*'|\"[^\"\n]*\"", "", whole)
+        # masked by the umask, or a mask itself: 0o666 & ~umask asks for the default, st_mode & 0o777 copies a file's mode
+        if re.search(r"0o?[0-7]{3,4}\s*&|&\s*0o?[0-7]{3,4}\b", code):
+            continue
+        modes = [x for x in strict.findall(code) if len(x.lstrip("0o")) in (3, 4)]
         if modes:
-            yield make(world_writable_mode.info, path, i, f"mode {modes[0]} lets any user write it.")
+            reported.add(i)
+            f = make(world_writable_mode.info, path, i, f"mode {modes[0]} lets any user write it.")
+            f.end_line = i + whole.count("\n") if "\n" in whole else None
+            yield f
 
 
 @rule("ACR-APP-026", "Authorisation checked with assert", Severity.HIGH, "app-security", PY,
