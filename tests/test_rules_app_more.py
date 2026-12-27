@@ -395,3 +395,10 @@ class RequestsThatAreNotTheLibrary(unittest.TestCase):
         self.assertEqual(self.found("import json, requests\ndef f(requests=None):\n    return requests.get(url)\n"), [3])
         self.assertEqual(self.found("r = requests.get(url)\n"), [1])
         self.assertEqual(self.found("requests = rows()\nurllib.request.urlopen(url)\n"), [2])
+
+
+class ExtractAll(unittest.TestCase):
+    def test_pandas_extracts_matches_not_files(self):
+        found = lambda src: [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-022"]  # noqa: E731
+        self.assertEqual(found('tags = df["text"].str.extractall(r"#(\\w+)")\n'), [])
+        self.assertEqual(found("tarfile.open(p).extractall(dest)\n"), [1])

@@ -648,8 +648,8 @@ def archive_extract_unfiltered(path, text, lines):
     if _is_test(path):
         return
     # extractall on anything; extract only on a receiver named like an archive (propagators and SQL functions have
-    # extract methods too)
-    call = re.compile(r"\.extractall\(|\b\w*(?:tar|zip|archive|tf|zf)\w*\.extract\(", re.I)
+    # extract methods too), and not pandas' Series.str.extractall, which takes a regular expression
+    call = re.compile(r"(?<!\.str)\.extractall\(|\b\w*(?:tar|zip|archive|tf|zf)\w*\.extract\(", re.I)
     strings = _python_strings(text)
     spans = []
     for m in call.finditer(text):
@@ -703,7 +703,8 @@ def world_writable_mode(path, text, lines):
     if _is_test(path):
         return
     # any call with a mode that is octal 777, 666 or ends in 7 or 6 for others: chmod, mkdir, open, WriteFile, MkdirAll. The
-    # mode comes last, often after a nested call (filepath.Join(dir, "x")) or on a line of its own. Not umask: its bits are the ones taken away, and 0o177 leaves a file to its owner alone.
+    # mode comes last, often after a nested call (filepath.Join(dir, "x")) or on a line of its own. Not umask: its bits
+    # are the ones taken away, and 0o177 leaves a file to its owner alone.
     call = re.compile(r"\b(os\.(chmod|mkdir|makedirs|open|fchmod|mkfifo|mknod)|os\.(Chmod|Mkdir|MkdirAll|WriteFile|OpenFile)|"
                       r"ioutil\.WriteFile)\(|\.(chmod|mkdir|touch)\(")
     # a leading 0 in Go, 0o in Python; the last digit is "others", so any mode ending in 6 or 7 is world-writable
