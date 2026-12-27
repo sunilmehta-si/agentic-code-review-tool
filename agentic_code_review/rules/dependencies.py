@@ -97,7 +97,11 @@ def _host(url: str) -> str:
     """The host a URL connects to: what follows user:password@, so http://localhost:80@pypi.example is not local and
     http://ci:secret@localhost:3141 is."""
     return re.match(r"\w+://(?:[^/?#]*@)?(\[[^\]]*\]|[^:/?#]*)", url).group(1).lower()
-TRUSTED_HOST = re.compile(r"^\s*--trusted-host[=\s]+(\S+)")
+
+
+# pip reads several options on one line; what follows a space and a # is a comment.
+COMMENT = re.compile(r"(^|\s)#.*$")
+TRUSTED_HOST = re.compile(r"(?<!\S)--trusted-host[=\s]+(\S+)")
 
 
 @rule("ACR-DEP-002", "Packages fetched over plain HTTP or from a host exempted from TLS checks",
@@ -112,11 +116,11 @@ def insecure_package_source(path: str, text: str, lines: list[str]) -> Iterable[
             continue
         if url := next((m.group(2) for m in INSECURE_SOURCE.finditer(line) if _host(m.group(2)) not in THIS_MACHINE), None):
             yield make(info, path, i, f"{public_url(url)}: anyone on the network path can serve a different package.")
-        elif (m := TRUSTED_HOST.match(line)) and _host(f"https://{m.group(1)}") not in THIS_MACHINE:
-            yield make(info, path, i, f"--trusted-host {m.group(1)} accepts any certificate, or none, from that host.")
+        elif host := next((h for h in TRUSTED_HOST.findall(COMMENT.sub("", line)) if _host(f"https://{h}") not in THIS_MACHINE), None):
+            yield make(info, path, i, f"--trusted-host {host} accepts any certificate, or none, from that host.")
 
 
-EXTRA_INDEX = re.compile(r"^\s*--extra-index-url[=\s]+(\S+)")
+EXTRA_INDEX = re.compile(r"(?<!\S)--extra-index-url[=\s]+(\S+)")
 
 
 @rule("ACR-DEP-003", "Extra package index next to PyPI, open to dependency confusion",
@@ -133,7 +137,7 @@ def extra_index_confusion(path: str, text: str, lines: list[str]) -> Iterable[Fi
     if not path.lower().endswith((".txt", ".in")):
         return
     for i, line in enumerate(lines, start=1):
-        if (m := EXTRA_INDEX.match(line)) and not ignored(line, info.rule_id):
+        if (m := EXTRA_INDEX.search(COMMENT.sub("", line))) and not ignored(line, info.rule_id):
             yield make(info, path, i, f"{public_url(m.group(1))} is searched alongside the default index for every package.")
 
 

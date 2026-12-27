@@ -100,6 +100,15 @@ class InsecurePackageSourceRule(unittest.TestCase):
         for host in ("pypi.corp", "localhost.pypi.corp", "127.0.0.10"):
             self.assertIn("ACR-DEP-002", ids("requirements.txt", f"--trusted-host {host}\n", LOCK), host)
 
+    def test_options_that_follow_another_on_the_line(self):
+        line = "--index-url https://pypi.corp/simple --trusted-host pypi.corp --extra-index-url https://ci:pw@mirror.corp/simple\n"
+        found = [(f.rule_id, f.detail.split(" ")[1 if f.rule_id == "ACR-DEP-002" else 0]) for f in base.run_rules("requirements.txt", line, LOCK)]
+        self.assertEqual(found, [("ACR-DEP-002", "pypi.corp"), ("ACR-DEP-003", "https://mirror.corp/simple")])
+        both = ids("requirements.txt", "--trusted-host localhost --trusted-host pypi.corp\n", LOCK)
+        self.assertEqual(both, ["ACR-DEP-002"])
+        for text in ("flask==3.1.2  # was --extra-index-url https://pypi.corp/simple\n", "flask==3.1.2 # --trusted-host pypi.corp\n"):
+            self.assertEqual(ids("requirements.txt", text, LOCK), [], text)
+
 
 class ExtraIndexRule(unittest.TestCase):
     def test_an_extra_index_in_a_pip_file_is_flagged(self):
