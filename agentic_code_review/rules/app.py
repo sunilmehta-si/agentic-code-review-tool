@@ -277,12 +277,14 @@ def jwt_unverified(path, text, lines):
     """Go (golang-jwt): accepting or minting alg=none tokens, through the library's unsafe none-signature escape hatch
     or its none signing method, outside a test. Parsing a token without verifying it is not reported: Argo CD does it
     seventeen times to read a verified token's own claims (expiry, subject), which is inspection, not acceptance."""
-    pat = re.compile(r"""["']verify_signature["']\s*:\s*False|["']verify_exp["']\s*:\s*False|jwt\.decode\([^)]*verify\s*=\s*False"""
-                     r"""|algorithms\s*[:=]\s*\[\s*["']none["']|ignoreExpiration\s*:\s*true|\bjwt\.decode\(\s*\w+\s*\)"""   # acr:ignore[ACR-APP-008]
+    pat = re.compile(r"""["']verify_signature["']\s*:\s*False|["']verify_exp["']\s*:\s*False"""
+                     r"""|algorithms\s*[:=]\s*\[[^\]]*["']none["']|ignoreExpiration\s*:\s*true|\bjwt\.decode\(\s*\w+\s*\)"""   # acr:ignore[ACR-APP-008]
                      r"""|UnsafeAllowNoneSignatureType|jwt\.SigningMethodNone\b""", re.I)   # acr:ignore[ACR-APP-008]
     if path.endswith(".go") and _is_test(path):
         return
     yield from line_matches(jwt_unverified.info, path, lines, pat)
+    if path.endswith((".py", ".pyi")):
+        yield from _calls_with(jwt_unverified.info, path, text, lines, r"\bjwt\.decode\(", r"\bverify\s*=\s*False\b")
 
 
 @rule("ACR-APP-009", "CORS allows any origin together with credentials", Severity.HIGH, "app-security", PY + JS + GO,

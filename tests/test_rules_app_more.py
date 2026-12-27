@@ -220,3 +220,17 @@ class CookieFlags(unittest.TestCase):
         self.assertEqual(self.found('resp.set_cookie(\n    "session",\n    token,\n    secure=False,\n)\n'), [(1, 5)])
         self.assertEqual(self.found('resp.set_cookie(\n    "session",\n    token,\n    secure=True,\n    httponly=True,\n)\n'), [])
         self.assertEqual(self.found('resp.set_cookie("session", sign(uid, secure=False), httponly=True)\n'), [])
+
+
+class JwtDecode(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.end_line) for f in run_rules("auth.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-008"]
+
+    def test_verify_false_after_a_nested_call_or_on_a_later_line(self):
+        self.assertEqual(self.found("claims = jwt.decode(bearer(request), verify=False)\n"), [(1, None)])
+        self.assertEqual(self.found("claims = jwt.decode(\n    token,\n    verify=False,\n)\n"), [(1, 4)])
+        self.assertEqual(self.found("claims = jwt.decode(\n    token,\n    key,\n    algorithms=['HS256'],\n)\n"), [])
+
+    def test_none_anywhere_among_the_algorithms(self):
+        self.assertEqual(self.found('jwt.decode(token, key, algorithms=["HS256", "none"])\n'), [(1, None)])
+        self.assertEqual(self.found('jwt.decode(token, key, algorithms=["HS256"], options=["none"])\n'), [])
