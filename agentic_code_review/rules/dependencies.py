@@ -232,7 +232,8 @@ def dependabot_cooldown(path, text, lines):
     starts = [i for i, line in enumerate(lines, start=1) if UPDATE_ITEM.match(line)]
     fallback = next((i for i, line in enumerate(lines, start=1) if re.match(r"^updates\s*:", line)), 1)
     for n, update in enumerate(updates):
-        if not isinstance(update, dict):
+        # A limit of 0 turns version updates off and leaves the security updates, which wait for no cooldown.
+        if not isinstance(update, dict) or _days(update.get("open-pull-requests-limit")) == 0:
             continue
         line = starts[n] if len(starts) == len(updates) else fallback
         days = cooldown_days(update)

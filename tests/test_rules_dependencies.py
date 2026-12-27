@@ -228,6 +228,21 @@ class CooldownDaysTests(unittest.TestCase):
         self.assertEqual(cooldown_days({"cooldown": {"default-days": True}}), 0)
 
 
+class DependabotSecurityUpdatesOnly(unittest.TestCase):
+    """open-pull-requests-limit: 0 is how an entry asks for security updates alone; those ignore a cooldown."""
+
+    def found(self, limit):
+        text = f"version: 2\nupdates:\n  - package-ecosystem: pip\n    directory: /\n    open-pull-requests-limit: {limit}\n"
+        return ids(".github/dependabot.yml", text, {"dependabot"})
+
+    def test_an_entry_that_opens_no_version_updates(self):
+        self.assertEqual(self.found("0"), [])
+
+    def test_any_other_limit_still_needs_a_cooldown(self):
+        for limit in ("1", "10", "", "false"):
+            self.assertEqual(self.found(limit), ["ACR-DEP-006"], limit)
+
+
 class DependabotCooldownRule(unittest.TestCase):
     def findings(self, text, path=".github/dependabot.yml", kinds=DEPENDABOT):
         return [f for f in base.run_rules(path, text, kinds) if f.rule_id == "ACR-DEP-006"]
