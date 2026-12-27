@@ -140,6 +140,10 @@ class OpenAICompatTests(unittest.TestCase):
         data = OpenAICompatReviewer(model="local", transport=transport).review("m", RepoTools(root, {"a.py": {"app"}}))
         self.assertEqual(data["summary"], "fine")
         self.assertEqual(calls[1]["messages"][-1]["role"], "tool")
+        # nothing else in the request says what the answer has to look like
+        prompt = calls[0]["messages"][0]["content"]
+        for name in ("verdicts", "false_positive", "new_findings", "explanation", "summary"):
+            self.assertIn(f'"{name}"', prompt)
 
     def test_requires_model(self):
         import os
@@ -269,6 +273,10 @@ class DryRunTests(unittest.TestCase):
         self.assertIn('"rule": "ACR-APP-002"', out)
         self.assertNotIn(key, out)
         self.assertIn("[REDACTED Anthropic API key]", out)
+        self.assertNotIn("The required schema:", out)
+        with redirect_stdout(buf):
+            main(["review", "--root", str(root), "--no-scanners", "--ai-dry-run", "--ai", "openai"])
+        self.assertIn("The required schema:", buf.getvalue())
 
 
 class SecretFileDiffTests(unittest.TestCase):

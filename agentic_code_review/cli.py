@@ -250,11 +250,12 @@ def _cmd_review(args: argparse.Namespace) -> int:
     floor = args.min_severity or cfg.min_severity
     _drop_below(result, floor)  # before the AI step, so it never spends tokens on findings nobody will see
     if args.ai_dry_run:
-        from .agent.review import SYSTEM_PROMPT
+        from .agent.review import SYSTEM_PROMPT, SYSTEM_PROMPT_WITH_SCHEMA
         from .agent.run import build_request
         message = build_request(result, Path(args.root).resolve(), base=args.base, head=args.head, full=args.full,
                                 staged=args.staged, diff_text=diff_text, max_findings=args.ai_max_findings)
-        print(f"--- system prompt ---\n{SYSTEM_PROMPT}\n\n--- first user message ---\n{message}")
+        prompt = SYSTEM_PROMPT_WITH_SCHEMA if args.ai == "openai" else SYSTEM_PROMPT
+        print(f"--- system prompt ---\n{prompt}\n\n--- first user message ---\n{message}")
         return 0
     if args.ai:
         from .agent.review import AgentError

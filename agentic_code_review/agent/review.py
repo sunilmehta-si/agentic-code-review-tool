@@ -73,6 +73,9 @@ VERDICT_SCHEMA = {
     "additionalProperties": False,
 }
 
+# For an endpoint that is not handed the schema with the request, the prompt's "required schema" has to be in the prompt.
+SYSTEM_PROMPT_WITH_SCHEMA = SYSTEM_PROMPT + "\n\nThe required schema:\n" + json.dumps(VERDICT_SCHEMA)
+
 MAX_DIFF_CHARS = 60_000
 
 

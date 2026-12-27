@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.request
 
-from .review import SYSTEM_PROMPT, AgentError, parse_result
+from .review import SYSTEM_PROMPT_WITH_SCHEMA, AgentError, parse_result
 from .tools import TOOL_SPECS, RepoTools
 
 RETRYABLE = {408, 409, 429, 500, 502, 503, 504}
@@ -54,7 +54,7 @@ class OpenAICompatReviewer:
     def review(self, user_message: str, tools: RepoTools) -> dict:
         tool_defs = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                        "parameters": t["schema"]}} for t in TOOL_SPECS]
-        messages: list = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user_message}]
+        messages: list = [{"role": "system", "content": SYSTEM_PROMPT_WITH_SCHEMA}, {"role": "user", "content": user_message}]
         for _ in range(self.max_steps):
             data = self._transport({"model": self.model, "messages": messages, "tools": tool_defs,
                                     "max_tokens": 16000, "temperature": 0})
