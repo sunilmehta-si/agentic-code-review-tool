@@ -291,10 +291,28 @@ class SecretFileDiffTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(root), "add", "."], check=True)
 
     def test_a_piped_diff_and_a_renamed_file(self):
-        from agentic_code_review.agent.tools import hide_secret_files
+        from agentic_code_review.agent.tools import hide_files
         text = "--- .env\t2026-01-01\n+++ settings.txt\t2026-01-02\n@@ -1 +1 @@\n-A=one\n+A=two\n--- a.py\n+++ a.py\n@@ -1 +1 @@\n-a\n+b\n"
-        self.assertEqual(hide_secret_files(text), "--- .env\t2026-01-01\n+++ settings.txt\t2026-01-02\n"
+        self.assertEqual(hide_files(text), "--- .env\t2026-01-01\n+++ settings.txt\t2026-01-02\n"
                          "[lines not shown: this file usually holds credentials]\n--- a.py\n+++ a.py\n@@ -1 +1 @@\n-a\n+b\n")
+
+
+    def test_the_lines_of_a_file_that_is_not_reviewed_are_not_in_the_request(self):
+        from agentic_code_review.agent.run import build_request
+        names = ("svc/app.py", "docs/plan.md", "vendor/lib.py", "logo.bin")
+        root = git_repo({n: "one\n" for n in names[:3]})
+        for n in names[:3]:
+            (root / n).write_text("one\nkept private\n" + "two\n" * 20 + "kept private\n")
+        (root / "logo.bin").write_bytes(b"\x00kept private\n")
+        sent = build_request(review(root, use_scanners=False, excludes=("docs/*",)), root)
+        self.assertEqual(sent.count("kept private"), 2)                         # app.py's two lines
+        self.assertEqual(sent.count("[lines not shown: this file is not part of the review]"), 3)
+        for n in names:
+            self.assertIn(f"+++ b/{n}\n", sent)
+        diff = "--- a/svc/app.py\n+++ b/svc/app.py\n@@ -1 +1 @@\n-one\n+two\n--- a/old.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n"
+        result = review(root, use_scanners=False, diff_text=diff)
+        for shown in ("+two", "-gone"):
+            self.assertIn(shown, build_request(result, root, diff_text=diff))
 
 
 class HiddenSecretPathTests(unittest.TestCase):

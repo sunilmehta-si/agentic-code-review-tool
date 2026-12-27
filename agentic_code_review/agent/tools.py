@@ -10,6 +10,7 @@ import fnmatch
 import json
 import re
 import subprocess
+from collections.abc import Collection
 from pathlib import Path
 
 from ..diff import source_text, unquote
@@ -35,11 +36,13 @@ def is_secret_file(rel: str) -> bool:
 HUNK_SIZES = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 
-def hide_secret_files(diff_text: str) -> str:
+def hide_files(diff_text: str, reviewed: Collection[str] | None = None) -> str:
     """The diff with the lines of files such as .env left out, as read_file refuses them: redaction knows the shape of
-    provider keys and quoted passwords, not that every line of these files is a value to keep."""
+    provider keys and quoted passwords, not that every line of these files is a value to keep. With `reviewed`, so are the
+    lines of every other file: one the settings exclude is not for the reviewer, and a vendored or generated one would
+    take the room of the code."""
     out: list[str] = []
-    secret, old, new = False, 0, 0        # in a credentials file; old and new lines left in the current hunk
+    secret, old, new = "", 0, 0           # why this file's lines are left out; old and new lines left in the current hunk
     for line in diff_text.split("\n"):
         if old > 0 or new > 0:            # counted, so that a removed "-- x" is not taken for a "--- x" header
             if not line.startswith("\\"):
@@ -48,14 +51,21 @@ def hide_secret_files(diff_text: str) -> str:
                 out.append(line)
             continue
         if line.startswith(("diff --git ", "--- ")):
-            secret = False
+            secret = ""
         if line.startswith(("--- ", "+++ ")):
             name = line[4:].strip()
-            secret = secret or is_secret_file(unquote(name) if name.startswith('"') else name.split("\t", 1)[0].strip())
+            name = unquote(name) if name.startswith('"') else name.split("\t", 1)[0].strip()
+            if is_secret_file(name):
+                secret = "this file usually holds credentials"
+            elif line[0] == "+" and reviewed is not None and name != "/dev/null" \
+                    and name not in reviewed and re.sub(r"^[a-z]/", "", name) not in reviewed:
+                secret = secret or "this file is not part of the review"
         elif m := HUNK_SIZES.match(line):
             old, new = int(m.group(1) or 1), int(m.group(2) or 1)
             if secret:
-                line = "[lines not shown: this file usually holds credentials]"
+                line = f"[lines not shown: {secret}]"
+                if out[-1] == line:                # once for a file, not for each of its hunks
+                    continue
         elif secret:
             continue
         out.append(line)
