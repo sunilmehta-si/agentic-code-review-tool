@@ -248,8 +248,9 @@ def tls_off(path, text, lines):
 @rule("ACR-APP-006", "Debug mode enabled in application code", Severity.MEDIUM, "app-security", PY,
       fix="Drive debug from configuration that is off by default; never ship debug=True.")
 def debug_on(path, text, lines):
-    pat = re.compile(r"\.run\([^)]*debug\s*=\s*True|^\s*DEBUG\s*=\s*True\b")
-    yield from line_matches(debug_on.info, path, lines, pat)
+    # asyncio's debug mode logs slow callbacks; it serves nobody a debugger.
+    yield from _calls_with(debug_on.info, path, text, lines, r"(?<!\basyncio)\.run\(", r"\bdebug\s*=\s*True\b")
+    yield from line_matches(debug_on.info, path, lines, re.compile(r"^\s*DEBUG\s*=\s*True\b"))
 
 
 @rule("ACR-APP-007", "Weak hash used for security", Severity.LOW, "app-security", PY + JS + GO,
@@ -470,6 +471,41 @@ def _bracketed(text: str, start: int, open_: str, close: str) -> str:
             return text[start:i + 1]
         i += 1
     return text[start:]
+
+
+def _own_arguments(call: str) -> str:
+    """The text of a Python call less its strings, its comments and the arguments of the calls inside it."""
+    out, depth, i = [], 0, 0
+    while i < len(call):
+        if call[i] in "\"'" and (end := _string_end(call, i)):
+            i = end
+            continue
+        if call[i] == "#":
+            i = call.find("\n", i)
+            if i < 0:
+                break
+        depth -= call[i] in ")]}"
+        if depth <= 1:
+            out.append(call[i])
+        depth += call[i] in "([{"
+        i += 1
+    return "".join(out)
+
+
+def _calls_with(info, path, text, lines, call: str, argument: str):
+    """A finding for each Python call that `call` opens and that has `argument` among its own arguments, on whatever
+    line of the call and after whatever nested call. A string that shows such a call makes none."""
+    strings = _python_strings(text)
+    for m in re.finditer(call, text):
+        line = text.count("\n", 0, m.start()) + 1
+        src = lines[line - 1]
+        if any(a <= m.start() < b for a, b in strings) or ignored(src, info.rule_id) or src.lstrip().startswith("#"):
+            continue
+        whole = _bracketed(text, m.start(), "(", ")")
+        if re.search(argument, _own_arguments(whole)):
+            f = make(info, path, line)
+            f.end_line = line + whole.count("\n") if "\n" in whole else None
+            yield f
 
 
 def _report_spans(info, path, text, lines, spans, detail):

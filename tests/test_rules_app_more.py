@@ -194,3 +194,18 @@ class BracketsInsideStrings(unittest.TestCase):
         self.assertEqual(self.found(src, "ACR-APP-021"), [1])
         # an apostrophe in a comment opens no string
         self.assertEqual(self.found("requests.get(\n    url,  # don't wait\n    timeout=5,\n)\nx = 'a'\n", "ACR-APP-021"), [])
+
+
+class DebugMode(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.end_line) for f in run_rules("app.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-006"]
+
+    def test_debug_after_a_nested_call_or_on_a_later_line(self):
+        self.assertEqual(self.found('app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)\n'), [(1, None)])
+        self.assertEqual(self.found("app.run(\n    port=5000,\n    debug=True,\n)\n"), [(1, 4)])
+
+    def test_other_calls_and_mentions_are_quiet(self):
+        for src in ("app.run(\n    port=5000,\n    # debug=True,\n)\n", "app.run(port=port(debug=True))\n",
+                    "asyncio.run(main(), debug=True)\n", 'app.run(title="debug=True")\n',
+                    'def serve():\n    """Never app.run(debug=True) in production."""\n', "app.run(debug=False)\n"):
+            self.assertEqual(self.found(src), [], src)
