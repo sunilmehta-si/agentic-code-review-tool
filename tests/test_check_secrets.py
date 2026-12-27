@@ -50,6 +50,22 @@ class WhatGitIsToldToShow(InARepository):
         self.assertEqual(self.found(check_secrets.run_history()), [("aws-access-key-id", "deploy.cfg")])
 
 
+class EveryAddedLine(InARepository):
+    """A line of the diff is an added one by its first +, whatever the line itself holds."""
+
+    def test_a_line_that_starts_with_two_plus_signs(self):
+        self.repo({"patch.txt": f"++ aws_key = {KEY}\n", "count.c": f"++n; // {KEY}\n"})
+        self.assertEqual(self.found(check_secrets.run_staged()), [("aws-access-key-id", "count.c"), ("aws-access-key-id", "patch.txt")])
+
+    def test_what_follows_a_page_break_or_a_lone_carriage_return(self):
+        self.repo({"a.txt": f"one\x0c{KEY}\n", "b.txt": f"one\u2028{KEY}\n"})
+        Path("c.txt").write_bytes(f"one\r{KEY}\r\n".encode())
+        subprocess.run(["git", "add", "-A"], check=True, capture_output=True)
+        self.assertEqual(self.found(check_secrets.run_staged()), [("aws-access-key-id", n) for n in ("a.txt", "b.txt", "c.txt")])
+        self.commit()
+        self.assertEqual(self.found(check_secrets.run_history()), [("aws-access-key-id", n) for n in ("a.txt", "b.txt", "c.txt")])
+
+
 class LinesThatHoldACredential(unittest.TestCase):
     def test_a_google_key_that_ends_in_a_hyphen(self):
         key = "AI" + "za" + "Sy4x" * 8 + "Q9-"

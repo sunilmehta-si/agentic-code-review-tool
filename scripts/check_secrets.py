@@ -83,7 +83,8 @@ def forbidden_name(path: str) -> bool:
 
 
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=True, errors="replace").stdout
+    # Decoded here: text=True would make a line break of a lone carriage return inside a line.
+    return subprocess.run(["git", *args], check=True, capture_output=True).stdout.decode("utf-8", errors="replace")
 
 
 def names(*args: str) -> list[str]:
@@ -93,11 +94,15 @@ def names(*args: str) -> list[str]:
 
 
 def added_lines(diff: str) -> list[tuple[str, str]]:
-    current, out = "?", []
-    for raw in diff.splitlines():
-        if raw.startswith("+++ b/"):
+    current, header, out = "?", True, []
+    for raw in diff.split("\n"):                 # not splitlines(), which also breaks at a form feed or U+2028
+        if raw.startswith("diff "):
+            header = True
+        elif raw.startswith("@@"):               # from here to the next file, +++ is an added line that starts with ++
+            header = False
+        elif header and raw.startswith("+++ b/"):
             current = raw[6:]
-        elif raw.startswith("+") and not raw.startswith("+++"):
+        elif not header and raw.startswith("+"):
             out.append((current, raw[1:]))
     return out
 
