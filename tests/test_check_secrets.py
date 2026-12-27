@@ -65,6 +65,15 @@ class EveryAddedLine(InARepository):
         self.commit()
         self.assertEqual(self.found(check_secrets.run_history()), [("aws-access-key-id", n) for n in ("a.txt", "b.txt", "c.txt")])
 
+    def test_the_finding_names_the_file_the_line_is_in(self):
+        for name in ("first.txt", 'we"ird.txt', "café.txt", "prod server.cfg"):
+            with self.subTest(name=name):
+                self.repo({"0-before.txt": "x\n", name: f"{KEY}\n"})
+                self.assertEqual(self.found(check_secrets.run_staged()), [("aws-access-key-id", name)])
+                for setting in ("diff.noprefix", "diff.mnemonicPrefix"):
+                    subprocess.run(["git", "config", setting, "true"], check=True)
+                    self.assertEqual(self.found(check_secrets.run_staged()), [("aws-access-key-id", name)], setting)
+
 
 class LinesThatHoldACredential(unittest.TestCase):
     def test_a_google_key_that_ends_in_a_hyphen(self):

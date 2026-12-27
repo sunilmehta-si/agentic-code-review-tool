@@ -12,6 +12,7 @@ that is a deliberate, harmless fixture.
 from __future__ import annotations
 
 import argparse
+import codecs
 import fnmatch
 import re
 import subprocess
@@ -93,6 +94,14 @@ def names(*args: str) -> list[str]:
     return [name for name in git(*args, "-z").split("\0") if name]
 
 
+def _name(header: str) -> str:
+    """The path in a `+++ b/path` line. git quotes one with a quote, a backslash or a non-ASCII letter in it, and ends one
+    with a space in it with a tab."""
+    if header.startswith('"'):
+        header = codecs.escape_decode(header[1:header.rindex('"')].encode())[0].decode("utf-8", errors="replace")
+    return header.rstrip("\t").removeprefix("b/")
+
+
 def added_lines(diff: str) -> list[tuple[str, str]]:
     current, header, out = "?", True, []
     for raw in diff.split("\n"):                 # not splitlines(), which also breaks at a form feed or U+2028
@@ -100,8 +109,8 @@ def added_lines(diff: str) -> list[tuple[str, str]]:
             header = True
         elif raw.startswith("@@"):               # from here to the next file, +++ is an added line that starts with ++
             header = False
-        elif header and raw.startswith("+++ b/"):
-            current = raw[6:]
+        elif header and raw.startswith("+++ "):
+            current = _name(raw[4:])
         elif not header and raw.startswith("+"):
             out.append((current, raw[1:]))
     return out
@@ -116,8 +125,9 @@ def scan_added(diff: str, label: str = "") -> list[Finding]:
 
 
 # The added lines as they are in the files: not what an external diff tool (diff.external) or a textconv filter prints,
-# and not "Binary files differ" for a path that .gitattributes marks -diff or binary.
-AS_TEXT = ("-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text")
+# and not "Binary files differ" for a path that .gitattributes marks -diff or binary. Names start with a/ and b/ whatever
+# diff.noprefix and diff.mnemonicPrefix say.
+AS_TEXT = ("-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 def run_staged() -> list[Finding]:
