@@ -38,6 +38,12 @@ class ClassifyTests(unittest.TestCase):
         self.assertIn("ai-code", kinds("bot.py", "from anthropic import Anthropic"))
         self.assertNotIn("ai-code", kinds("util.py", "import os"))
 
+    def test_other_names_of_pip_files(self):
+        for path in ("requirements/dev.in", "api/requirements/base.in", "dev-requirements.txt", "test_requirements.in", "ci.constraints.txt"):
+            self.assertIn("lockfile", kinds(path, ""), path)
+        for path in ("requirements/README.md", "docs/dev.in", "myrequirements.txt", "docs/dev-requirements.md"):
+            self.assertNotIn("lockfile", kinds(path, ""), path)
+
 
 class AiImportDetectionTests(unittest.TestCase):
     def test_mentions_in_strings_are_not_imports(self):

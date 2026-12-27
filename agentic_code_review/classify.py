@@ -109,12 +109,13 @@ DOCKERFILE = re.compile(r"(Dockerfile|Containerfile)(\..+)?|.+\.[Dd]ockerfile") 
 COMPOSE = re.compile(r"(docker-)?compose(\.[\w.-]+)?\.ya?ml")  # compose.yaml, docker-compose.prod.yml, ...
 # Files that pin exact dependency versions: what a CVE or a compromised release is checked against.
 LOCKFILES = {"uv.lock", "poetry.lock", "pipfile.lock", "pdm.lock", "package-lock.json", "npm-shrinkwrap.json"}
-PIP_PINS = re.compile(r"(requirements|constraints)([-_.][\w.-]+)?\.(txt|in)")
+# requirements.txt, requirements-dev.in, dev-requirements.txt (as OpenStack and others name it), constraints.txt
+PIP_PINS = re.compile(r"([\w.-]+[-_.])?(requirements|constraints)([-_.][\w.-]+)?\.(txt|in)")
 
 
 def _is_lockfile(p: Path) -> bool:
     name = p.name.lower()
-    return name in LOCKFILES or bool(PIP_PINS.fullmatch(name)) or (p.parent.name == "requirements" and p.suffix == ".txt")
+    return name in LOCKFILES or bool(PIP_PINS.fullmatch(name)) or (p.parent.name == "requirements" and p.suffix in (".txt", ".in"))
 SHEBANG = re.compile(r"^#!\s*(/usr/bin/env\s+)?(/bin/|/usr/bin/|/usr/local/bin/)?(ba|z|da|k)?sh\b")
 
 
