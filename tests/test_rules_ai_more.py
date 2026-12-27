@@ -4,6 +4,25 @@ from agentic_code_review.rules.base import run_rules
 from tests.helpers import ids
 
 
+class CallsWithoutAnOutputLimit(unittest.TestCase):
+    PY = {"app", "lang:python", "ai-code"}
+
+    def lines(self, src, path="svc/chat.py"):
+        return [f.line for f in run_rules(path, src, self.PY) if f.rule_id == "ACR-AI-005"]
+
+    def test_a_call_that_is_not_made_is_not_reported(self):
+        for src in ("# resp = client.messages.create(model=m, messages=x)\n",
+                    'def ask():\n    """Wraps client.chat.completions.create(model=m)."""\n',
+                    "client.beta.threads.messages.create(thread_id=t, role='user', content=q)\n"):
+            self.assertEqual(self.lines(src), [], src)
+        self.assertEqual(self.lines("// await client.chat.completions.create({model})\n", "web/chat.ts"), [])
+
+    def test_a_call_that_is_made_still_is(self):
+        self.assertEqual(self.lines("resp = client.messages.create(model=m, messages=x)\n"), [1])
+        self.assertEqual(self.lines("resp = client.beta.messages.create(\n    model=m,\n    messages=x)\nmax_tokens = 5\n"), [1])
+        self.assertEqual(self.lines("resp = client.messages.create(\n    messages=build(x),\n    max_tokens=500)\n"), [])
+
+
 class OllamaAnyOrigin(unittest.TestCase):
     def test_a_wildcard_origin_in_each_place_it_is_set(self):
         cases = [("Dockerfile", "FROM ollama/ollama:0.12.3\nENV OLLAMA_ORIGINS=*\n", {"dockerfile"}),

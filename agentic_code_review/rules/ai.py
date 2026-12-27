@@ -127,22 +127,21 @@ def unbounded(path, text, lines):
     if is_test(path):      # tests call mocked or recorded clients; a missing limit there bounds nothing
         return
     info = unbounded.info
-    call = re.compile(r"\.(chat\.completions|completions|messages|responses)\.(create|stream)\(|\bgenerate_content\(")
+    # messages.create under threads adds a message to a stored conversation; the run that calls the model is bounded elsewhere
+    call = re.compile(r"(?<!\.threads)\.(chat\.completions|completions|messages|responses)\.(create|stream)\(|\bgenerate_content\(")
     limit = re.compile(r"max_(output_|completion_)?tokens|max_new_tokens|maxTokens|maxOutputTokens")
-    for i, line in enumerate(lines, start=1):
-        if not call.search(line):
-            continue
-        # Look at the call's argument list (until parentheses balance, max 40 lines).
-        depth, window = 0, []
-        for j in range(i - 1, min(len(lines), i + 39)):
-            window.append(lines[j])
-            depth += lines[j].count("(") - lines[j].count(")")
-            if depth <= 0 and j >= i - 1:
-                break
-        args = "\n".join(window)
+    strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
+    reported = set()
+    for m in call.finditer(text):
+        if any(a <= m.start() < b for a, b in strings):
+            continue                                       # a docstring that shows the call
+        # at most 40 lines: a lone bracket in a prompt's text leaves the call without an end
+        args = "\n".join(_bracketed(text, m.end() - 1, "(", ")").split("\n")[:40])
+        line = text.count("\n", 0, m.start()) + 1
         # A call that forwards **kwargs may carry the limit inside them; don't guess.
-        if not limit.search(args) and "**" not in args:
-            yield make(info, path, i)
+        if not limit.search(args) and "**" not in args and line not in reported:
+            reported.add(line)
+            yield from _report_spans(info, path, text, lines, [m.start()], "")
 
 
 @rule("ACR-AI-006", "Provider API key exposed to the browser (LLM02 Sensitive Information Disclosure)", Severity.CRITICAL,
