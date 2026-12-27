@@ -52,7 +52,8 @@ def sql_formatting(path, text, lines):
     yield from (f for f in line_matches(info, path, lines, sql_go) if f.line not in reported)
 
 
-SQL_CALL = re.compile(r"\.(execute|executemany|raw|query)\(\s*", re.I)
+# SQLAlchemy takes the statement wrapped: session.execute(text(f"SELECT ..."))
+SQL_CALL = re.compile(r"\.(execute|executemany|raw|query)\(\s*(?:(?:\w+\.)?text\(\s*)?", re.I)
 F_STRING = re.compile(r"""(?:[rR]?[fF]|[fF][rR])["']""")
 PLAIN_STRING = re.compile(r"""[rRbBuU]{0,2}("{3}|'{3}|"|')""")
 BETWEEN = re.compile(r"(?:\s|\\\n)*")

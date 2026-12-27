@@ -402,3 +402,11 @@ class ExtractAll(unittest.TestCase):
         found = lambda src: [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-022"]  # noqa: E731
         self.assertEqual(found('tags = df["text"].str.extractall(r"#(\\w+)")\n'), [])
         self.assertEqual(found("tarfile.open(p).extractall(dest)\n"), [1])
+
+
+class SqlAlchemyText(unittest.TestCase):
+    def test_a_statement_wrapped_in_text(self):
+        found = lambda src: [f.line for f in run_rules("store.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-001"]  # noqa: E731
+        self.assertEqual(found('session.execute(text(f"SELECT * FROM users WHERE id = {uid}"))\n'), [1])
+        self.assertEqual(found('conn.execute(\n    sa.text("SELECT * FROM " + table)\n)\n'), [1])
+        self.assertEqual(found('session.execute(text("SELECT * FROM users WHERE id = :id"), {"id": uid})\n'), [])
