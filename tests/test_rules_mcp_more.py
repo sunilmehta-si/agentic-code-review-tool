@@ -94,6 +94,22 @@ class McpStoredCredentials(unittest.TestCase):
             "MAX_MCP_OUTPUT_TOKENS": "25000000", "TOKEN_FILE": "/run/secrets/token", "TOKEN_URL": "https://auth.corp/token"}}}), [])
 
 
+    def test_a_credential_among_the_arguments(self):
+        for args, line in ((["--api-key", self.VALUE], f'"{self.VALUE}"'), ([f"--api-key={self.VALUE}"], f'"--api-key={self.VALUE}"'),
+                           (["-e", f"GITHUB_TOKEN={self.VALUE}", "img"], f'"GITHUB_TOKEN={self.VALUE}",'),
+                           (["--header", f"Authorization: Bearer {self.VALUE}"], f'"Authorization: Bearer {self.VALUE}"'),
+                           ([f"https://mcp.corp/sse?api_key={self.VALUE}"], f'"https://mcp.corp/sse?api_key={self.VALUE}"')):
+            self.assertEqual(self.lines({"a": {"command": "x", "args": args}}), [line], args)
+        two = self.lines({"a": {"command": "x", "args": ["--token", "${TOKEN}"]}, "b": {"command": "x", "args": ["--token", self.VALUE]}})
+        self.assertEqual(two, [f'"{self.VALUE}"'])
+
+    def test_arguments_that_only_name_a_credential(self):
+        for args in (["--api-key", "${API_KEY}"], ["-e", "GITHUB_TOKEN"], ["--token", "GITHUB_TOKEN"], ["--token-file", "/run/secrets/token"],
+                     ["--token=/run/secrets/token"], ["-v", "token:/run/secrets/token"], ["--password-stdin", "registry.corp"], ["--token"],
+                     ["--max-tokens", "100000000"], ["--api-key", "--verbose-output"], ["--header", "Authorization:${AUTH_HEADER}"]):
+            self.assertEqual(self.lines({"a": {"command": "x", "args": args}}), [], args)
+
+
 class McpPlainHttp(unittest.TestCase):
     def found(self, **server):
         cfg = json.dumps({"mcpServers": {"r": server}}, indent=2)

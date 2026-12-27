@@ -169,11 +169,37 @@ def mcp_secret(path, text, lines):
             v = str(value)
             if CRED_NAME.search(key) and not NOT_CRED_NAME.search(key) and len(v) >= 8 and not PLACEHOLDER.search(v):
                 yield make(info, path, _setting_line(lines, name, key), f"'{key}' for server '{name}' is a literal value (not shown).")
-        # Remote servers sometimes take the key in the URL, where it also lands in proxy and server logs.
-        url = _url(cfg)
-        for key, value in re.findall(r"[?&]([^=&#]+)=([^&#]*)", url):
-            if CRED_NAME.search(key) and len(value) >= 8 and not PLACEHOLDER.search(value):
-                yield make(info, path, find_line(lines, f"{key}="), f"Server '{name}' has '{key}' in its URL (value not shown).")
+        args = _args(cfg)
+        for at, key in _argument_credentials(args):
+            line = find_line(lines, json.dumps(args[at], ensure_ascii=False), _setting_line(lines, name, "args"))
+            yield make(info, path, line, f"'{key}' for server '{name}' is a literal value in its arguments (not shown).")
+        # Remote servers sometimes take the key in the URL, where it also lands in proxy and server logs. A bridge such as
+        # mcp-remote is given that URL as an argument.
+        for url in (_url(cfg), *(a for a in args if re.match(r"(?i)https?://", a))):
+            for key, value in re.findall(r"[?&]([^=&#]+)=([^&#]*)", url):
+                if CRED_NAME.search(key) and len(value) >= 8 and not PLACEHOLDER.search(value):
+                    yield make(info, path, find_line(lines, f"{key}="), f"Server '{name}' has '{key}' in its URL (value not shown).")
+
+
+# --api-key=value, -e API_KEY=value, or a header: "Authorization: Bearer value"
+NAMED_ARGUMENT = re.compile(r"(?:-e(?=\w)|--env=|--header=|-{1,2})?([\w-]+)(?:=|:\s*(?!/))(.+)", re.S)
+# Not the credential: a file it is read from, or the name of the variable that holds it.
+KEPT_ELSEWHERE = re.compile(r"[~.@]?/|@|[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$")
+
+
+def _argument_credentials(args: list[str]) -> list[tuple[int, str]]:
+    """Where a server's arguments hold a credential, and its name: every client shows them, and so does `ps`."""
+    found = []
+    for i, arg in enumerate(args):
+        at, key, value = i, "", ""
+        if m := NAMED_ARGUMENT.fullmatch(arg):
+            key, value = m.groups()
+        elif re.fullmatch(r"(?i)--?[\w-]*(token|secret|password|passwd|key)", arg) and i + 1 < len(args):
+            at, key, value = i + 1, arg.lstrip("-"), args[i + 1]
+        if CRED_NAME.search(key) and not NOT_CRED_NAME.search(key) and len(value) >= 8 and not value.startswith("-") \
+                and not PLACEHOLDER.search(value) and not KEPT_ELSEWHERE.match(value):
+            found.append((at, key))
+    return found
 
 
 def _host_path(arg: str) -> str:
