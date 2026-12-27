@@ -277,6 +277,17 @@ class CommittedSecretValues(unittest.TestCase):
         for value in ("CHANGE_ME", "please-change-this", "changeit"):
             self.assertEqual(self.found("Secret", "stringData", value), [], value)
 
+    def test_each_url_in_a_config_map_is_judged_alone(self):
+        def script(*body):
+            src = "apiVersion: v1\nkind: ConfigMap\ndata:\n  run.sh: |\n" + "".join(f"    {line}\n" for line in body)
+            return ids("cm.yaml", src, K8S)
+        real = "psql postgres://app:" + "hunter2" + "hunter2@db:5432/app"
+        self.assertEqual(script("# change the host to suit", real), ["ACR-K8S-018"])
+        self.assertEqual(script('echo "connecting as ${USER}"', real), ["ACR-K8S-018"])
+        for password in ("$PGPASSWORD", "$(DB_PASSWORD)", "${PGPASSWORD}", "<password>", "CHANGE_ME"):
+            self.assertEqual(script(f"psql postgres://app:{password}@db:5432/app"), [], password)
+        self.assertEqual(script("psql postgres://app:$PGPASSWORD@db/app", real), ["ACR-K8S-018"])
+
 
 class ImagePinTests(unittest.TestCase):
     def found(self, src):

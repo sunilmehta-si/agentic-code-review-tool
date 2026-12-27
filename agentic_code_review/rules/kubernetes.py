@@ -550,7 +550,15 @@ def exposed_service(path, text, lines):
 
 CREDENTIAL_KEY = re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)$")
 # scheme://user:password@host. The user may be empty, as Redis writes it: redis://:password@host.
-CREDENTIAL_URL = re.compile(r"://[^/\s:@]*:[^/\s@]{3,}@")
+CREDENTIAL_URL = re.compile(r"://[^/\s:@]*:([^/\s@]{3,})@")
+# A script's $PASSWORD, or kustomize's and Kubernetes' $(PASSWORD): the value is somewhere else.
+VARIABLE = re.compile(r"\$(\(\w+\)|[A-Za-z_]\w*)")
+
+
+def _url_credential(value: str) -> bool:
+    """A URL in `value` carries a password of its own. Each URL is judged alone: a config file or a script kept in a
+    ConfigMap can hold a ${VARIABLE}, or the word "change", far from the URL that has the password."""
+    return any(_literal(m.group(0)) and not VARIABLE.fullmatch(m.group(1)) for m in CREDENTIAL_URL.finditer(value))
 
 
 @rule("ACR-K8S-018", "Credential stored in a ConfigMap", Severity.HIGH, "secrets", ["kubernetes"],
@@ -562,9 +570,7 @@ def configmap_credentials(path, text, lines):
     for doc in _docs(text, {"ConfigMap"}):
         for key, value in _map(doc.get("data")).items():
             v = str(value or "")
-            if not _literal(v):
-                continue
-            if (CREDENTIAL_KEY.search(str(key)) and len(v) >= 8) or CREDENTIAL_URL.search(v):
+            if (CREDENTIAL_KEY.search(str(key)) and len(v) >= 8 and _literal(v)) or _url_credential(v):
                 yield make(info, path, _at(doc["data"], key),
                            f"ConfigMap '{_map(doc.get('metadata')).get('name', '')}' key '{key}' holds a credential (not shown).")
 
