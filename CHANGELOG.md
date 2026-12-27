@@ -117,6 +117,59 @@ about, and containers that share a name are no longer merged, so a baseline made
   `diff.external` or a `-diff` attribute set.
 - README: the demo reports 146 findings across 26 files, not 88 across 17; a test holds the totals now.
 
+#### Review round of 27 December
+
+94 defects, each with a test. Two change what an existing setup does and come first.
+
+- **The action's `fail-on` input is empty by default.** The gate then follows `fail_on` in `.acr.yml`, and `high`
+  when that says nothing. A pull request can edit `.acr.yml`, so set the input in the workflow where the author is
+  not trusted.
+- **Refused:** `ACR_SCANNER_WORKERS=0`, and a mistyped or empty `ACR_SCANNER_TIMEOUT`, which ended in a traceback.
+  The sweep refuses a folder that is missing or shares another's name.
+- The action ran a `pip.py` or `json.py` from the pull request, beside the API keys. It no longer does, and it keeps
+  acr's exit code when a run stops before its reports. A file named like an option (`--config=x.py`) is passed to
+  scanners as a file.
+- The AI reviewer is not sent the diff of files left out of the review, and what its `read_file` returns is bounded.
+  `ACR_AI=none` runs none. An OpenAI-compatible model is told the schema of its answer, and JSON with words around
+  it is read.
+- A connection dropped while GitHub or the model answers is retried, except when it was a review being posted, which
+  could have posted it twice.
+- Reports: a control character no longer breaks the JUnit file, a `|` in a file name the summary's table, or the
+  same line twice GitLab's Code Quality list. A finding from the AI reviewer has its own SARIF title. Files with a
+  Unicode line separator in their name are reviewed. `disable` and `severity` take rule ids in any case.
+- Large files: a 1 MB file of calls that never close is read in seconds; 40 KB took four. The secret scan took 13
+  s for a line of 30,000 letters.
+- What is reviewed: `dockerfile` and `makefile` in lower case, `requirements/*.in` and `dev-requirements.txt`, a
+  `skills/` folder at the root, and a chart's template without `{{ }}`, which also gets the manifest rules.
+- Workflows: `ACR-GHA-001` sees the pull request's code behind a condition or `format()`; `ACR-GHA-002` and `-015`
+  go by what an expression prints, so `toJSON(title)` is reported and `title == 'x'` is not. A script is read to its
+  last line. `ACR-GHA-004`, `-007`, `-008`, `-009` and `-016` read one-line, quoted and multi-line forms.
+  `ACR-GHA-014` leaves `localhost` and `x:TOKEN@github.com` alone.
+- Dockerfiles: `ACR-DOCKER-006` wants the cleanup in the final image, not in a build stage or a comment.
+  `ACR-DOCKER-012` reads `npm install pnpm -g` and `"torch >= 2.0"`, `ACR-DOCKER-013` a password on a continuation
+  line. `ACR-DOCKER-002` knows `nonroot-arm64`, and `ACR-DOCKER-005` leaves `TOKEN_ALGORITHM` and the like.
+- Dependencies: `ACR-DEP-002` and `-003` read options after another one on the line, `ACR-DEP-007` a container's
+  `env`. `ACR-DEP-006` asks for no cooldown when only security updates are on.
+- Secrets: `ghp_xxxxxxxx` in an example is not a leaked token, and a Google key that ends in a hyphen is one.
+  `scripts/check_secrets.py` reads lines that begin with `++`, files that are not UTF-8 to their end, and a real
+  value after a placeholder; it names the right file.
+- Kubernetes: the objects in a `kind: List` and a `ReplicationController` are read. `ACR-K8S-005` reads images in
+  flow style and below `image: >-`. A memory limit on the pod covers its containers, and a Windows pod is not asked
+  to drop Linux capabilities. `ACR-K8S-018` judges each URL by itself and leaves paths and endpoints alone.
+- Terraform: `ACR-TF-001` reads `dynamic "ingress"` blocks and rules written as a list of objects, and not
+  `egress_cidr_blocks`. `ACR-TF-003` knows Google's and CloudFront's names for old TLS versions. `?ref=main` pins
+  nothing (`ACR-TF-006`). A GKE cluster is not a database (`ACR-TF-007`), and an AKS API server open to listed
+  ranges is quiet (`ACR-TF-005`).
+- Application code: a call is read whole, past nested calls and brackets in strings (`ACR-APP-006`, `-008`, `-015`,
+  `-025`), and one shown in a docstring is not a call. `ACR-APP-004` finds `pickle` under another name,
+  `yaml.load_all` and `shelve.open`; `ACR-APP-005` `verify_ssl=False`; `ACR-APP-010` a token joined over several
+  lines; `ACR-APP-001` SQL inside `text()`; `ACR-APP-018` a class-based view.
+- Quiet now: `skip_verify=False` (`ACR-APP-005`), a count of tokens (`-010`), a dict named `requests` (`-021`),
+  pandas' `str.extractall` (`-022`) and `os.umask(0o177)` (`-025`).
+- AI code and MCP: `ACR-AI-012` reads `TRUST_REMOTE_CODE` in a pod's `env`, `ACR-AI-013` `share=True` on a later
+  line. `ACR-MCP-002` finds a credential among a server's arguments, `ACR-MCP-003` counts `~/`, `/home/` and `/root`
+  as broad, and `ACR-SKILL-004` reads `allowed-tools` written with spaces.
+
 ## [0.12.0] - 2026-12-15
 
 23 new rules and five widened ones, 128 to 151. The Kubernetes rules now cover every control of the Pod Security
