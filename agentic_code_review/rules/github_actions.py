@@ -63,7 +63,7 @@ def _run_block_lines(lines: list[str]) -> set[int]:
                 indent = None
                 continue
             out.add(i)
-            indent = len(m.group(1)) + (2 if m.group(2) else 0) if re.fullmatch(r"[|>][-+0-9]*|", value) else None
+            indent = len(m.group(1)) + len(m.group(2) or "") if re.fullmatch(r"[|>][-+0-9]*|", value) else None
             continue
         if indent is not None:
             if line.strip() == "" or len(line) - len(line.lstrip()) > indent:
@@ -445,7 +445,7 @@ def _untrusted_env_names(lines: list[str]) -> set[str]:
     for line in lines:
         m = re.match(r"^(\s*)(-\s*)?env\s*:\s*$", line)
         if m:
-            in_env, indent = True, len(m.group(1)) + (2 if m.group(2) else 0)
+            in_env, indent = True, len(m.group(1)) + len(m.group(2) or "")
             continue
         if in_env:
             if line.strip() and len(line) - len(line.lstrip()) <= indent:

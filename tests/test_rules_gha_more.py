@@ -71,6 +71,18 @@ class ExpressionsThatPrintUntrustedText(unittest.TestCase):
             self.assertEqual(self.found(expression), [], expression)
 
 
+class WhereAScriptEnds(unittest.TestCase):
+    TITLE = "${{ github.event.issue.title }}"
+
+    def lines(self, steps):
+        return [line for line, *_ in found("on: issues\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n" + steps, "ACR-GHA-002")]
+
+    def test_env_after_the_script_of_a_widely_indented_step_is_not_the_script(self):
+        step = ("      -   run: |\n            echo \"$TITLE\"\n          env:\n            TITLE: {0}\n"
+                "      -   run: |\n            echo {0}\n").format(self.TITLE)
+        self.assertEqual(self.lines(step), [11])
+
+
 class ActorBotCheck(unittest.TestCase):
     def wf(self, trigger, cond):
         return (f"on:\n  {trigger}:\n    types: [opened, synchronize]\njobs:\n  automerge:\n    runs-on: ubuntu-latest\n"
