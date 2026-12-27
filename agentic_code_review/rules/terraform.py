@@ -13,7 +13,8 @@ TF = ["terraform"]
 SENSITIVE_PORTS = {22, 3389, 3306, 5432, 1433, 27017, 6379, 9200, 5601, 2375, 2376, 6443, 10250}
 # Where a rule's sources are listed, up to the end of the list, which terraform fmt often puts one item to a line, or of
 # the single value, which a comma ends in an object written on one line.
-SOURCES = re.compile(r"(cidr_blocks|source_ranges|source_address_prefix(es)?|cidr_ipv[46])\s*=\s*(?P<value>\[[^\]]*|[^\n,]*)")
+# egress_cidr_blocks, an input of the usual security group module, says where traffic may go.
+SOURCES = re.compile(r"(?<!\w)(?!egress)\w*(cidr_blocks|source_ranges|source_address_prefix(es)?|cidr_ipv[46])\s*=\s*(?P<value>\[[^\]]*|[^\n,]*)")
 ANYWHERE = re.compile(r'"(0\.0\.0\.0/0|::/0|\*|Internet)"')
 
 
@@ -178,9 +179,13 @@ def open_ingress(path, text, lines):
         # Inline ingress blocks, and a network security group's rules, are judged one by one, and an egress block is left
         # out, so an open egress block or an outbound rule never counts for or against them.
         block = "\n".join(code[start - 1:end])
-        for a, b in _nested(block, "egress"):
+        for a, b in _nested(block, "egress") + _nested(block, r"egress_with_\w+"):
             block = block[:a] + re.sub(r"[^\n]", " ", block[a:b]) + block[b:]
-        units = _nested(block, "ingress") or _nested(block, "security_rule") or [(0, len(block))]
+        units = _nested(block, "ingress") or _nested(block, "security_rule")
+        # terraform-aws-modules/security-group: each entry names its own sources, unless ingress_cidr_blocks does for all.
+        if not units and not re.search(r"\bingress_(ipv6_)?cidr_blocks\s*=", block):
+            units = _nested(block, r"ingress_with_\w+")
+        units = units or [(0, len(block))]
         for s, e in units:
             unit = ports = block[s:e]
             if NOT_LET_IN.search(unit):

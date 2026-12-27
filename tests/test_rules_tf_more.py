@@ -237,6 +237,20 @@ class OpenIngress(unittest.TestCase):
         self.assertEqual(self.lines(azure % (rule.format(443, "*"), rule.format(22, "10.0.0.0/8"))), [])
         self.assertEqual(self.lines(azure % (rule.format(443, "*"), rule.format(22, "*"))), [4])
 
+    def test_the_security_group_module_and_its_inputs(self):
+        def module(*body):
+            return ('module "security_group" {\n  source = "terraform-aws-modules/security-group/aws"\n  version = "5.3.0"\n'
+                    + "".join(f"  {b}\n" for b in body) + "}\n")
+        entry = '{{ from_port = {0}, to_port = {0}, protocol = "tcp", cidr_blocks = "{1}" }}'
+        ssh, web = entry.format(22, "10.0.0.0/8"), entry.format(443, "0.0.0.0/0")
+        out = 'egress_cidr_blocks = ["0.0.0.0/0"]'
+        self.assertEqual(self.lines(module(out, f"ingress_with_cidr_blocks = [{ssh}]")), [])
+        self.assertEqual(self.lines(module(f"ingress_with_cidr_blocks = [{ssh}, {web}]")), [])
+        self.assertEqual(self.lines(module(f"egress_with_cidr_blocks = [{entry.format(22, '0.0.0.0/0')}]")), [])
+        self.assertEqual(self.lines(module(out, f"ingress_with_cidr_blocks = [{entry.format(22, '0.0.0.0/0')}, {web}]")), [5])
+        shared = module('ingress_cidr_blocks = ["0.0.0.0/0"]', "ingress_with_cidr_blocks = [{ from_port = 22, to_port = 22 }]")
+        self.assertEqual(self.lines(shared), [4])
+
 
 class PolicyStatements(unittest.TestCase):
     def policy(self, *statements):
