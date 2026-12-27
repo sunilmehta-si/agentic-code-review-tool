@@ -141,10 +141,10 @@ def run_all() -> list[Finding]:
         if forbidden_name(path):
             findings.append(Finding("forbidden-file", path, path))
         try:
-            with open(path, encoding="utf-8", errors="strict") as handle:
+            with open(path, encoding="utf-8", errors="replace") as handle:
                 for number, line in enumerate(handle, 1):
                     findings += [Finding(r, f"{path}:{number}", line) for r in scan_line(line)]
-        except (UnicodeDecodeError, IsADirectoryError, FileNotFoundError):
+        except (IsADirectoryError, FileNotFoundError):
             continue
     return findings
 

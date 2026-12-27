@@ -75,6 +75,15 @@ class EveryAddedLine(InARepository):
                     self.assertEqual(self.found(check_secrets.run_staged()), [("aws-access-key-id", name)], setting)
 
 
+class FilesThatAreNotUtf8(InARepository):
+    def test_the_whole_tree_reads_a_file_with_a_latin_1_letter_in_it(self):
+        self.repo({"README.md": "hello\n"})
+        Path("settings.ini").write_bytes(b"owner = Jos\xe9\naws_key = " + KEY.encode() + b"\n")
+        subprocess.run(["git", "add", "-A"], check=True, capture_output=True)
+        self.assertEqual([f.where for f in check_secrets.run_all()], ["settings.ini:2"])
+        self.assertEqual(self.found(check_secrets.run_staged()), [("aws-access-key-id", "settings.ini")])       # as before
+
+
 class LinesThatHoldACredential(unittest.TestCase):
     def test_a_google_key_that_ends_in_a_hyphen(self):
         key = "AI" + "za" + "Sy4x" * 8 + "Q9-"
