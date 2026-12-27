@@ -150,20 +150,38 @@ def image_pin(path, text, lines):
     info = image_pin.info
     # Kyverno/Gatekeeper policies contain image *patterns* that enforce pinning, not images
     policies = _document_lines(lines, POLICY_DOC)
-    pat = re.compile(r"^\s*-?\s*image\s*:\s*(?:&\S+\s+)?['\"]?([^'\"\s#]+)")      # &name: a YAML anchor on the value
     for i, line in enumerate(lines, start=1):
-        m = pat.match(line)
-        if not m or "{{" in line or i in policies:
+        if "{{" in line or i in policies:
             continue
-        ref = m.group(1)
-        # A ${VAR} or $(VAR) is filled in at deploy time (envsubst, kustomize, Tekton), so the pin is not in this file.
-        if "@sha256:" in ref or "*" in ref or ref.startswith("!") or "$" in ref:
-            continue
-        name = ref.rsplit("/", 1)[-1]
-        if re.fullmatch(r"<[^<>]+>", name):       # <DOCKER_IMAGE>: whoever fills it in chooses the tag
-            continue
-        if ":" not in name or name.endswith(":latest"):
-            yield make(info, path, i, f"Image '{ref}' can change underneath you.")
+        for ref in _images(re.sub(r"(^|\s)#.*", "", line), lines[i:]):
+            if not _pinned(ref):
+                yield make(info, path, i, f"Image '{ref}' can change underneath you.")
+
+
+# At the start of its line, or inside a flow mapping: - {name: web, image: nginx}. &name is a YAML anchor on the value.
+# Not "image" in quotes: that is mostly JSON kept in a ConfigMap, where a chart's values give the tag beside it.
+IMAGE = re.compile(r"(^\s*(?:-\s*)?|[{,]\s*)image\s*:\s*(?:&\S+\s+)?")
+
+
+def _images(line: str, after: list[str]):
+    """The images a line names. A block scalar (image: >-) has its text on the next line that has any."""
+    for m in IMAGE.finditer(line):
+        value = line[m.end():]
+        if re.fullmatch(r"[|>][-+\d]*\s*", value):
+            value = next((text.strip() for text in after if text.strip()), "")
+        ref = re.match(r"['\"]?([^'\"\s,{}\[\]]+)", value)
+        if ref and ref.group(1) not in ("null", "~"):
+            yield ref.group(1)
+
+
+def _pinned(ref: str) -> bool:
+    # A ${VAR} or $(VAR) is filled in at deploy time (envsubst, kustomize, Tekton), so the pin is not in this file.
+    if "@sha256:" in ref or "*" in ref or ref.startswith("!") or "$" in ref:
+        return True
+    name = ref.rsplit("/", 1)[-1]
+    if re.fullmatch(r"<[^<>]+>", name):       # <DOCKER_IMAGE>: whoever fills it in chooses the tag
+        return True
+    return ":" in name and not name.endswith(":latest")
 
 
 @rule("ACR-K8S-006", "Container runs as root (UID 0)", Severity.HIGH, "kubernetes", K8S,

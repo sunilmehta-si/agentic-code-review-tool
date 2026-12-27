@@ -280,6 +280,21 @@ class ImagePinTests(unittest.TestCase):
         self.assertEqual(self.found("containers:\n- name: a\n  image: &img \"nginx\"\n"),
                          [(3, "Image 'nginx' can change underneath you.")])
 
+    def test_images_in_flow_style(self):
+        self.assertEqual(self.found("containers:\n- {name: a, image: nginx}\n- {image: 'redis:latest', name: b}\n"),
+                         [(2, "Image 'nginx' can change underneath you."), (3, "Image 'redis:latest' can change underneath you.")])
+        self.assertEqual([line for line, _ in self.found("containers: [{name: a, image: nginx}, {name: b, image: redis}]\n")], [1, 1])
+        self.assertEqual(self.found("- {name: a, image: nginx:1.29}\n# - {name: a, image: nginx}\nb: 1  # {image: nginx}\n"), [])
+
+    def test_json_values_in_a_config_map_are_no_container(self):
+        self.assertEqual(self.found('data:\n  values: |-\n    {\n      "proxy": {\n        "image": "proxyv2",\n        "tag": "1.29.1"\n      }\n    }\n'), [])
+
+    def test_an_image_on_the_line_after_its_key_and_an_empty_one(self):
+        self.assertEqual(self.found("- name: a\n  image: >-\n    ghcr.io/org/app:1.2@sha256:" + "a" * 64 + "\n"), [])
+        self.assertEqual(self.found("- name: a\n  image: >-\n    ghcr.io/org/app\n"),
+                         [(2, "Image 'ghcr.io/org/app' can change underneath you.")])
+        self.assertEqual(self.found("- image: null\n- image: {}\n- image: ~\n- image: {repository: nginx, tag: '1.29'}\n"), [])
+
     def test_a_placeholder_for_the_whole_image(self):
         self.assertEqual(self.found("- image: '<DOCKER_IMAGE>'\n- image: ghcr.io/me/<image>\n"), [])
         self.assertEqual(len(self.found("- image: <registry>/app:latest\n- image: <registry>/app\n")), 2)
