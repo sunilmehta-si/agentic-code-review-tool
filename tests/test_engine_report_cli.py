@@ -484,6 +484,17 @@ class GitLabReportTests(unittest.TestCase):
         self.assertEqual(len({i["fingerprint"] for i in issues}), 2)
 
 
+    def test_the_same_line_twice_in_a_file_is_two_issues(self):
+        root = git_repo({"README.md": "x\n"})
+        (root / "a.py").write_text("os.system(cmd)\nx = 1\nos.system(cmd)\nos.system(cmd)\n")
+        result = review(root, use_scanners=False)
+        issues = json.loads(report.to_gitlab(result))
+        self.assertEqual([i["location"]["lines"]["begin"] for i in issues], [1, 3, 4])
+        self.assertEqual(len({i["fingerprint"] for i in issues}), 3)
+        self.assertEqual(issues[0]["fingerprint"], result.findings[0].fingerprint)     # the first keeps its own
+        self.assertEqual(issues, json.loads(report.to_gitlab(result)))
+
+
 class JUnitReportTests(unittest.TestCase):
     def test_failures_match_the_gate(self):
         import xml.etree.ElementTree as ET

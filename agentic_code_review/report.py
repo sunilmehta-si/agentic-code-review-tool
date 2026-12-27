@@ -223,8 +223,13 @@ def to_gitlab(result: ReviewResult) -> str:
     """GitLab Code Quality report (artifacts:reports:codequality); GitLab shows it on merge request diffs."""
     import hashlib
     issues = []
+    seen: dict[str, int] = {}
     for f in _visible(result):
         fp = f.fingerprint or hashlib.sha256(f"{f.rule_id}|{f.path}|{f.line}".encode()).hexdigest()[:24]
+        # GitLab shows one issue per fingerprint, and ours is of the line's text: privileged: true twice in a file is two.
+        seen[fp] = seen.get(fp, 0) + 1
+        if seen[fp] > 1:
+            fp = hashlib.sha256(f"{fp}|{seen[fp]}".encode()).hexdigest()[:24]
         issues.append({"description": f"{f.title} ({f.rule_id})", "check_name": f.rule_id, "fingerprint": fp,
                        "severity": GITLAB_SEVERITY[f.severity], "categories": ["Security"],
                        "content": {"body": comment_body(f)},
