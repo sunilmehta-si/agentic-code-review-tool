@@ -327,6 +327,16 @@ class FieldNamesInQuotes(unittest.TestCase):
         self.assertEqual(run_rules("kind.yaml", kind, K8S), [])
 
 
+class PodLevelResources(unittest.TestCase):
+    def test_a_memory_limit_on_the_pod_covers_its_containers(self):
+        def found(resources):
+            pod = f"apiVersion: v1\nkind: Pod\nspec:\n  resources: {resources}\n  containers:\n  - name: a\n    image: a:1\n  - name: b\n    image: b:1\n"
+            return [f.line for f in run_rules("pod.yaml", pod, K8S) if f.rule_id == "ACR-K8S-007"]
+        self.assertEqual(found("{limits: {memory: 1Gi}}"), [])
+        for resources in ("{limits: {cpu: 1}}", "{requests: {memory: 1Gi}}", "oops"):
+            self.assertEqual(found(resources), [6, 8], resources)
+
+
 class ObjectsInsideAList(unittest.TestCase):
     """kubectl apply creates every item of a `kind: List`, the form kubectl get -o yaml writes."""
     HEAD = "apiVersion: v1\nkind: List\nitems:\n"

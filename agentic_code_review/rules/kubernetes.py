@@ -352,7 +352,11 @@ def limits(path, text, lines):
     if is_fixture(path):      # a manifest under testdata/ or fixtures/ is a test's input, never deployed
         return
     for doc in _workloads(text):
-        for c in _containers(_pod_spec(doc)):
+        spec = _pod_spec(doc)
+        # A limit on the pod itself (spec.resources, on by default since Kubernetes 1.34) holds all its containers.
+        if _map(_map(spec.get("resources")).get("limits")).get("memory"):
+            continue
+        for c in _containers(spec):
             res = _map(c.get("resources"))
             if not _map(res.get("limits")).get("memory"):
                 yield make(limits.info, path, _at(c),
