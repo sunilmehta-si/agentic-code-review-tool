@@ -1,3 +1,4 @@
+import time
 import unittest
 
 from agentic_code_review.rules.base import run_rules
@@ -410,3 +411,22 @@ class SqlAlchemyText(unittest.TestCase):
         self.assertEqual(found('session.execute(text(f"SELECT * FROM users WHERE id = {uid}"))\n'), [1])
         self.assertEqual(found('conn.execute(\n    sa.text("SELECT * FROM " + table)\n)\n'), [1])
         self.assertEqual(found('session.execute(text("SELECT * FROM users WHERE id = :id"), {"id": uid})\n'), [])
+
+
+class CallsWithoutAnEnd(unittest.TestCase):
+    """A pull request's file is read whatever is in it, up to 1 MB."""
+
+    def test_a_file_of_calls_that_never_close(self):
+        for path, call in (("a.py", "x.run(a,\n"), ("a.py", "requests.get(u,\n"), ("a.py", "yaml.load(a,\n"), ("a.py", "os.chmod(a, '''\n"),
+                           ("a.py", "jwt.decode(a, \"\\\n"), ("a.go", "http.Cookie{a,\n")):
+            start = time.perf_counter()
+            run_rules(path, call * 6000, {"app", "lang:go" if path.endswith(".go") else "lang:python"})
+            self.assertLess(time.perf_counter() - start, 5, call)              # requests.get took over 20 s
+
+    def test_what_a_call_holds_is_still_found(self):
+        nested = "x.run(" * 300 + "a" + ")" * 299 + ", debug=True)\n"
+        found = lambda src: [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id in ("ACR-APP-006", "ACR-APP-021")]  # noqa: E731
+        self.assertEqual(found(nested), [1])
+        self.assertEqual(found("requests.get(u, timeout=(1, 2))\nrequests.get(\n    f(u, ')'),\n    timeout=5)\n"), [])
+        self.assertEqual(found("requests.get(u, \"it's (\")\nrequests.get(u, timeout=5)\n"), [1])
+        self.assertEqual(found("# don't (\nrequests.get(u, headers={'a': ')'}, timeout=5)\nx.run(a, b=[1], debug=True)\n"), [3])

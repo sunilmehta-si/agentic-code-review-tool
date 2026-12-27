@@ -5,6 +5,8 @@ Semgrep/CodeQL when installed; these keep the review useful when they are not.
 """
 from __future__ import annotations
 
+import bisect
+import functools
 import io
 import re
 import tokenize
@@ -37,15 +39,15 @@ def sql_formatting(path, text, lines):
     reported = set()
     for m in SQL_CALL.finditer(text):
         end = _formatted_from(text, m.end())
-        line = text.count("\n", 0, m.start()) + 1
+        line = _line(text, m.start())
         src = lines[line - 1]
-        if end is None or line in reported or any(a <= m.start() < b for a, b in strings):
+        if end is None or line in reported or _within(strings, m.start()):
             continue
         if ignored(src, info.rule_id) or src.lstrip().startswith(("#", "//")):
             continue
         reported.add(line)
         f = make(info, path, line)
-        last = text.count("\n", 0, end) + 1
+        last = _line(text, end)
         f.end_line = last if last > line else None
         yield f
     yield from (f for f in line_matches(info, path, lines, sql_js) if f.line not in reported)
@@ -117,16 +119,16 @@ def shell_injection(path, text, lines):
     # subprocess or its functions. A docstring or a message that shows a call makes none.
     strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
     for m in _shell_calls(text):
-        line = text.count("\n", 0, m.start()) + 1
+        line = _line(text, m.start())
         src = lines[line - 1]
-        if any(a <= m.start() < b for a, b in strings) or ignored(src, info.rule_id) or src.lstrip().startswith(("#", "//")):
+        if _within(strings, m.start()) or ignored(src, info.rule_id) or src.lstrip().startswith(("#", "//")):
             continue
         f = make(info, path, line)
         if m.lastgroup == "run":
-            flag = re.search(r"\bshell\s*=\s*True\b", _bracketed(text, m.start(), "(", ")"))
+            flag = re.search(r"\bshell\s*=\s*True\b", _bracketed(text, m.start(), "("))
             if not flag:
                 continue
-            last = text.count("\n", 0, m.start() + flag.start()) + 1
+            last = _line(text, m.start() + flag.start())
             f.end_line = last if last > line else None
         yield f
     if not path.endswith((".py", ".pyi", ".go")):
@@ -190,7 +192,7 @@ def dynamic_exec(path, text, lines):
             continue
         offset = starts[i - 1]
         for m in pat.finditer(src):
-            if m.group(1) in own or any(a <= offset + m.start() < b for a, b in strings):
+            if m.group(1) in own or _within(strings, offset + m.start()):
                 continue
             yield make(dynamic_exec.info, path, i, "")
             break
@@ -219,13 +221,14 @@ def unsafe_deserialise(path, text, lines):
     spans = [m.start() for module, functions in PICKLES.items() for m in _calls_to(text, module, functions)]
     # These two depend on an argument, which can come after a nested call or on a later line: yaml.load(open(p), Loader=...)
     spans += [m.start() for m in _calls_to(text, "numpy", ("load",), "np")
-              if re.search(r"\ballow_pickle\s*=\s*True\b", _bracketed(text, m.start(), "(", ")"))]
+              if re.search(r"\ballow_pickle\s*=\s*True\b", _bracketed(text, m.start(), "("))]
     # ruamel.yaml's `yaml = YAML()` is safe or round-trip unless told otherwise, and its load takes no Loader
-    spans += [m.start() for m in _calls_to(text, "yaml", ("load", "load_all"))
-              if not re.search(r"SafeLoader|BaseLoader", _bracketed(text, m.start(), "(", ")")) and not RUAMEL.search(text)]
+    if not RUAMEL.search(text):
+        spans += [m.start() for m in _calls_to(text, "yaml", ("load", "load_all"))
+                  if not re.search(r"SafeLoader|BaseLoader", _bracketed(text, m.start(), "("))]
     strings = _python_strings(text)
-    spans = [pos for pos in spans if not any(a <= pos < b for a, b in strings)]
-    first = {text.count("\n", 0, pos): pos for pos in sorted(spans, reverse=True)}          # one finding for a line
+    spans = [pos for pos in spans if not _within(strings, pos)]
+    first = {_line(text, pos): pos for pos in sorted(spans, reverse=True)}          # one finding for a line
     yield from _report_spans(unsafe_deserialise.info, path, text, lines, sorted(first.values()), "")
 
 
@@ -258,8 +261,8 @@ def tls_off(path, text, lines):
     pat = re.compile(r"(?P<name>\w*verify(?:_ssl|_tls|_certs?)?)\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0|ssl\._create_unverified_context"
                      r"|InsecureSkipVerify:\s*true\b|\.InsecureSkipVerify\s*=\s*true\b|grpc\.WithInsecure\(\)")
     # skip_verify=False leaves verification on, and jwt.decode's verify is about the token (ACR-APP-008).
-    jwt = [(m.start(), m.start() + len(_bracketed(text, m.start(), "(", ")"))) for m in re.finditer(r"\bjwt\.decode\(", text)]
-    on = {text.count("\n", 0, m.start()) + 1 for m in pat.finditer(text)
+    jwt = [(m.start(), m.start() + len(_bracketed(text, m.start(), "("))) for m in re.finditer(r"\bjwt\.decode\(", text)]
+    on = {_line(text, m.start()) for m in pat.finditer(text)
           if not m.group("name") or not (NEGATED.search(m.group("name")) or any(a <= m.start() < b for a, b in jwt))}
     yield from (f for f in _code_matches(tls_off.info, path, text, lines, pat) if f.line in on)
 
@@ -284,8 +287,8 @@ def weak_hash(path, text, lines):
     if path.endswith(".go") and _is_test(path):
         return
     # Python's own way to say a digest is a cache key or a checksum, not security: hashlib.md5(data, usedforsecurity=False)
-    starts = [text.count("\n", 0, m.start()) + 1 for m in re.finditer(r"hashlib\.(?:md5|sha1)(?=\()", text)
-              if not re.search(r"\busedforsecurity\s*=\s*False\b", _bracketed(text, m.end(), "(", ")"))]
+    starts = [_line(text, m.start()) for m in re.finditer(r"hashlib\.(?:md5|sha1)(?=\()", text)
+              if not re.search(r"\busedforsecurity\s*=\s*False\b", _bracketed(text, m.end(), "("))]
     for f in _code_matches(weak_hash.info, path, text, lines, pat):
         if "hashlib." not in lines[f.line - 1] or f.line in starts:
             yield f
@@ -349,7 +352,7 @@ def weak_random(path, text, lines):
     for m in SECRET_NAME.finditer(text) if path.endswith((".py", ".pyi")) else ():
         joined = JOIN.match(text, m.end())
         if joined and not MODEL_TOKENS.fullmatch(m.group("name")):
-            call = _bracketed(text, joined.end() - 1, "(", ")")
+            call = _bracketed(text, joined.end() - 1, "(")
             drawn = found.search(call)
             if drawn and "\n" in call[:drawn.start()]:
                 yield from _report_spans(weak_random.info, path, text, lines, [m.start()], "")
@@ -369,7 +372,7 @@ MODEL_TOKENS = re.compile(r"(?i)(?!.*(?:auth|access|csrf|refresh|reset|session|b
 def _value(src: str, start: int) -> str:
     """The expression that starts at `start`, up to the comma, bracket or end of line that ends it."""
     depth, i = 0, start
-    while i < len(src):
+    while i < min(len(src), start + 2000):
         if src[i] in "\"'" and (end := _string_end(src, i)):
             i = end
             continue
@@ -447,7 +450,7 @@ def insecure_cookie(path, text, lines):
     if path.endswith(".go") and not _is_test(path):
         spans = []
         for m in re.finditer(r"\bhttp\.Cookie\{", text):
-            body = _bracketed(text, m.start(), "{", "}")
+            body = _bracketed(text, m.start(), "{")
             if not re.search(r"\bName:\s*\"[^\"]*(session|auth|token|sid|jwt)[^\"]*\"", body, re.I):
                 continue
             missing = [f for f in ("Secure", "HttpOnly") if not re.search(rf"\b{f}:\s*true\b", body)]
@@ -475,7 +478,7 @@ def regex_injection(path, text, lines):
 def django_allowed_hosts(path, text, lines):
     # the list may be typed, and is often written one host to a line
     for m in re.finditer(r"^[ \t]*ALLOWED_HOSTS[ \t]*(?::[^=\n]+)?=\s*(?=[\[(])", text, re.M):
-        listed = _bracketed(text, m.end(), text[m.end()], "])"[text[m.end()] == "("])
+        listed = _bracketed(text, m.end(), text[m.end()])
         star = re.search(r"""["']\*["']""", re.sub(r"#[^\n]*", lambda c: " " * len(c.group(0)), listed))
         if star:
             yield from _report_spans(django_allowed_hosts.info, path, text, lines, [m.end() + star.start()], "")
@@ -514,6 +517,7 @@ def ecdsa_scalar_big_int(path, text, lines):
 _is_test = is_test
 
 
+@functools.lru_cache(maxsize=2)      # several rules read the same file in turn
 def _python_strings(text: str) -> list[tuple[int, int]]:
     """Character spans of string literals (docstring examples included), or none if the file doesn't tokenize."""
     starts = [0]
@@ -527,19 +531,67 @@ def _python_strings(text: str) -> list[tuple[int, int]]:
         return []
 
 
-def _bracketed(text: str, start: int, open_: str, close: str) -> str:
-    """Text from `start` (at or before an opening bracket) through its matching close, or to the end if unbalanced. A
-    bracket inside a string is text."""
-    depth, i = 0, text.find(open_, start)
-    while 0 <= i < len(text):
-        if text[i] in "\"'" and (end := _string_end(text, i)):
-            i = end
-            continue
-        depth += {open_: 1, close: -1}.get(text[i], 0)
-        if depth == 0:
-            return text[start:i + 1]
+@functools.lru_cache(maxsize=2)
+def _line_breaks(text: str) -> list[int]:
+    return [m.start() for m in re.finditer("\n", text)]
+
+
+def _line(text: str, pos: int) -> int:
+    """The number of the line that holds `pos`."""
+    return bisect.bisect_left(_line_breaks(text), pos) + 1
+
+
+def _within(spans: list[tuple[int, int]], pos: int) -> bool:
+    """`pos` is in one of the spans, which are in order and do not overlap."""
+    i = bisect.bisect_right(spans, pos, key=lambda span: span[0])
+    return i > 0 and pos < spans[i - 1][1]
+
+
+CALL_CHARS = 10_000      # of a call, what is read
+MARK = re.compile(r"[\"'()\[\]{}]")
+CLOSES = {")": "(", "]": "[", "}": "{"}
+
+
+@functools.lru_cache(maxsize=2)
+def _structure(text: str) -> tuple[dict[int, int | None], dict[int, int]]:
+    """Where each bracket that opens in `text` closes (None if it never does), and where each string ends, both just past
+    the last character. A bracket inside a string is text. Read once for the file: a pull request can hold thousands of
+    calls that never close, and looking for the end of each from its start takes minutes."""
+    brackets: dict[int, int | None] = {}
+    strings: dict[int, int] = {}
+    opened: dict[str, list[int]] = {"(": [], "[": [], "{": []}
+    no_string = {}                                      # up to where a quote is known to open nothing
+    i = 0
+    while m := MARK.search(text, i):
+        i, char = m.start(), m.group()
+        if char in "\"'":
+            quote = char * 3 if text.startswith(char * 3, i) else char
+            end = _string_end(text, i) if i >= no_string.get(quote, 0) else None
+            if end:
+                strings[i] = i = end
+                continue
+            if i >= no_string.get(quote, 0):
+                line_end = text.find("\n", i)
+                no_string[quote] = len(text) if len(quote) == 3 or line_end < 0 else line_end
+        elif char in opened:
+            brackets[i] = None
+            opened[char].append(i)
+        elif opened[CLOSES[char]]:
+            brackets[opened[CLOSES[char]].pop()] = i + 1
         i += 1
-    return text[start:]
+    return brackets, strings
+
+
+def _bracketed(text: str, start: int, open_: str) -> str:
+    """Text from `start` (at or before an opening bracket) through its matching close, or as much as is read of a call."""
+    at = text.find(open_, start)
+    piece = text[start:start + CALL_CHARS]
+    brackets, _ = _structure(text)
+    if at in brackets:
+        return piece[:(brackets[at] or len(text)) - start]
+    # The call is inside a string, or an odd quote made it look so.
+    piece = piece[:1000]
+    return piece[:_structure.__wrapped__(piece)[0].get(at - start)]
 
 
 def _code_matches(info, path, text, lines, pattern):
@@ -549,28 +601,39 @@ def _code_matches(info, path, text, lines, pattern):
     for line in lines if strings else ():
         starts.append(starts[-1] + len(line) + 1)
     for f in line_matches(info, path, lines, pattern):
-        if not strings or not all(any(a <= starts[f.line - 1] + m.start() < b for a, b in strings)
+        if not strings or not all(_within(strings, starts[f.line - 1] + m.start())
                                   for m in pattern.finditer(lines[f.line - 1])):
             yield f
 
 
-def _own_arguments(call: str) -> str:
-    """The text of a Python call less its strings, its comments and the arguments of the calls inside it."""
-    out, depth, i = [], 0, 0
-    while i < len(call):
-        if call[i] in "\"'" and (end := _string_end(call, i)):
-            i = end
-            continue
-        if call[i] == "#":
-            i = call.find("\n", i)
-            if i < 0:
-                break
-        depth -= call[i] in ")]}"
-        if depth <= 1:
-            out.append(call[i])
-        depth += call[i] in "([{"
-        i += 1
+def _own_arguments(text: str, start: int) -> str:
+    """The text of the Python call at `start` less its strings, its comments and the arguments of the calls inside it."""
+    brackets, strings = _structure(text)
+    i = text.find("(", start)
+    end = brackets.get(i) or len(text)
+    out, i = [text[start:i + 1]], i + 1
+    while i < end:
+        m = MARK_OR_COMMENT.search(text, i, end)
+        out.append(text[i:m.start() if m else end])
+        if not m:
+            break
+        i = m.start()
+        if m.group() == "#":
+            i = text.find("\n", i, end)
+        elif i in brackets:
+            out.append(m.group())
+            i = (brackets[i] or 0) - 1                  # to its close; one that never closes takes the rest with it
+        elif i in strings:
+            i = strings[i]
+        else:
+            out.append(m.group())
+            i += 1
+        if i < 0:
+            break
     return "".join(out)
+
+
+MARK_OR_COMMENT = re.compile(r"[\"'()\[\]{}#]")
 
 
 def _calls_with(info, path, text, lines, call: str, argument: str):
@@ -578,12 +641,12 @@ def _calls_with(info, path, text, lines, call: str, argument: str):
     line of the call and after whatever nested call. A string that shows such a call makes none."""
     strings = _python_strings(text)
     for m in re.finditer(call, text):
-        line = text.count("\n", 0, m.start()) + 1
+        line = _line(text, m.start())
         src = lines[line - 1]
-        if any(a <= m.start() < b for a, b in strings) or ignored(src, info.rule_id) or src.lstrip().startswith("#"):
+        if _within(strings, m.start()) or ignored(src, info.rule_id) or src.lstrip().startswith("#"):
             continue
-        whole = _bracketed(text, m.start(), "(", ")")
-        if re.search(argument, _own_arguments(whole)):
+        if re.search(argument, _own_arguments(text, m.start())):
+            whole = _bracketed(text, m.start(), "(")
             f = make(info, path, line)
             f.end_line = line + whole.count("\n") if "\n" in whole else None
             yield f
@@ -591,7 +654,7 @@ def _calls_with(info, path, text, lines, call: str, argument: str):
 
 def _report_spans(info, path, text, lines, spans, detail):
     for pos in spans:
-        line = text.count("\n", 0, pos) + 1
+        line = _line(text, pos)
         src = lines[line - 1]
         if not ignored(src, info.rule_id) and not src.lstrip().startswith(("#", "//")):
             yield make(info, path, line, detail)
@@ -612,7 +675,7 @@ def go_http_no_timeout(path, text, lines):
     if not re.search(r"\bcontext\.With(Timeout|Deadline)\(|\.SetDeadline\(|NewRequestWithContext\(|\.WithContext\(", text):
         spans += [m.start() for m in re.finditer(r"\bhttp\.DefaultClient\.(Do|Get|Head|Post|PostForm)\(", text)]
         spans += [m.start() for m in re.finditer(r"\bhttp\.Client\{", text)
-                  if "Timeout:" not in _bracketed(text, m.start(), "{", "}")]
+                  if "Timeout:" not in _bracketed(text, m.start(), "{")]
     yield from _report_spans(go_http_no_timeout.info, path, text, lines, sorted(spans), "")
 
 
@@ -633,8 +696,8 @@ def py_http_no_timeout(path, text, lines):
     dict_ = re.search(r"\brequests\s*(?::[^=\n]+)?=(?!=)|\bfor\s[^\n]*\brequests\b[^\n]*\bin\b|\bdef\s+\w+\([^)]*\brequests\b", text) \
         and not re.search(r"^\s*(?:import\s[^\n]*|from\s[^\n]*\bimport\s[^\n]*)\brequests\b", text, re.M)
     spans = [m.start() for m in call.finditer(text)
-             if not (dict_ and m.group(1)) and not re.search(r"\btimeout\s*=", _bracketed(text, m.start(), "(", ")"))
-             and not any(a <= m.start() < b for a, b in strings)]
+             if not (dict_ and m.group(1)) and not re.search(r"\btimeout\s*=", _bracketed(text, m.start(), "("))
+             and not _within(strings, m.start())]
     yield from _report_spans(py_http_no_timeout.info, path, text, lines, spans, "")
 
 
@@ -654,9 +717,9 @@ def archive_extract_unfiltered(path, text, lines):
     strings = _python_strings(text)
     spans = []
     for m in call.finditer(text):
-        if any(a <= m.start() < b for a, b in strings):
+        if _within(strings, m.start()):
             continue
-        args = _bracketed(text, m.start(), "(", ")")
+        args = _bracketed(text, m.start(), "(")
         if re.search(r"\bfilter\s*=", args):
             continue
         # a member path checked against the target directory on the lines just above counts as filtered
@@ -691,7 +754,7 @@ def go_server_no_timeouts(path, text, lines):
         return
     spans = [m.start() for m in re.finditer(r"\bhttp\.ListenAndServe(TLS)?\(", text)]
     spans += [m.start() for m in re.finditer(r"\bhttp\.Server\{", text)
-              if not re.search(r"\b(ReadHeaderTimeout|ReadTimeout):", _bracketed(text, m.start(), "{", "}"))]
+              if not re.search(r"\b(ReadHeaderTimeout|ReadTimeout):", _bracketed(text, m.start(), "{"))]
     yield from _report_spans(go_server_no_timeouts.info, path, text, lines, sorted(spans), "")
 
 
@@ -713,13 +776,13 @@ def world_writable_mode(path, text, lines):
     strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
     reported = set()
     for m in call.finditer(text):
-        i = text.count("\n", 0, m.start()) + 1
+        i = _line(text, m.start())
         line = lines[i - 1]
-        if i in reported or any(a <= m.start() < b for a, b in strings):
+        if i in reported or _within(strings, m.start()):
             continue
         if ignored(line, world_writable_mode.info.rule_id) or line.lstrip().startswith(("#", "//")):
             continue
-        whole = _bracketed(text, m.start(), "(", ")")
+        whole = _bracketed(text, m.start(), "(")
         code = re.sub(r"//[^\n]*|\"(?:[^\"\\\n]|\\.)*\"" if path.endswith(".go") else r"#[^\n]*|'[^'\n]*'|\"[^\"\n]*\"", "", whole)
         # masked by the umask, or a mask itself: 0o666 & ~umask asks for the default, st_mode & 0o777 copies a file's mode
         if re.search(r"0o?[0-7]{3,4}\s*&|&\s*0o?[0-7]{3,4}\b", code):

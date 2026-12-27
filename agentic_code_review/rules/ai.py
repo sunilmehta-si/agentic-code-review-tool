@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
-from .app import _bracketed, _python_strings, _report_spans, _string_end
+from .app import _bracketed, _line, _python_strings, _report_spans, _string_end, _within
 from .base import is_test, line_matches, make, rule
 
 AI = ["ai-code"]
@@ -27,7 +27,7 @@ def prompt_injection(path, text, lines):
     reported = set()
     for m in SYSTEM_PROMPT_AT.finditer(text):
         at = _takes_a_value(text, m.end(), template_only=bool(m.group("js")), bracketed="(" in m.group(0))
-        line = text.count("\n", 0, m.start()) + 1
+        line = _line(text, m.start())
         # the prompt opens a string of its own; one that began earlier is a docstring or a message showing the code
         if at is None or line in reported or any(a < m.end() < b for a, b in strings):
             continue
@@ -35,7 +35,7 @@ def prompt_injection(path, text, lines):
             continue
         reported.add(line)
         f = make(info, path, line)
-        last = text.count("\n", 0, at) + 1
+        last = _line(text, at)
         f.end_line = last if last > line else None
         yield f
 
@@ -103,11 +103,11 @@ def model_supply_chain(path, text, lines):
     yield from line_matches(info, path, lines, remote)
     strings = _python_strings(text) if path.endswith(".py") else []
     for m in re.finditer(r"\b(torch)\.load\(|\.from_pretrained\(", text):
-        if any(a <= m.start() < b for a, b in strings):
+        if _within(strings, m.start()):
             continue                                       # a docstring that mentions the call
         # the whole call: the argument can follow a nested call, torch.load(os.path.join(d, f), weights_only=True), or sit
         # on a later line
-        args = _bracketed(text, m.start(), "(", ")")
+        args = _bracketed(text, m.start(), "(")
         if m.group(1):
             if not re.search(r"\bweights_only\s*=\s*True\b", args):
                 yield from _report_spans(info, path, text, lines, [m.start()], "")
@@ -133,11 +133,11 @@ def unbounded(path, text, lines):
     strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
     reported = set()
     for m in call.finditer(text):
-        if any(a <= m.start() < b for a, b in strings):
+        if _within(strings, m.start()):
             continue                                       # a docstring that shows the call
         # at most 40 lines: a lone bracket in a prompt's text leaves the call without an end
-        args = "\n".join(_bracketed(text, m.end() - 1, "(", ")").split("\n")[:40])
-        line = text.count("\n", 0, m.start()) + 1
+        args = "\n".join(_bracketed(text, m.end() - 1, "(").split("\n")[:40])
+        line = _line(text, m.start())
         # A call that forwards **kwargs may carry the limit inside them; don't guess.
         if not limit.search(args) and "**" not in args and line not in reported:
             reported.add(line)
@@ -174,7 +174,7 @@ def prompt_logging(path, text, lines):
     logged = re.compile(r"\b(\w+_)?(prompt|messages|completion|llm_response|model_output)\b(?!\.(usage|id|model|created)\b|\(|\s*=[^=])")
     for f in line_matches(prompt_logging.info, path, lines, call):
         code = _without_text(lines[f.line - 1])
-        if any(logged.search(size.sub("", _bracketed(code, m.start(), "(", ")"))) for m in call.finditer(code)):
+        if any(logged.search(size.sub("", _bracketed(code, m.start(), "("))) for m in call.finditer(code)):
             yield f
 
 
@@ -262,12 +262,12 @@ def public_demo(path, text, lines):
     strings = _python_strings(text) if launches else []
     for m in launches:
         # the whole call: gradio's options are mostly written one to a line, some of them commented out
-        args = re.sub(r"(?m)^[ \t]*#.*$", lambda c: " " * len(c.group()), _bracketed(text, m.start(), "(", ")"))
+        args = re.sub(r"(?m)^[ \t]*#.*$", lambda c: " " * len(c.group()), _bracketed(text, m.start(), "("))
         share = re.search(r"\bshare\s*=\s*True\b", args)
-        if not share or any(a <= m.start() < b for a, b in strings):
+        if not share or _within(strings, m.start()):
             continue
         for f in _report_spans(public_demo.info, path, text, lines, [m.start()], ""):
-            last = text.count("\n", 0, m.start() + share.start()) + 1
+            last = _line(text, m.start() + share.start())
             f.end_line = last if last > f.line else None
             if re.search(r"\bauth\s*=(?!\s*None\b)", args):
                 f.severity, f.detail = Severity.LOW, "The link is public but protected by auth=; check the credentials are not hardcoded."
