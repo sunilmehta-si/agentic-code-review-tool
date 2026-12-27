@@ -36,7 +36,9 @@ RULES: list[tuple[str, re.Pattern[str]]] = [
     (
         "hardcoded-credential",
         re.compile(
-            r"(?i)[a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[a-z0-9_.-]*"
+            # What comes before the word is not needed, and what follows it is bounded: each start would otherwise read
+            # to the end of a long line without a space again.
+            r"(?i)(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[a-z0-9_.-]{0,80}"
             r"\s*[:=]\s*['\"]([^'\"\s]{12,})['\"]"
         ),
     ),

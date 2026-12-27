@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -94,6 +95,12 @@ class LinesThatHoldACredential(unittest.TestCase):
         line = 'pass' + 'word="changeme-please", api_' + 'key="' + "Zx81kQ0pLm42" + '"'
         self.assertEqual(check_secrets.scan_line(line), ["hardcoded-credential"])
         self.assertEqual(check_secrets.scan_line(line.replace("Zx81kQ0pLm42", "your-key-here")), [])
+
+    def test_a_long_line_takes_no_time_to_speak_of(self):
+        for word in ("a", "a.b-", "token"):                 # a minified bundle, an SVG path, a word list
+            started = time.monotonic()
+            self.assertEqual(check_secrets.scan_line(word * (60000 // len(word))), [])
+            self.assertLess(time.monotonic() - started, 3, word)
 
 
 class FilesThatMustNotBeCommitted(InARepository):
