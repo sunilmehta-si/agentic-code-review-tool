@@ -695,8 +695,8 @@ def world_writable_mode(path, text, lines):
     if _is_test(path):
         return
     # any call with a mode that is octal 777, 666 or ends in 7 or 6 for others: chmod, mkdir, open, WriteFile, MkdirAll. The
-    # mode comes last, often after a nested call (filepath.Join(dir, "x")) or on a line of its own.
-    call = re.compile(r"\b(os\.(chmod|mkdir|makedirs|open|fchmod|mkfifo|mknod|umask)|os\.(Chmod|Mkdir|MkdirAll|WriteFile|OpenFile)|"
+    # mode comes last, often after a nested call (filepath.Join(dir, "x")) or on a line of its own. Not umask: its bits are the ones taken away, and 0o177 leaves a file to its owner alone.
+    call = re.compile(r"\b(os\.(chmod|mkdir|makedirs|open|fchmod|mkfifo|mknod)|os\.(Chmod|Mkdir|MkdirAll|WriteFile|OpenFile)|"
                       r"ioutil\.WriteFile)\(|\.(chmod|mkdir|touch)\(")
     # a leading 0 in Go, 0o in Python; the last digit is "others", so any mode ending in 6 or 7 is world-writable
     strict = re.compile(r"\b0o?[0-7]{0,2}[67]\b(?![.\d])")

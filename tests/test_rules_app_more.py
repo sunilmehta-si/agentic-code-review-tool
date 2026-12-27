@@ -354,3 +354,7 @@ class WorldWritableModes(unittest.TestCase):
     def test_a_mode_copied_from_another_file(self):
         self.assertEqual(self.found("tmp.chmod(target.stat().st_mode & 0o777)\n"), [])
         self.assertEqual(self.found("os.chmod(tmp, os.stat(target).st_mode | 0o666)\n"), [(1, None)])
+
+    def test_a_umask_takes_the_bits_away(self):
+        self.assertEqual(self.found("old = os.umask(0o177)\n"), [])
+        self.assertEqual(self.found("os.umask(0o177); os.chmod(sock, 0o777)\n"), [(1, None)])
