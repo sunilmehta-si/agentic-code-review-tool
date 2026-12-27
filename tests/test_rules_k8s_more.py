@@ -337,6 +337,14 @@ class PodLevelResources(unittest.TestCase):
             self.assertEqual(found(resources), [6, 8], resources)
 
 
+class WindowsPods(unittest.TestCase):
+    def test_linux_capabilities_are_not_asked_of_a_windows_pod(self):
+        pod = "apiVersion: v1\nkind: Pod\nspec:\n  os: {name: %s}\n  containers:\n  - name: a\n    image: a:1\n"
+        self.assertNotIn("ACR-K8S-021", ids("pod.yaml", pod % "windows", K8S))
+        self.assertIn("ACR-K8S-009", ids("pod.yaml", pod % "windows", K8S))       # runAsNonRoot holds there too
+        self.assertIn("ACR-K8S-021", ids("pod.yaml", pod % "linux", K8S))
+
+
 class ObjectsInsideAList(unittest.TestCase):
     """kubectl apply creates every item of a `kind: List`, the form kubectl get -o yaml writes."""
     HEAD = "apiVersion: v1\nkind: List\nitems:\n"

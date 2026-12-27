@@ -471,6 +471,10 @@ def restricted_profile_gaps(path, text, lines):
     info = restricted_profile_gaps.info
     for doc in _workloads(text):
         spec = _pod_spec(doc)
+        # Neither field exists on Windows: the API server refuses a pod with os.name windows that sets them, and the
+        # restricted profile does not ask for them there.
+        if _map(spec.get("os")).get("name") == "windows":
+            continue
         for c in _containers(spec, init=True):
             sc = _map(c.get("securityContext"))
             drops = [str(x).upper() for x in _seq(_map(sc.get("capabilities")).get("drop"))]
