@@ -243,8 +243,14 @@ def agent_permissions_off(path, text, lines):
           "--revision <commit> so the code you reviewed is the code that runs.",
       references=[OWASP_LLM, "https://huggingface.co/docs/transformers/models#custom-models"])
 def server_remote_code(path, text, lines):
-    pat = re.compile(r"--trust-remote-code\b|\bTRUST_REMOTE_CODE\s*[:=]\s*['\"]?(true|1)\b", re.I)
+    # --trust-remote-code=false is the option turned off
+    pat = re.compile(r"--trust-remote-code\b(?!=['\"]?(false|0)\b)|\bTRUST_REMOTE_CODE\s*[:=]\s*['\"]?(true|1)\b"
+                     r"|name\s*:\s*['\"]?TRUST_REMOTE_CODE['\"]?\s*,\s*value\s*:\s*['\"]?(true|1)\b", re.I)
     yield from line_matches(server_remote_code.info, path, lines, pat)
+    for i, line in enumerate(lines[:-1], start=1):      # Kubernetes env: value on the next line
+        if re.match(r"""^\s*-?\s*name\s*:\s*['"]?TRUST_REMOTE_CODE['"]?\s*$""", line) and \
+                re.match(r"""(?i)^\s*value\s*:\s*['"]?(true|1)['"]?\s*(#.*)?$""", lines[i]):
+            yield make(server_remote_code.info, path, i + 1)
 
 
 @rule("ACR-AI-013", "Model demo published on a public share link", Severity.MEDIUM, "ai-security", ["lang:python"],

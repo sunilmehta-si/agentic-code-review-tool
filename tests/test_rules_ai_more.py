@@ -23,6 +23,22 @@ class CallsWithoutAnOutputLimit(unittest.TestCase):
         self.assertEqual(self.lines("resp = client.messages.create(\n    messages=build(x),\n    max_tokens=500)\n"), [])
 
 
+class ServerRemoteCode(unittest.TestCase):
+    def lines(self, *env):
+        src = "kind: Deployment\nspec:\n  containers:\n    - image: tgi:3.3.7\n" + "".join(f"      {e}\n" for e in env)
+        return [f.line for f in run_rules("d.yaml", src, {"kubernetes"}) if f.rule_id == "ACR-AI-012"]
+
+    def test_the_variable_in_a_pods_env(self):
+        self.assertEqual(self.lines("env:", "  - name: TRUST_REMOTE_CODE", '    value: "true"'), [7])
+        self.assertEqual(self.lines('env: [{name: TRUST_REMOTE_CODE, value: "true"}]'), [5])
+        self.assertEqual(self.lines("env:", "  - name: TRUST_REMOTE_CODE", '    value: "false"', "  - name: DEBUG", '    value: "true"'), [])
+
+    def test_the_option_turned_off(self):
+        self.assertEqual(self.lines('args: ["--trust-remote-code=false"]'), [])
+        self.assertEqual(self.lines('args: ["--trust-remote-code", "--port=80"]'), [5])
+        self.assertEqual(self.lines('args: ["--trust-remote-code=true"]'), [5])
+
+
 class PublicDemoLinks(unittest.TestCase):
     def found(self, src):
         return [(f.line, f.end_line, f.severity.label()) for f in run_rules("demo.py", src, {"app", "lang:python"})
