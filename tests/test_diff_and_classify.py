@@ -51,6 +51,12 @@ class ClassifyTests(unittest.TestCase):
         for path in ("rules/dockerfile.py", "docs/dockerfile.md", "makefile.md"):
             self.assertEqual(kinds(path, "") & {"dockerfile", "shell"}, set(), path)
 
+    def test_the_files_beside_a_skill_wherever_the_skills_folder_is(self):
+        for path in ("skills/pdf/reference.md", "plugins/a/skills/pdf/reference.md", ".claude/skills/pdf/SKILL.md"):
+            self.assertIn("agent-skill", kinds(path, ""), path)
+        for path in ("docs/skills.md", "myskills/pdf/reference.md", "skills/pdf/run.txt"):
+            self.assertNotIn("agent-skill", kinds(path, ""), path)
+
 
 class HelmTemplateTests(unittest.TestCase):
     ROLE = ("apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: NAME\nrules:\n"

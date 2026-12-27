@@ -50,7 +50,7 @@ def kinds(path: str, text: str) -> set[str]:
         out.add("agent-plugin")
     if _is_agent_instructions(lower):
         out.add("agent-instructions")
-    if lower.endswith("skill.md") or "/skills/" in lower and p.suffix == ".md":
+    if lower.endswith("skill.md") or "/skills/" in "/" + lower and p.suffix == ".md":
         out.add("agent-skill")
     lang = APP_EXT.get(p.suffix)
     if lang:
