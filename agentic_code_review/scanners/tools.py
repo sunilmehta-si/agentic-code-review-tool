@@ -70,7 +70,7 @@ def _loads(raw: str):
 
 def _rel(root: Path, p: str) -> str:
     p = p.lstrip("/") if not Path(p).is_absolute() or not str(p).startswith(str(root)) else str(Path(p).relative_to(root))
-    return p.replace("\\", "/")
+    return p.replace("\\", "/").removeprefix("./")
 
 
 def _line_of(root: Path, rel: str, needle: str) -> int:
@@ -90,6 +90,12 @@ def _line_of(root: Path, rel: str, needle: str) -> int:
     return 1
 
 
+def _named(files: list[str]) -> list[str]:
+    """File names as a scanner's arguments. The change under review names its files, and one called `--exclude=*.py` or
+    `-c.yaml` would be read as an option, which can switch the scanner off for the rest."""
+    return [f"./{f}" if f.startswith("-") else f for f in files]
+
+
 # --- gitleaks -------------------------------------------------------------------------
 def run_gitleaks(root: Path, files: list[str]) -> list[Finding]:
     data = _loads(_exec(["gitleaks", "dir", ".", "--report-format", "json", "--report-path", "-", "--redact", "--no-banner",
@@ -104,7 +110,7 @@ def run_gitleaks(root: Path, files: list[str]) -> list[Finding]:
 # --- semgrep --------------------------------------------------------------------------
 def run_semgrep(root: Path, files: list[str]) -> list[Finding]:
     config = os.environ.get("ACR_SEMGREP_CONFIG", "p/default")
-    data = _loads(_exec(["semgrep", "scan", "--config", config, "--json", "--quiet", "--metrics=off", *files], root)) or {}
+    data = _loads(_exec(["semgrep", "scan", "--config", config, "--json", "--quiet", "--metrics=off", *_named(files)], root)) or {}
     if isinstance(data, dict) and not data.get("results"):  # a bad config or an unreachable registry is reported in the JSON
         failed = [e for e in data.get("errors") or [] if isinstance(e, dict) and e.get("level") == "error"]
         if failed:
@@ -147,7 +153,7 @@ def run_trivy(root: Path, files: list[str]) -> list[Finding]:
 # --- checkov --------------------------------------------------------------------------
 def run_checkov(root: Path, files: list[str]) -> list[Finding]:
     args = ["checkov", "--output", "json", "--quiet", "--compact"]
-    for f in files:
+    for f in _named(files):
         args += ["-f", f]
     data = _loads(_exec(args, root))
     reports = data if isinstance(data, list) else [data] if isinstance(data, dict) else []
@@ -164,7 +170,7 @@ def run_checkov(root: Path, files: list[str]) -> list[Finding]:
 
 # --- hadolint -------------------------------------------------------------------------
 def run_hadolint(root: Path, files: list[str]) -> list[Finding]:
-    data = _loads(_exec(["hadolint", "--format", "json", "--no-fail", *files], root)) or []
+    data = _loads(_exec(["hadolint", "--format", "json", "--no-fail", *_named(files)], root)) or []
     return [Finding(rule_id=f"hadolint:{d.get('code')}", title=(d.get("message") or "")[:160],
                     severity=Severity.parse(d.get("level"), Severity.LOW), path=_rel(root, d.get("file", "")),
                     line=int(d.get("line") or 1), tool="hadolint", category="container")
@@ -173,7 +179,7 @@ def run_hadolint(root: Path, files: list[str]) -> list[Finding]:
 
 # --- actionlint -----------------------------------------------------------------------
 def run_actionlint(root: Path, files: list[str]) -> list[Finding]:
-    data = _loads(_exec(["actionlint", "-format", "{{json .}}", "-no-color", *files], root)) or []
+    data = _loads(_exec(["actionlint", "-format", "{{json .}}", "-no-color", *_named(files)], root)) or []
     return [Finding(rule_id=f"actionlint:{d.get('kind', 'lint')}", title=(d.get("message") or "")[:160],
                     severity=Severity.HIGH if d.get("kind") in ("expression", "credentials", "permissions") and "injection" in (d.get("message") or "").lower()
                     else Severity.LOW,
@@ -183,7 +189,7 @@ def run_actionlint(root: Path, files: list[str]) -> list[Finding]:
 
 # --- kube-linter ----------------------------------------------------------------------
 def run_kube_linter(root: Path, files: list[str]) -> list[Finding]:
-    data = _loads(_exec(["kube-linter", "lint", "--format", "json", *files], root)) or {}
+    data = _loads(_exec(["kube-linter", "lint", "--format", "json", *_named(files)], root)) or {}
     out = []
     for r in data.get("Reports") or [] if isinstance(data, dict) else []:
         obj = r.get("Object") or {}

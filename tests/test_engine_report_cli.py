@@ -163,6 +163,28 @@ class ScannerLineTests(unittest.TestCase):
             self.assertEqual(_line_of(root, name, needle), want, name)
 
 
+class ScannerFileNameTests(unittest.TestCase):
+    def test_a_file_named_like_an_option_is_still_a_file(self):
+        seen = []
+
+        def fake(cmd, cwd):
+            seen.append(cmd)
+            return ""
+        with mock.patch.object(tools, "_exec", fake):
+            for run in (tools.run_semgrep, tools.run_checkov, tools.run_hadolint, tools.run_actionlint, tools.run_kube_linter):
+                run(tools.Path("."), ["--exclude=*.py", "a.py"])
+        for cmd in seen:
+            self.assertIn("./--exclude=*.py", cmd)
+            self.assertNotIn("--exclude=*.py", cmd)
+            self.assertIn("a.py", cmd)
+        self.assertEqual(len(seen), 5)
+
+    def test_its_findings_are_on_the_file_under_review(self):
+        found = json.dumps([{"code": "DL3007", "file": "./--Dockerfile", "line": 1, "level": "warning", "message": "latest"}])
+        with mock.patch.object(tools, "_exec", return_value=found):
+            self.assertEqual(tools.run_hadolint(tools.Path("."), ["--Dockerfile"])[0].path, "--Dockerfile")
+
+
 class GitHubAnnotationTests(unittest.TestCase):
     def test_annotations_are_escaped_and_levelled(self):
         from agentic_code_review.engine import ReviewResult
