@@ -458,9 +458,13 @@ def _python_strings(text: str) -> list[tuple[int, int]]:
 
 
 def _bracketed(text: str, start: int, open_: str, close: str) -> str:
-    """Text from `start` (at or before an opening bracket) through its matching close, or to the end if unbalanced."""
+    """Text from `start` (at or before an opening bracket) through its matching close, or to the end if unbalanced. A
+    bracket inside a string is text."""
     depth, i = 0, text.find(open_, start)
     while 0 <= i < len(text):
+        if text[i] in "\"'" and (end := _string_end(text, i)):
+            i = end
+            continue
         depth += {open_: 1, close: -1}.get(text[i], 0)
         if depth == 0:
             return text[start:i + 1]

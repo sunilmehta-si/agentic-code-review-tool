@@ -177,3 +177,20 @@ class HashDeclaredNotForSecurity(unittest.TestCase):
         self.assertEqual(self.found("sig = hashlib.md5(pw, usedforsecurity=True).hexdigest()\n"), [1])
         self.assertEqual(self.found("a = hashlib.sha1(x)\nb = hashlib.md5(y, usedforsecurity=False)\n"), [1])
         self.assertEqual(self.found("a = hashlib.md5(x); b = other(y, usedforsecurity=False)\n"), [1])
+
+
+class BracketsInsideStrings(unittest.TestCase):
+    def found(self, src, rule_id, path="job.py", kind="lang:python"):
+        return [f.line for f in run_rules(path, src, {"app", kind}) if f.rule_id == rule_id]
+
+    def test_a_bracket_in_an_argument_does_not_end_the_call(self):
+        self.assertEqual(self.found("import subprocess\nsubprocess.run(\"grep -c ')' \" + name, shell=True)\n", "ACR-APP-002"), [2])
+        self.assertEqual(self.found("arr = np.load('a)b.npy', allow_pickle=True)\n", "ACR-APP-004"), [1])
+        self.assertEqual(self.found("requests.get('https://example.com/a)b', timeout=5)\n", "ACR-APP-021"), [])
+        self.assertEqual(self.found('c := http.Client{Transport: t, Name: "}", Timeout: time.Second}\n', "ACR-APP-020", "c.go", "lang:go"), [])
+
+    def test_a_bracket_in_an_argument_does_not_take_in_the_next_call(self):
+        src = "a = requests.get('https://example.com/(a')\nb = requests.get(url, timeout=5)\n"
+        self.assertEqual(self.found(src, "ACR-APP-021"), [1])
+        # an apostrophe in a comment opens no string
+        self.assertEqual(self.found("requests.get(\n    url,  # don't wait\n    timeout=5,\n)\nx = 'a'\n", "ACR-APP-021"), [])
