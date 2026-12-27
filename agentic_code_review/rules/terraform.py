@@ -307,11 +307,19 @@ def module_pin(path, text, lines):
             yield make(info, path, start, f"Module source '{s}' is not pinned.")
 
 
+# Resources that take deletion_protection = false and hold no data of their own: Google's provider turns the protection on
+# by default, so every cluster, service, job and VM that Terraform may replace has to say false.
+NO_DATA = re.compile(r'resource\s+"google_(container_cluster|cloud_run_v2_\w+|compute_(region_)?instance\w*|workflows_workflow|project|folder)"')
+
+
 @rule("ACR-TF-007", "Database can be destroyed without protection or a final backup", Severity.MEDIUM, "iac", TF,
       fix="Set deletion_protection = true and keep a final snapshot (skip_final_snapshot = false) on stateful data stores.")
 def db_protection(path, text, lines):
     pat = re.compile(r"\bdeletion_protection(_enabled)?\s*=\s*false|\bskip_final_snapshot\s*=\s*true|\bprevent_destroy\s*=\s*false")
-    yield from _settings(db_protection.info, path, lines, pat)
+    compute = [(start, end) for start, end, header in _blocks(lines) if NO_DATA.match(header)]
+    for f in _settings(db_protection.info, path, lines, pat):
+        if not any(start <= f.line <= end for start, end in compute):
+            yield f
 
 
 @rule("ACR-TF-008", "Instance metadata reachable without session tokens (credential theft via SSRF)", Severity.MEDIUM, "iac", TF,

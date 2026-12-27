@@ -134,6 +134,17 @@ class ClusterEndpoint(unittest.TestCase):
             self.assertEqual(self.lines(aks(ranges)), [2], ranges)
 
 
+class DeletionProtection(unittest.TestCase):
+    def lines(self, kind):
+        return [line for line, _ in found(f'resource "{kind}" "x" {{\n  name = "x"\n  deletion_protection = false\n}}\n', "ACR-TF-007")]
+
+    def test_a_cluster_a_service_or_a_vm_is_not_a_database(self):
+        for kind in ("google_container_cluster", "google_cloud_run_v2_service", "google_cloud_run_v2_job", "google_compute_instance"):
+            self.assertEqual(self.lines(kind), [], kind)
+        for kind in ("google_sql_database_instance", "google_spanner_database", "google_bigquery_table", "aws_db_instance"):
+            self.assertEqual(self.lines(kind), [3], kind)
+
+
 class ModulePins(unittest.TestCase):
     def module(self, body):
         return [line for line, _ in found('module "net" {\n' + body + '}\n', "ACR-TF-006")]
