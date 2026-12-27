@@ -401,8 +401,9 @@ def docker_action_pin(path, text, lines):
             yield f
 
 
-# Hosts a workflow legitimately talks to with its own token; anything else receiving a secret is exfiltration.
-GITHUB_HOSTS = re.compile(r"https?://([\w.-]+\.)?(github\.com|githubusercontent\.com|githubassets\.com|github\.io|ghcr\.io|pkg\.github\.com|npm\.pkg\.github\.com)(/|\s|$|\")")
+# Hosts a workflow legitimately talks to with its own token, and the machine it runs on (a service the job started);
+# anything else receiving a secret is exfiltration.
+OWN_HOSTS = re.compile(r"https?://(localhost|127\.0\.0\.1|\[::1\])([:/?#]|$)|https?://([\w.-]+\.)?(github\.com|githubusercontent\.com|githubassets\.com|github\.io|ghcr\.io|pkg\.github\.com|npm\.pkg\.github\.com)(/|\s|$|\")")
 NETWORK_CMD = re.compile(r"\b(curl|wget|nc|ncat|socat|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b", re.I)
 SECRET_REF = re.compile(r"\$\{\{\s*secrets\.|\$\{?(GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN)\b", re.I)
 # env, printenv or set as a command of its own, its output piped (through sort or grep, say) into one of these. With
@@ -424,8 +425,9 @@ def secret_exfil(path, text, lines):
         if ENV_DUMP.search(command):
             f = make(info, path, start, "The step dumps its environment, secrets included, into a network command or an encoder.")
         elif NETWORK_CMD.search(command) and SECRET_REF.search(command):
-            urls = re.findall(r"https?://[^\s\"\'\)]+", command)
-            external = [u for u in urls if not GITHUB_HOSTS.match(u)]
+            urls = re.findall(r"https?://[^\s\"\'\)]+", re.sub(r"\$\{\{.*?\}\}", "***", command))
+            # The host is what follows user:password@.
+            external = [u for u in urls if not OWN_HOSTS.match(re.sub(r"(://)[^/?#\\]*@", r"\1", u))]
             if not external and (urls or GITHUB_URL_VAR.search(command)):
                 continue
             f = make(info, path, start, f"A secret is sent to {public_url(external[0]) if external else 'a host named outside the script'}.")
