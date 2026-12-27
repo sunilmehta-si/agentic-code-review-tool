@@ -260,7 +260,8 @@ def _at_item(node, key, value) -> int:
 
 @functools.lru_cache(maxsize=2)      # every structural rule reads the same file in turn
 def _load(text: str) -> list[dict] | None:
-    """The mappings among a file's YAML documents, or None when it cannot be parsed (a template) or PyYAML is absent."""
+    """The mappings among a file's YAML documents, or None when it cannot be parsed (a template) or PyYAML is absent. What
+    a `kind: List` holds (kubectl get -o yaml writes one) follows it, since kubectl apply creates each of its items."""
     try:
         import yaml  # optional dependency
     except ImportError:
@@ -274,7 +275,8 @@ def _load(text: str) -> list[dict] | None:
     Loader.add_constructor("tag:yaml.org,2002:map", _construct_mapping)
     Loader.add_constructor("tag:yaml.org,2002:seq", _construct_sequence)
     try:
-        return [d for d in yaml.load_all(text, Loader) if isinstance(d, dict)]  # noqa: S506 (a SafeLoader)
+        docs = [d for d in yaml.load_all(text, Loader) if isinstance(d, dict)]  # noqa: S506 (a SafeLoader)
+        return [d for doc in docs for d in [doc, *(filter(_map, _seq(doc.get("items"))) if doc.get("kind") == "List" else ())]]
     except (yaml.YAMLError, ValueError, RecursionError):
         return None
 

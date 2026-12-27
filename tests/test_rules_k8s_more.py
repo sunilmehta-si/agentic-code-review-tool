@@ -291,6 +291,28 @@ class ImagePinTests(unittest.TestCase):
         self.assertEqual([line for line, _ in self.found(policy + "---\n" + pod)], [13])
 
 
+class ObjectsInsideAList(unittest.TestCase):
+    """kubectl apply creates every item of a `kind: List`, the form kubectl get -o yaml writes."""
+    HEAD = "apiVersion: v1\nkind: List\nitems:\n"
+
+    def found(self, src):
+        return {(f.rule_id, f.line) for f in run_rules("all.yaml", self.HEAD + src, K8S)}
+
+    def test_each_item_is_read_at_its_own_line(self):
+        found = self.found("- apiVersion: apps/v1\n  kind: Deployment\n  metadata:\n    name: web\n  spec:\n    template:\n      spec:\n"
+                           "        containers:\n        - name: web\n          image: web:1.2\n          ports:\n          - hostPort: 80\n"
+                           "- apiVersion: v1\n  kind: Secret\n  metadata:\n    name: db\n  stringData:\n    password: hunter2hunter2\n"
+                           "- apiVersion: rbac.authorization.k8s.io/v1\n  kind: ClusterRole\n  metadata:\n    name: all\n  rules:\n"
+                           "  - verbs: ['*']\n    resources: ['*']\n    apiGroups: ['*']\n")
+        for want in (("ACR-K8S-007", 12), ("ACR-K8S-009", 12), ("ACR-K8S-013", 15), ("ACR-K8S-011", 20), ("ACR-K8S-010", 27)):
+            self.assertIn(want, found)
+
+    def test_a_list_of_nothing_or_of_harmless_objects_is_quiet(self):
+        for items in ("- oops\n-\n", "- apiVersion: v1\n  kind: ConfigMap\n  data:\n    a: b\n"):
+            self.assertEqual(self.found(items), set(), items)
+        self.assertEqual(run_rules("all.yaml", "apiVersion: v1\nkind: List\nitems: oops\n", K8S), [])
+
+
 class ExposedServiceSourceRanges(unittest.TestCase):
     def test_a_range_that_admits_everyone_restricts_nobody(self):
         def svc(ranges):
