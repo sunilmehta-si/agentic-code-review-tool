@@ -288,6 +288,13 @@ class CommittedSecretValues(unittest.TestCase):
             self.assertEqual(script(f"psql postgres://app:{password}@db:5432/app"), [], password)
         self.assertEqual(script("psql postgres://app:$PGPASSWORD@db/app", real), ["ACR-K8S-018"])
 
+    def test_where_a_credential_is_kept_is_not_the_credential(self):
+        for value in ("/var/secrets/google/key.json", "/var/run/secrets/tokens/vault-token", "/etc/ssl/App/Client.key",
+                      "file:///run/secrets/db", "https://login.example.com/oauth2/token"):
+            self.assertEqual(self.found("ConfigMap", "data", value), [], value)
+        for value in ("/9fK2" + "xQ7+bR4/tLm8Wz1", "/hG7Kq2Lp" + "9Xv4Tz8Bn3", "https://app:hunter2" + "hunter2@example.com/token"):
+            self.assertEqual(self.found("ConfigMap", "data", value), ["ACR-K8S-018"], value)
+
 
 class ImagePinTests(unittest.TestCase):
     def found(self, src):

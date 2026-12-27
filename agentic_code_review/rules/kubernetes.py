@@ -561,6 +561,11 @@ def _url_credential(value: str) -> bool:
     return any(_literal(m.group(0)) and not VARIABLE.fullmatch(m.group(1)) for m in CREDENTIAL_URL.finditer(value))
 
 
+# Where a credential is, not what it is: GOOGLE_APPLICATION_CREDENTIALS: /var/secrets/google/key.json, or a token endpoint.
+# A generated key can start with a slash too, and has capitals and no file extension.
+LOCATION = re.compile(r"(file://)?~?/[a-z0-9._@-]+(/[a-z0-9._@-]+)*/?|(file://)?~?/[\w.@-]+(/[\w.@-]+)*\.[A-Za-z]{2,5}|https?://\S+")
+
+
 @rule("ACR-K8S-018", "Credential stored in a ConfigMap", Severity.HIGH, "secrets", ["kubernetes"],
       fix="Move it to a Secret (ideally an ExternalSecret or SealedSecret) and reference it with secretKeyRef. ConfigMaps "
           "are readable by anyone with get on configmaps and are never encrypted at rest.",
@@ -570,7 +575,8 @@ def configmap_credentials(path, text, lines):
     for doc in _docs(text, {"ConfigMap"}):
         for key, value in _map(doc.get("data")).items():
             v = str(value or "")
-            if (CREDENTIAL_KEY.search(str(key)) and len(v) >= 8 and _literal(v)) or _url_credential(v):
+            named = CREDENTIAL_KEY.search(str(key)) and len(v) >= 8 and _literal(v) and not LOCATION.fullmatch(v.strip())
+            if named or _url_credential(v):
                 yield make(info, path, _at(doc["data"], key),
                            f"ConfigMap '{_map(doc.get('metadata')).get('name', '')}' key '{key}' holds a credential (not shown).")
 
