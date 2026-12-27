@@ -5,6 +5,8 @@ Semgrep/CodeQL when installed; these keep the review useful when they are not.
 """
 from __future__ import annotations
 
+import bisect
+import functools
 import io
 import re
 import tokenize
@@ -37,22 +39,23 @@ def sql_formatting(path, text, lines):
     reported = set()
     for m in SQL_CALL.finditer(text):
         end = _formatted_from(text, m.end())
-        line = text.count("\n", 0, m.start()) + 1
+        line = _line(text, m.start())
         src = lines[line - 1]
-        if end is None or line in reported or any(a <= m.start() < b for a, b in strings):
+        if end is None or line in reported or _within(strings, m.start()):
             continue
         if ignored(src, info.rule_id) or src.lstrip().startswith(("#", "//")):
             continue
         reported.add(line)
         f = make(info, path, line)
-        last = text.count("\n", 0, end) + 1
+        last = _line(text, end)
         f.end_line = last if last > line else None
         yield f
     yield from (f for f in line_matches(info, path, lines, sql_js) if f.line not in reported)
     yield from (f for f in line_matches(info, path, lines, sql_go) if f.line not in reported)
 
 
-SQL_CALL = re.compile(r"\.(execute|executemany|raw|query)\(\s*", re.I)
+# SQLAlchemy takes the statement wrapped: session.execute(text(f"SELECT ..."))
+SQL_CALL = re.compile(r"\.(execute|executemany|raw|query)\(\s*(?:(?:\w+\.)?text\(\s*)?", re.I)
 F_STRING = re.compile(r"""(?:[rR]?[fF]|[fF][rR])["']""")
 PLAIN_STRING = re.compile(r"""[rRbBuU]{0,2}("{3}|'{3}|"|')""")
 BETWEEN = re.compile(r"(?:\s|\\\n)*")
@@ -116,16 +119,16 @@ def shell_injection(path, text, lines):
     # subprocess or its functions. A docstring or a message that shows a call makes none.
     strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
     for m in _shell_calls(text):
-        line = text.count("\n", 0, m.start()) + 1
+        line = _line(text, m.start())
         src = lines[line - 1]
-        if any(a <= m.start() < b for a, b in strings) or ignored(src, info.rule_id) or src.lstrip().startswith(("#", "//")):
+        if _within(strings, m.start()) or ignored(src, info.rule_id) or src.lstrip().startswith(("#", "//")):
             continue
         f = make(info, path, line)
         if m.lastgroup == "run":
-            flag = re.search(r"\bshell\s*=\s*True\b", _bracketed(text, m.start(), "(", ")"))
+            flag = re.search(r"\bshell\s*=\s*True\b", _bracketed(text, m.start(), "("))
             if not flag:
                 continue
-            last = text.count("\n", 0, m.start() + flag.start()) + 1
+            last = _line(text, m.start() + flag.start())
             f.end_line = last if last > line else None
         yield f
     if not path.endswith((".py", ".pyi", ".go")):
@@ -189,7 +192,7 @@ def dynamic_exec(path, text, lines):
             continue
         offset = starts[i - 1]
         for m in pat.finditer(src):
-            if m.group(1) in own or any(a <= offset + m.start() < b for a, b in strings):
+            if m.group(1) in own or _within(strings, offset + m.start()):
                 continue
             yield make(dynamic_exec.info, path, i, "")
             break
@@ -213,22 +216,36 @@ def _rebound_builtins(text: str) -> set[str]:
           "safetensors or ONNX over pickle-based joblib/.pkl files.",
       references=["https://cwe.mitre.org/data/definitions/502.html"])
 def unsafe_deserialise(path, text, lines):
-    pat = re.compile(r"\b(pickle|cPickle|dill|shelve)\.(loads?|Unpickler)\(|\byaml\.unsafe_load\("
-                     # joblib and pandas pickles run arbitrary code on load as well
-                     r"|\bjoblib\.load\(|\b(pd|pandas)\.read_pickle\(")
-    yield from line_matches(unsafe_deserialise.info, path, lines, pat)
+    # Under whatever name the file gave the module or its functions: import pickle as pkl, from pickle import loads.
+    # joblib and pandas pickles run arbitrary code on load as well.
+    spans = [m.start() for module, functions in PICKLES.items() for m in _calls_to(text, module, functions)]
     # These two depend on an argument, which can come after a nested call or on a later line: yaml.load(open(p), Loader=...)
-    spans = []
-    for m in re.finditer(r"\byaml\.load\(|\b(np|numpy)\.load\(", text):
-        args = _bracketed(text, m.start(), "(", ")")
-        if m.group(1):
-            unsafe = re.search(r"\ballow_pickle\s*=\s*True\b", args)
-        else:
-            # ruamel.yaml's `yaml = YAML()` is safe or round-trip unless told otherwise, and its load takes no Loader
-            unsafe = not re.search(r"SafeLoader|BaseLoader", args) and not RUAMEL.search(text)
-        if unsafe:
-            spans.append(m.start())
-    yield from _report_spans(unsafe_deserialise.info, path, text, lines, spans, "")
+    spans += [m.start() for m in _calls_to(text, "numpy", ("load",), "np")
+              if re.search(r"\ballow_pickle\s*=\s*True\b", _bracketed(text, m.start(), "("))]
+    # ruamel.yaml's `yaml = YAML()` is safe or round-trip unless told otherwise, and its load takes no Loader
+    if not RUAMEL.search(text):
+        spans += [m.start() for m in _calls_to(text, "yaml", ("load", "load_all"))
+                  if not re.search(r"SafeLoader|BaseLoader", _bracketed(text, m.start(), "("))]
+    strings = _python_strings(text)
+    spans = [pos for pos in spans if not _within(strings, pos)]
+    first = {_line(text, pos): pos for pos in sorted(spans, reverse=True)}          # one finding for a line
+    yield from _report_spans(unsafe_deserialise.info, path, text, lines, sorted(first.values()), "")
+
+
+PICKLES = {"pickle": ("load", "loads", "Unpickler"), "cPickle": ("load", "loads", "Unpickler"), "_pickle": ("load", "loads", "Unpickler"),
+           "dill": ("load", "loads", "Unpickler"), "joblib": ("load",), "pandas": ("read_pickle",), "pd": ("read_pickle",),
+           "yaml": ("unsafe_load", "unsafe_load_all"), "shelve": ("open",)}       # a shelf unpickles what is read from it
+
+
+def _calls_to(text: str, module: str, functions: tuple[str, ...], *usual: str):
+    """Calls to a module's functions, by the names the file imported either under (and `usual` ones for the module)."""
+    modules, names = _imported(text, module)
+    bare = [n for n, fn in names.items() if fn in functions]
+    alt = lambda parts: "|".join(map(re.escape, sorted(parts)))   # noqa: E731
+    pattern = rf"\b(?:{alt(modules | set(usual))})\.(?:{alt(functions)})\("
+    if bare:
+        pattern += rf"|(?<![\w.])(?<!def )(?:{alt(bare)})\("
+    return re.finditer(pattern, text)
 
 
 RUAMEL = re.compile(r"""^\s*yaml\s*=\s*(\w+\.)*YAML\((?![^)\n]*["']unsafe["'])""", re.M)
@@ -240,16 +257,25 @@ def tls_off(path, text, lines):
     """Tests talk to self-signed servers of their own; verification off there is the norm, not the bug."""
     if _is_test(path):
         return
-    pat = re.compile(r"verify\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0|ssl\._create_unverified_context"
+    # requests' and httpx's verify, the Kubernetes client's verify_ssl, Elasticsearch's verify_certs
+    pat = re.compile(r"(?P<name>\w*verify(?:_ssl|_tls|_certs?)?)\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0|ssl\._create_unverified_context"
                      r"|InsecureSkipVerify:\s*true\b|\.InsecureSkipVerify\s*=\s*true\b|grpc\.WithInsecure\(\)")
-    yield from line_matches(tls_off.info, path, lines, pat)
+    # skip_verify=False leaves verification on, and jwt.decode's verify is about the token (ACR-APP-008).
+    jwt = [(m.start(), m.start() + len(_bracketed(text, m.start(), "("))) for m in re.finditer(r"\bjwt\.decode\(", text)]
+    on = {_line(text, m.start()) for m in pat.finditer(text)
+          if not m.group("name") or not (NEGATED.search(m.group("name")) or any(a <= m.start() < b for a, b in jwt))}
+    yield from (f for f in _code_matches(tls_off.info, path, text, lines, pat) if f.line in on)
+
+
+NEGATED = re.compile(r"(?i)skip|disable|insecure|bypass|without|(?:^|_)(?:no|not|dont)_")
 
 
 @rule("ACR-APP-006", "Debug mode enabled in application code", Severity.MEDIUM, "app-security", PY,
       fix="Drive debug from configuration that is off by default; never ship debug=True.")
 def debug_on(path, text, lines):
-    pat = re.compile(r"\.run\([^)]*debug\s*=\s*True|^\s*DEBUG\s*=\s*True\b")
-    yield from line_matches(debug_on.info, path, lines, pat)
+    # asyncio's debug mode logs slow callbacks; it serves nobody a debugger.
+    yield from _calls_with(debug_on.info, path, text, lines, r"(?<!\basyncio)\.run\(", r"\bdebug\s*=\s*True\b")
+    yield from _code_matches(debug_on.info, path, text, lines, re.compile(r"^\s*DEBUG\s*=\s*True\b"))
 
 
 @rule("ACR-APP-007", "Weak hash used for security", Severity.LOW, "app-security", PY + JS + GO,
@@ -261,9 +287,9 @@ def weak_hash(path, text, lines):
     if path.endswith(".go") and _is_test(path):
         return
     # Python's own way to say a digest is a cache key or a checksum, not security: hashlib.md5(data, usedforsecurity=False)
-    starts = [text.count("\n", 0, m.start()) + 1 for m in re.finditer(r"hashlib\.(?:md5|sha1)(?=\()", text)
-              if not re.search(r"\busedforsecurity\s*=\s*False\b", _bracketed(text, m.end(), "(", ")"))]
-    for f in line_matches(weak_hash.info, path, lines, pat):
+    starts = [_line(text, m.start()) for m in re.finditer(r"hashlib\.(?:md5|sha1)(?=\()", text)
+              if not re.search(r"\busedforsecurity\s*=\s*False\b", _bracketed(text, m.end(), "("))]
+    for f in _code_matches(weak_hash.info, path, text, lines, pat):
         if "hashlib." not in lines[f.line - 1] or f.line in starts:
             yield f
 
@@ -276,12 +302,14 @@ def jwt_unverified(path, text, lines):
     """Go (golang-jwt): accepting or minting alg=none tokens, through the library's unsafe none-signature escape hatch
     or its none signing method, outside a test. Parsing a token without verifying it is not reported: Argo CD does it
     seventeen times to read a verified token's own claims (expiry, subject), which is inspection, not acceptance."""
-    pat = re.compile(r"""["']verify_signature["']\s*:\s*False|["']verify_exp["']\s*:\s*False|jwt\.decode\([^)]*verify\s*=\s*False"""
-                     r"""|algorithms\s*[:=]\s*\[\s*["']none["']|ignoreExpiration\s*:\s*true|\bjwt\.decode\(\s*\w+\s*\)"""   # acr:ignore[ACR-APP-008]
+    pat = re.compile(r"""["']verify_signature["']\s*:\s*False|["']verify_exp["']\s*:\s*False"""
+                     r"""|algorithms\s*[:=]\s*\[[^\]]*["']none["']|ignoreExpiration\s*:\s*true|\bjwt\.decode\(\s*\w+\s*\)"""   # acr:ignore[ACR-APP-008]
                      r"""|UnsafeAllowNoneSignatureType|jwt\.SigningMethodNone\b""", re.I)   # acr:ignore[ACR-APP-008]
     if path.endswith(".go") and _is_test(path):
         return
     yield from line_matches(jwt_unverified.info, path, lines, pat)
+    if path.endswith((".py", ".pyi")):
+        yield from _calls_with(jwt_unverified.info, path, text, lines, r"\bjwt\.decode\(", r"\bverify\s*=\s*False\b")
 
 
 @rule("ACR-APP-009", "CORS allows any origin together with credentials", Severity.HIGH, "app-security", PY + JS + GO,
@@ -307,13 +335,52 @@ def cors_wildcard(path, text, lines):
           "predicted from earlier outputs.",
       references=["https://cwe.mitre.org/data/definitions/338.html"])
 def weak_random(path, text, lines):
-    names = r"(?i)\b\w*(token|secret|passw|nonce|otp|salt|session_?id|csrf|api_?key|reset_?code|verification_?code)\w*"
-    pat = re.compile(names + r"""["']?\s*[:=][^\n]*(\brandom\.(random|randint|choice|choices|randrange|getrandbits|sample)\(|\bMath\.random\(\))""")
-    yield from line_matches(weak_random.info, path, lines, pat)
+    """The value itself must be random: api_key=key, seed=random.randint(...) draws a seed. And the name must be a
+    secret's: a count of a model's tokens, or a footprint (which has otp in it), is not."""
+    draw = r"\brandom\.(?:random|randint|choice|choices|randrange|getrandbits|sample)\(|\bMath\.random\(\)"
     # Go: only math/rand's package functions; crypto/rand has Read and Int too, so a file that imports it is left alone
-    if '"math/rand"' in text and '"crypto/rand"' not in text:
-        go = re.compile(names + r"\s*:?=[^\n]*\brand\.(Int|Intn|Int31|Int31n|Int63|Int63n|Uint32|Uint64|Float64|Read|Perm|Shuffle)\(")
-        yield from line_matches(weak_random.info, path, lines, go)
+    if path.endswith(".go"):
+        if '"math/rand"' not in text or '"crypto/rand"' in text:
+            return
+        draw = r"\brand\.(?:Int|Intn|Int31|Int31n|Int63|Int63n|Uint32|Uint64|Float64|Read|Perm|Shuffle)\("
+    found = re.compile(draw)
+    for f in line_matches(weak_random.info, path, lines, found):
+        src = lines[f.line - 1]
+        if any(not MODEL_TOKENS.fullmatch(m.group("name")) and found.search(_value(src, m.end())) for m in SECRET_NAME.finditer(src)):
+            yield f
+    # token = "".join( with the draw on a line below, which is how a formatter breaks the usual one-liner
+    for m in SECRET_NAME.finditer(text) if path.endswith((".py", ".pyi")) else ():
+        joined = JOIN.match(text, m.end())
+        if joined and not MODEL_TOKENS.fullmatch(m.group("name")):
+            call = _bracketed(text, joined.end() - 1, "(")
+            drawn = found.search(call)
+            if drawn and "\n" in call[:drawn.start()]:
+                yield from _report_spans(weak_random.info, path, text, lines, [m.start()], "")
+
+
+JOIN = re.compile(r"""\s*["'][^"'\n]*["']\.join\(""")
+
+# A name that holds a secret, up to the = or : that gives it its value (:= in Go), not the == of a comparison.
+SECRET_NAME = re.compile(r"""(?i)\b(?P<name>\w*(?:token|secret|passw|nonce|(?<![a-z])otp|(?-i:Otp|OTP)|salt|session_?id|csrf|api_?key|reset_?code|"""
+                         r"""verification_?code)\w*)["']?\s*(?::=|:(?!=)[^=\n,(){}\[\]]*=(?!=)|[:=](?!=))""")
+# What a language model reads and writes: num_tokens, max_tokens, token_count, token_ids, prompt_tokens, tokenizer.
+MODEL_TOKENS = re.compile(r"(?i)(?!.*(?:auth|access|csrf|refresh|reset|session|bearer|secret|api))"
+                          r"(?:(?:.*_)?(?:num|max|min|n|total)_?tokens?|.*tokens?_?(?:count|ids?|len|length|limit|budget|index|num|size)s?|"
+                          r"(?:(?:prompt|completion|input|output|generated|new|context|target|draft)_)?tokens|.*tokeni[sz].*)")
+
+
+def _value(src: str, start: int) -> str:
+    """The expression that starts at `start`, up to the comma, bracket or end of line that ends it."""
+    depth, i = 0, start
+    while i < min(len(src), start + 2000):
+        if src[i] in "\"'" and (end := _string_end(src, i)):
+            i = end
+            continue
+        depth += (src[i] in "([{") - (src[i] in ")]}")
+        if depth < 0 or (depth == 0 and src[i] in ",;"):
+            break
+        i += 1
+    return src[start:i]
 
 
 @rule("ACR-APP-011", "XML parser resolves external entities (XXE)", Severity.HIGH, "app-security", PY + JS,
@@ -323,7 +390,7 @@ def weak_random(path, text, lines):
 def xxe(path, text, lines):
     pat = re.compile(r"resolve_entities\s*=\s*True|no_network\s*=\s*False|feature_external_(ges|pes)\s*,\s*(True|1)\b"
                      r"|\bnoent\s*:\s*true\b")
-    yield from line_matches(xxe.info, path, lines, pat)
+    yield from _code_matches(xxe.info, path, text, lines, pat)
 
 
 @rule("ACR-APP-012", "Redirect to a URL taken straight from the request (open redirect)", Severity.MEDIUM, "app-security",
@@ -367,7 +434,7 @@ def weak_tls(path, text, lines):
                      r"|\bMinVersion:\s*tls\.(VersionSSL30|VersionTLS10|VersionTLS11)\b")
     if path.endswith(".go") and _is_test(path):
         return
-    yield from line_matches(weak_tls.info, path, lines, pat)
+    yield from _code_matches(weak_tls.info, path, text, lines, pat)
 
 
 @rule("ACR-APP-015", "Session or auth cookie without Secure or HttpOnly", Severity.MEDIUM, "app-security", PY + JS + GO,
@@ -376,13 +443,14 @@ def weak_tls(path, text, lines):
 def insecure_cookie(path, text, lines):
     """Go: an http.Cookie literal whose Name says session, auth, token, sid or jwt and which does not set both Secure
     and HttpOnly to true (Go's zero values are false, so leaving them out is leaving them off). Tests are skipped."""
-    pat = re.compile(r"\b(SESSION|CSRF)_COOKIE_(SECURE|HTTPONLY)\s*=\s*False\b|\bset_cookie\([^)]*\b(secure|httponly)\s*=\s*False"
-                     r"|\bhttpOnly\s*:\s*false\b")
+    pat = re.compile(r"\b(SESSION|CSRF)_COOKIE_(SECURE|HTTPONLY)\s*=\s*False\b|\bhttpOnly\s*:\s*false\b")
     yield from line_matches(insecure_cookie.info, path, lines, pat)
+    if path.endswith((".py", ".pyi")):
+        yield from _calls_with(insecure_cookie.info, path, text, lines, r"\bset_cookie\(", r"\b(secure|httponly)\s*=\s*False\b")
     if path.endswith(".go") and not _is_test(path):
         spans = []
         for m in re.finditer(r"\bhttp\.Cookie\{", text):
-            body = _bracketed(text, m.start(), "{", "}")
+            body = _bracketed(text, m.start(), "{")
             if not re.search(r"\bName:\s*\"[^\"]*(session|auth|token|sid|jwt)[^\"]*\"", body, re.I):
                 continue
             missing = [f for f in ("Secure", "HttpOnly") if not re.search(rf"\b{f}:\s*true\b", body)]
@@ -408,8 +476,12 @@ def regex_injection(path, text, lines):
           "password-reset links and caches.",
       references=["https://docs.djangoproject.com/en/stable/ref/settings/#allowed-hosts"])
 def django_allowed_hosts(path, text, lines):
-    pat = re.compile(r"""^\s*ALLOWED_HOSTS\s*=\s*[\[(][^\])]*["']\*["']""")
-    yield from line_matches(django_allowed_hosts.info, path, lines, pat)
+    # the list may be typed, and is often written one host to a line
+    for m in re.finditer(r"^[ \t]*ALLOWED_HOSTS[ \t]*(?::[^=\n]+)?=\s*(?=[\[(])", text, re.M):
+        listed = _bracketed(text, m.end(), text[m.end()])
+        star = re.search(r"""["']\*["']""", re.sub(r"#[^\n]*", lambda c: " " * len(c.group(0)), listed))
+        if star:
+            yield from _report_spans(django_allowed_hosts.info, path, text, lines, [m.end() + star.start()], "")
 
 
 @rule("ACR-APP-018", "CSRF protection turned off", Severity.MEDIUM, "app-security", PY,
@@ -417,7 +489,8 @@ def django_allowed_hosts(path, text, lines):
           "with a token header (not a cookie), and say so in a comment.",
       references=["https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html"])
 def csrf_off(path, text, lines):
-    pat = re.compile(r"^\s*@csrf_exempt\b|\bWTF_CSRF_ENABLED\s*[=:]\s*False\b|\bWTF_CSRF_CHECK_DEFAULT\s*[=:]\s*False\b")
+    # a class-based view takes the decorator through method_decorator, alone or in a list
+    pat = re.compile(r"^\s*@csrf_exempt\b|^\s*@method_decorator\(\s*[\[(]?[^)\]]*\bcsrf_exempt\b|\bWTF_CSRF_ENABLED\s*[=:]\s*False\b|\bWTF_CSRF_CHECK_DEFAULT\s*[=:]\s*False\b")
     yield from line_matches(csrf_off.info, path, lines, pat)
 
 
@@ -444,6 +517,7 @@ def ecdsa_scalar_big_int(path, text, lines):
 _is_test = is_test
 
 
+@functools.lru_cache(maxsize=2)      # several rules read the same file in turn
 def _python_strings(text: str) -> list[tuple[int, int]]:
     """Character spans of string literals (docstring examples included), or none if the file doesn't tokenize."""
     starts = [0]
@@ -457,20 +531,130 @@ def _python_strings(text: str) -> list[tuple[int, int]]:
         return []
 
 
-def _bracketed(text: str, start: int, open_: str, close: str) -> str:
-    """Text from `start` (at or before an opening bracket) through its matching close, or to the end if unbalanced."""
-    depth, i = 0, text.find(open_, start)
-    while 0 <= i < len(text):
-        depth += {open_: 1, close: -1}.get(text[i], 0)
-        if depth == 0:
-            return text[start:i + 1]
+@functools.lru_cache(maxsize=2)
+def _line_breaks(text: str) -> list[int]:
+    return [m.start() for m in re.finditer("\n", text)]
+
+
+def _line(text: str, pos: int) -> int:
+    """The number of the line that holds `pos`."""
+    return bisect.bisect_left(_line_breaks(text), pos) + 1
+
+
+def _within(spans: list[tuple[int, int]], pos: int) -> bool:
+    """`pos` is in one of the spans, which are in order and do not overlap."""
+    i = bisect.bisect_right(spans, pos, key=lambda span: span[0])
+    return i > 0 and pos < spans[i - 1][1]
+
+
+CALL_CHARS = 10_000      # of a call, what is read
+MARK = re.compile(r"[\"'()\[\]{}]")
+CLOSES = {")": "(", "]": "[", "}": "{"}
+
+
+@functools.lru_cache(maxsize=2)
+def _structure(text: str) -> tuple[dict[int, int | None], dict[int, int]]:
+    """Where each bracket that opens in `text` closes (None if it never does), and where each string ends, both just past
+    the last character. A bracket inside a string is text. Read once for the file: a pull request can hold thousands of
+    calls that never close, and looking for the end of each from its start takes minutes."""
+    brackets: dict[int, int | None] = {}
+    strings: dict[int, int] = {}
+    opened: dict[str, list[int]] = {"(": [], "[": [], "{": []}
+    no_string = {}                                      # up to where a quote is known to open nothing
+    i = 0
+    while m := MARK.search(text, i):
+        i, char = m.start(), m.group()
+        if char in "\"'":
+            quote = char * 3 if text.startswith(char * 3, i) else char
+            end = _string_end(text, i) if i >= no_string.get(quote, 0) else None
+            if end:
+                strings[i] = i = end
+                continue
+            if i >= no_string.get(quote, 0):
+                line_end = text.find("\n", i)
+                no_string[quote] = len(text) if len(quote) == 3 or line_end < 0 else line_end
+        elif char in opened:
+            brackets[i] = None
+            opened[char].append(i)
+        elif opened[CLOSES[char]]:
+            brackets[opened[CLOSES[char]].pop()] = i + 1
         i += 1
-    return text[start:]
+    return brackets, strings
+
+
+def _bracketed(text: str, start: int, open_: str) -> str:
+    """Text from `start` (at or before an opening bracket) through its matching close, or as much as is read of a call."""
+    at = text.find(open_, start)
+    piece = text[start:start + CALL_CHARS]
+    brackets, _ = _structure(text)
+    if at in brackets:
+        return piece[:(brackets[at] or len(text)) - start]
+    # The call is inside a string, or an odd quote made it look so.
+    piece = piece[:1000]
+    return piece[:_structure.__wrapped__(piece)[0].get(at - start)]
+
+
+def _code_matches(info, path, text, lines, pattern):
+    """line_matches for a pattern that is code: in a Python file a docstring or a message that shows it runs nothing."""
+    strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
+    starts = [0]
+    for line in lines if strings else ():
+        starts.append(starts[-1] + len(line) + 1)
+    for f in line_matches(info, path, lines, pattern):
+        if not strings or not all(_within(strings, starts[f.line - 1] + m.start())
+                                  for m in pattern.finditer(lines[f.line - 1])):
+            yield f
+
+
+def _own_arguments(text: str, start: int) -> str:
+    """The text of the Python call at `start` less its strings, its comments and the arguments of the calls inside it."""
+    brackets, strings = _structure(text)
+    i = text.find("(", start)
+    end = brackets.get(i) or len(text)
+    out, i = [text[start:i + 1]], i + 1
+    while i < end:
+        m = MARK_OR_COMMENT.search(text, i, end)
+        out.append(text[i:m.start() if m else end])
+        if not m:
+            break
+        i = m.start()
+        if m.group() == "#":
+            i = text.find("\n", i, end)
+        elif i in brackets:
+            out.append(m.group())
+            i = (brackets[i] or 0) - 1                  # to its close; one that never closes takes the rest with it
+        elif i in strings:
+            i = strings[i]
+        else:
+            out.append(m.group())
+            i += 1
+        if i < 0:
+            break
+    return "".join(out)
+
+
+MARK_OR_COMMENT = re.compile(r"[\"'()\[\]{}#]")
+
+
+def _calls_with(info, path, text, lines, call: str, argument: str):
+    """A finding for each Python call that `call` opens and that has `argument` among its own arguments, on whatever
+    line of the call and after whatever nested call. A string that shows such a call makes none."""
+    strings = _python_strings(text)
+    for m in re.finditer(call, text):
+        line = _line(text, m.start())
+        src = lines[line - 1]
+        if _within(strings, m.start()) or ignored(src, info.rule_id) or src.lstrip().startswith("#"):
+            continue
+        if re.search(argument, _own_arguments(text, m.start())):
+            whole = _bracketed(text, m.start(), "(")
+            f = make(info, path, line)
+            f.end_line = line + whole.count("\n") if "\n" in whole else None
+            yield f
 
 
 def _report_spans(info, path, text, lines, spans, detail):
     for pos in spans:
-        line = text.count("\n", 0, pos) + 1
+        line = _line(text, pos)
         src = lines[line - 1]
         if not ignored(src, info.rule_id) and not src.lstrip().startswith(("#", "//")):
             yield make(info, path, line, detail)
@@ -491,7 +675,7 @@ def go_http_no_timeout(path, text, lines):
     if not re.search(r"\bcontext\.With(Timeout|Deadline)\(|\.SetDeadline\(|NewRequestWithContext\(|\.WithContext\(", text):
         spans += [m.start() for m in re.finditer(r"\bhttp\.DefaultClient\.(Do|Get|Head|Post|PostForm)\(", text)]
         spans += [m.start() for m in re.finditer(r"\bhttp\.Client\{", text)
-                  if "Timeout:" not in _bracketed(text, m.start(), "{", "}")]
+                  if "Timeout:" not in _bracketed(text, m.start(), "{")]
     yield from _report_spans(go_http_no_timeout.info, path, text, lines, sorted(spans), "")
 
 
@@ -508,9 +692,12 @@ def py_http_no_timeout(path, text, lines):
     call = re.compile(r"\brequests\.(get|head|post|put|patch|delete|options|request)\(|\burllib\.request\.urlopen\("
                       r"|(?<![\w.])(?<!def )urlopen\(")
     strings = _python_strings(text)
+    # A dict of the name, such as a container's resource requests, has a get method as well.
+    dict_ = re.search(r"\brequests\s*(?::[^=\n]+)?=(?!=)|\bfor\s[^\n]*\brequests\b[^\n]*\bin\b|\bdef\s+\w+\([^)]*\brequests\b", text) \
+        and not re.search(r"^\s*(?:import\s[^\n]*|from\s[^\n]*\bimport\s[^\n]*)\brequests\b", text, re.M)
     spans = [m.start() for m in call.finditer(text)
-             if not re.search(r"\btimeout\s*=", _bracketed(text, m.start(), "(", ")"))
-             and not any(a <= m.start() < b for a, b in strings)]
+             if not (dict_ and m.group(1)) and not re.search(r"\btimeout\s*=", _bracketed(text, m.start(), "("))
+             and not _within(strings, m.start())]
     yield from _report_spans(py_http_no_timeout.info, path, text, lines, spans, "")
 
 
@@ -525,14 +712,14 @@ def archive_extract_unfiltered(path, text, lines):
     if _is_test(path):
         return
     # extractall on anything; extract only on a receiver named like an archive (propagators and SQL functions have
-    # extract methods too)
-    call = re.compile(r"\.extractall\(|\b\w*(?:tar|zip|archive|tf|zf)\w*\.extract\(", re.I)
+    # extract methods too), and not pandas' Series.str.extractall, which takes a regular expression
+    call = re.compile(r"(?<!\.str)\.extractall\(|\b\w*(?:tar|zip|archive|tf|zf)\w*\.extract\(", re.I)
     strings = _python_strings(text)
     spans = []
     for m in call.finditer(text):
-        if any(a <= m.start() < b for a, b in strings):
+        if _within(strings, m.start()):
             continue
-        args = _bracketed(text, m.start(), "(", ")")
+        args = _bracketed(text, m.start(), "(")
         if re.search(r"\bfilter\s*=", args):
             continue
         # a member path checked against the target directory on the lines just above counts as filtered
@@ -554,7 +741,7 @@ def predictable_temp_file(path, text, lines):
         return
     pat = re.compile(r"\btempfile\.mktemp\(|\bos\.path\.join\(\s*(tempfile\.gettempdir\(\)|\"/tmp\"|'/tmp')\s*,\s*[\"']\w"
                      r"""|\bopen\(\s*[\"']/tmp/\w[^\"']*[\"']\s*,\s*[\"']w|\bfilepath\.Join\(os\.TempDir\(\),\s*"\w|\bos\.(Create|WriteFile)\("/tmp/\w""")
-    yield from line_matches(predictable_temp_file.info, path, lines, pat)
+    yield from _code_matches(predictable_temp_file.info, path, text, lines, pat)
 
 
 @rule("ACR-APP-024", "Go HTTP server with no request timeouts", Severity.MEDIUM, "app-security", GO,
@@ -567,7 +754,7 @@ def go_server_no_timeouts(path, text, lines):
         return
     spans = [m.start() for m in re.finditer(r"\bhttp\.ListenAndServe(TLS)?\(", text)]
     spans += [m.start() for m in re.finditer(r"\bhttp\.Server\{", text)
-              if not re.search(r"\b(ReadHeaderTimeout|ReadTimeout):", _bracketed(text, m.start(), "{", "}"))]
+              if not re.search(r"\b(ReadHeaderTimeout|ReadTimeout):", _bracketed(text, m.start(), "{"))]
     yield from _report_spans(go_server_no_timeouts.info, path, text, lines, sorted(spans), "")
 
 
@@ -579,20 +766,33 @@ def go_server_no_timeouts(path, text, lines):
 def world_writable_mode(path, text, lines):
     if _is_test(path):
         return
-    # any call whose mode argument is octal 777/666/ends in 7 or 6 for others: chmod, mkdir, open, WriteFile, MkdirAll
-    pat = re.compile(r"\b(os\.(chmod|mkdir|makedirs|open|fchmod|mkfifo|mknod|umask)|os\.(Chmod|Mkdir|MkdirAll|WriteFile|OpenFile)|"
-                     r"ioutil\.WriteFile|Path\([^)]*\)\.(chmod|mkdir|touch)|\.chmod|\.mkdir|\.touch)\([^)\n]*?\b0o?[0-7]*[67][67]?[67]\b")
+    # any call with a mode that is octal 777, 666 or ends in 7 or 6 for others: chmod, mkdir, open, WriteFile, MkdirAll. The
+    # mode comes last, often after a nested call (filepath.Join(dir, "x")) or on a line of its own. Not umask: its bits
+    # are the ones taken away, and 0o177 leaves a file to its owner alone.
+    call = re.compile(r"\b(os\.(chmod|mkdir|makedirs|open|fchmod|mkfifo|mknod)|os\.(Chmod|Mkdir|MkdirAll|WriteFile|OpenFile)|"
+                      r"ioutil\.WriteFile)\(|\.(chmod|mkdir|touch)\(")
     # a leading 0 in Go, 0o in Python; the last digit is "others", so any mode ending in 6 or 7 is world-writable
     strict = re.compile(r"\b0o?[0-7]{0,2}[67]\b(?![.\d])")
-    for i, line in enumerate(lines, start=1):
-        m = pat.search(line)
-        if not m or ignored(line, world_writable_mode.info.rule_id) or line.lstrip().startswith(("#", "//")):
+    strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
+    reported = set()
+    for m in call.finditer(text):
+        i = _line(text, m.start())
+        line = lines[i - 1]
+        if i in reported or _within(strings, m.start()):
             continue
-        modes = [x for x in strict.findall(line) if x.lstrip("0o")[-1] in "67" and len(x.lstrip("0o")) in (3, 4)]
-        if re.search(r"0o?[0-7]{3,4}\s*&", line):          # masked by the umask: the caller is asking for the default
+        if ignored(line, world_writable_mode.info.rule_id) or line.lstrip().startswith(("#", "//")):
             continue
+        whole = _bracketed(text, m.start(), "(")
+        code = re.sub(r"//[^\n]*|\"(?:[^\"\\\n]|\\.)*\"" if path.endswith(".go") else r"#[^\n]*|'[^'\n]*'|\"[^\"\n]*\"", "", whole)
+        # masked by the umask, or a mask itself: 0o666 & ~umask asks for the default, st_mode & 0o777 copies a file's mode
+        if re.search(r"0o?[0-7]{3,4}\s*&|&\s*0o?[0-7]{3,4}\b", code):
+            continue
+        modes = [x for x in strict.findall(code) if len(x.lstrip("0o")) in (3, 4)]
         if modes:
-            yield make(world_writable_mode.info, path, i, f"mode {modes[0]} lets any user write it.")
+            reported.add(i)
+            f = make(world_writable_mode.info, path, i, f"mode {modes[0]} lets any user write it.")
+            f.end_line = i + whole.count("\n") if "\n" in whole else None
+            yield f
 
 
 @rule("ACR-APP-026", "Authorisation checked with assert", Severity.HIGH, "app-security", PY,
@@ -637,4 +837,4 @@ def broken_cipher(path, text, lines):
     pat = re.compile(r"\b(DES3?|ARC4|Blowfish)\.new\(|\.MODE_ECB\b|\bmodes\.ECB\(|\balgorithms\.(TripleDES|ARC4|Blowfish)\("  # acr:ignore[ACR-APP-027]
                      r"""|create(De)?[cC]ipheriv\(\s*['"`](\w+-)*(ecb|des|rc4|bf)\b|\bcrypto\.create(De)?[cC]ipher\("""  # acr:ignore[ACR-APP-027]
                      r"|\b(des\.NewCipher|des\.NewTripleDESCipher|rc4\.NewCipher)\(", re.I)  # acr:ignore[ACR-APP-027]
-    yield from line_matches(broken_cipher.info, path, lines, pat)
+    yield from _code_matches(broken_cipher.info, path, text, lines, pat)

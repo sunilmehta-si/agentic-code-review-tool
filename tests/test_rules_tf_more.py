@@ -45,6 +45,15 @@ class GceDefaultAccount(unittest.TestCase):
         narrow = '  service_account {\n    scopes = ["logging-write", "monitoring-write"]\n  }\n'
         self.assertEqual(found(self.vm(own), "ACR-TF-016") + found(self.vm(narrow), "ACR-TF-016"), [])
 
+    def test_an_email_or_a_scope_in_a_comment_is_not_set(self):
+        scope = '    scopes = ["cloud-platform"]\n'
+        for email in ("    # email = google_service_account.web.email\n", "    /* email = var.sa */\n", "    email = null\n", '    email = ""\n'):
+            found_ = found(self.vm("  service_account {\n" + email + scope + "  }\n"), "ACR-TF-016")
+            self.assertEqual([(line, "no email of its own" in detail) for line, detail in found_], [(4, True)], email)
+        for narrow in ('    scopes = ["logging-write"] # not cloud-platform\n    # "cloud-platform"\n',
+                       '    scopes = ["https://www.googleapis.com/auth/cloud-platform.read-only"]\n'):
+            self.assertEqual(found(self.vm("  service_account {\n" + narrow + "  }\n"), "ACR-TF-016"), [], narrow)
+
 
 class BlocksAndComments(unittest.TestCase):
     KEY = 'resource "aws_iam_access_key" "x" {\n  user = "a"\n}\n'
@@ -115,6 +124,35 @@ class ClusterEndpoint(unittest.TestCase):
         legacy = self.eks('["203.0.113.0/24"]').replace("  vpc_config", "  enable_legacy_abac = true\n  vpc_config")
         self.assertEqual(self.lines(legacy), [2])
 
+    def test_an_aks_api_server_open_only_to_listed_ranges(self):
+        def aks(ranges, more=""):
+            return ('resource "azurerm_kubernetes_cluster" "x" {\n  private_cluster_enabled = false\n' + more
+                    + f"  api_server_access_profile {{\n    authorized_ip_ranges = {ranges}\n  }}\n}}\n")
+        self.assertEqual(self.lines(aks('["203.0.113.0/24"]')), [])
+        self.assertEqual(self.lines(aks("var.office_cidrs", "  local_account_disabled = false\n")), [3])
+        for ranges in ("[]", '["0.0.0.0/0"]'):
+            self.assertEqual(self.lines(aks(ranges)), [2], ranges)
+
+
+class MinimumTls(unittest.TestCase):
+    def test_the_old_versions_as_google_and_cloudfront_write_them(self):
+        for line in ('min_tls_version = "TLS_1_0"', 'min_tls_version = "TLS_1_1"', 'minimum_protocol_version = "TLSv1"',
+                     'minimum_protocol_version = "TLSv1.1_2016"'):
+            self.assertEqual(found(f'resource "x" "x" {{\n  {line}\n}}\n', "ACR-TF-003"), [(2, "")], line)
+        for line in ('min_tls_version = "TLS_1_2"', 'minimum_protocol_version = "TLSv1.2_2021"', 'minimum_protocol_version = "TLSv1.3_2025"'):
+            self.assertEqual(found(f'resource "x" "x" {{\n  {line}\n}}\n', "ACR-TF-003"), [], line)
+
+
+class DeletionProtection(unittest.TestCase):
+    def lines(self, kind):
+        return [line for line, _ in found(f'resource "{kind}" "x" {{\n  name = "x"\n  deletion_protection = false\n}}\n', "ACR-TF-007")]
+
+    def test_a_cluster_a_service_or_a_vm_is_not_a_database(self):
+        for kind in ("google_container_cluster", "google_cloud_run_v2_service", "google_cloud_run_v2_job", "google_compute_instance"):
+            self.assertEqual(self.lines(kind), [], kind)
+        for kind in ("google_sql_database_instance", "google_spanner_database", "google_bigquery_table", "aws_db_instance"):
+            self.assertEqual(self.lines(kind), [3], kind)
+
 
 class ModulePins(unittest.TestCase):
     def module(self, body):
@@ -127,6 +165,16 @@ class ModulePins(unittest.TestCase):
             self.assertEqual(self.module(f'  source = "{source}"\n'), [], source)
         for source in ("git::https://github.com/org/net.git?depth=1", "git::https://github.com/org/pref=x.git"):
             self.assertEqual(self.module(f'  source = "{source}"\n'), [1], source)
+
+    def test_a_branch_is_not_a_pin(self):
+        for ref in ("main", "master&depth=1", "HEAD", "refs/heads/release", ""):
+            self.assertEqual(self.module(f'  source = "git::https://github.com/org/net.git?ref={ref}"\n'), [1], ref)
+        for ref in ("v1.2.0", "4f1e2d3", "main-2026.12", "refs/tags/v1"):
+            self.assertEqual(self.module(f'  source = "git::https://github.com/org/net.git?ref={ref}"\n'), [], ref)
+
+    def test_a_ref_pins_bitbuckets_shorthand_too(self):
+        self.assertEqual(self.module('  source = "bitbucket.org/org/net?ref=v1.2.0"\n'), [])
+        self.assertEqual(self.module('  source = "bitbucket.org/org/net"\n'), [1])
 
     def test_the_source_is_the_one_in_use(self):
         remote = '  source = "terraform-aws-modules/vpc/aws"\n'
@@ -205,6 +253,51 @@ class OpenIngress(unittest.TestCase):
                  '    ports = ["53"]\n  }\n  source_ranges = ["0.0.0.0/0"]\n}\n')
         self.assertEqual(found(allow, "ACR-TF-001"), [(9, "Every port is reachable from anywhere.")])
         self.assertEqual(self.lines(allow.replace('"tcp"', '"icmp"')), [])
+
+    def dynamic(self, name, port, cidr, protocol="tcp"):
+        return (f'  dynamic "{name}" {{\n    for_each = var.rules\n    content {{\n      from_port = {port}\n      to_port = {port}\n'
+                f'      protocol = "{protocol}"\n      cidr_blocks = ["{cidr}"]\n    }}\n  }}\n')
+
+    def group(self, *parts):
+        return 'resource "aws_security_group" "x" {\n' + "".join(parts) + "}\n"
+
+    def test_a_dynamic_block_is_judged_like_the_blocks_it_writes(self):
+        egress = '  egress {\n    from_port = 0\n    to_port = 0\n    protocol = "-1"\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n'
+        self.assertEqual(self.lines(self.group(self.dynamic("ingress", 443, "0.0.0.0/0"), egress)), [])
+        self.assertEqual(self.lines(self.group(self.dynamic("egress", 0, "0.0.0.0/0", "-1"))), [])
+        self.assertEqual(self.lines(self.group(egress, self.dynamic("ingress", 22, "0.0.0.0/0"))), [14])
+        web = '  ingress {\n    from_port = 443\n    to_port = 443\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n'
+        self.assertEqual(self.lines(self.group(web, self.dynamic("ingress", 22, "0.0.0.0/0"))), [13])
+        self.assertEqual(self.lines(self.group(web, self.dynamic("ingress", 22, "10.0.0.0/8"))), [])
+
+    def test_rules_given_as_a_list_of_objects_are_judged_one_by_one(self):
+        item = '{{\n    from_port = {0}\n    to_port = {0}\n    protocol = "tcp"\n    description = "a }} in text"\n    cidr_blocks = ["{1}"]\n  }}'
+        ssh, web = item.format(22, "10.0.0.0/8"), item.format(443, "0.0.0.0/0")
+        self.assertEqual(self.lines(self.group(f"  ingress = [{ssh}, {web}]\n")), [])
+        self.assertEqual(self.lines(self.group(f"  ingress = [{web}, {item.format(22, '0.0.0.0/0')}]\n")), [13])
+        everything = '  egress = [{ from_port = 0, to_port = 0, protocol = "-1", cidr_blocks = ["0.0.0.0/0"] }]\n'
+        self.assertEqual(self.lines(self.group(everything, f"  ingress = [{ssh}]\n")), [])
+        one_line = '  ingress = [{ from_port = 22, to_port = 22, cidr_blocks = ["%s"] }, { from_port = 443, to_port = 443, cidr_blocks = ["%s"] }]\n'
+        self.assertEqual(self.lines(self.group(one_line % ("10.0.0.0/8", "0.0.0.0/0"))), [])
+        self.assertEqual(self.lines(self.group(one_line % ("0.0.0.0/0", "10.0.0.0/8"))), [2])
+        rule = '{{ direction = "Inbound", access = "Allow", destination_port_range = "{}", source_address_prefix = "{}", destination_address_prefix = "*" }}'
+        azure = 'resource "azurerm_network_security_group" "x" {\n  security_rule = [\n    %s,\n    %s,\n  ]\n}\n'
+        self.assertEqual(self.lines(azure % (rule.format(443, "*"), rule.format(22, "10.0.0.0/8"))), [])
+        self.assertEqual(self.lines(azure % (rule.format(443, "*"), rule.format(22, "*"))), [4])
+
+    def test_the_security_group_module_and_its_inputs(self):
+        def module(*body):
+            return ('module "security_group" {\n  source = "terraform-aws-modules/security-group/aws"\n  version = "5.3.0"\n'
+                    + "".join(f"  {b}\n" for b in body) + "}\n")
+        entry = '{{ from_port = {0}, to_port = {0}, protocol = "tcp", cidr_blocks = "{1}" }}'
+        ssh, web = entry.format(22, "10.0.0.0/8"), entry.format(443, "0.0.0.0/0")
+        out = 'egress_cidr_blocks = ["0.0.0.0/0"]'
+        self.assertEqual(self.lines(module(out, f"ingress_with_cidr_blocks = [{ssh}]")), [])
+        self.assertEqual(self.lines(module(f"ingress_with_cidr_blocks = [{ssh}, {web}]")), [])
+        self.assertEqual(self.lines(module(f"egress_with_cidr_blocks = [{entry.format(22, '0.0.0.0/0')}]")), [])
+        self.assertEqual(self.lines(module(out, f"ingress_with_cidr_blocks = [{entry.format(22, '0.0.0.0/0')}, {web}]")), [5])
+        shared = module('ingress_cidr_blocks = ["0.0.0.0/0"]', "ingress_with_cidr_blocks = [{ from_port = 22, to_port = 22 }]")
+        self.assertEqual(self.lines(shared), [4])
 
 
 class PolicyStatements(unittest.TestCase):

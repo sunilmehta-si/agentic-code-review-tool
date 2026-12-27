@@ -117,9 +117,9 @@ def root_user(path, text, lines):
         seen.add(parent["ref"])
         parent = by_alias[parent["ref"]]
         user = parent["user"]
-    # distroless's nonroot tags (static:nonroot, cc-debian12:debug-nonroot) are built with USER 65532.
+    # distroless's nonroot tags (static:nonroot, cc-debian12:debug-nonroot, static:nonroot-arm64) are built with USER 65532.
     if user is None:
-        if not re.search(r"[:-]nonroot(@|$)", parent["ref"]):
+        if not re.search(r"[:-]nonroot(-(amd64|arm64|arm|ppc64le|s390x|riscv64))?(@|$)", parent["ref"]):
             yield make(info, path, final["line"], "The final stage never switches away from root.")
         return
     i, l = user
@@ -167,8 +167,9 @@ def add_url(path, text, lines):
 
 SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN(?!IZ)|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)
 # Names that hold where a secret is or what it is called, not the secret: POSTGRES_PASSWORD_FILE=/run/secrets/pg,
-# TOKEN_URL, SECRET_NAME, API_KEY_HEADER.
-NOT_A_SECRET = re.compile(r"_(FILE|PATH|DIR|URL|URI|ENDPOINT|NAME|HEADER|LENGTH|TTL|EXPIRY|ENABLED|REQUIRED|TYPE|ENV|VAR)$", re.I)
+# TOKEN_URL, SECRET_NAME, API_KEY_HEADER; or how it is handled: PASSWORD_HASH_ROUNDS, TOKEN_ALGORITHM, SECRETS_MANAGER=aws.
+NOT_A_SECRET = re.compile(r"_(FILE|PATH|DIR|URL|URI|ENDPOINT|NAME|HEADER|LENGTH|TTL|EXPIRY|ENABLED|REQUIRED|TYPE|ENV|VAR"
+                          r"|ALGORITHM|ROUNDS|MANAGER|PROVIDER|BACKEND|ISSUER|AUDIENCE)$", re.I)
 # A switch (ALLOW_EMPTY_PASSWORD=yes) or, for a model's tokens, a count (MAX_TOKENS=4096).
 SWITCH = re.compile(r"true|false|yes|no|on|off|[01]", re.I)
 
@@ -202,6 +203,31 @@ def secret_env(path, text, lines):
                 break
 
 
+# The lists are gone if they are removed (rm -rf, rm -fr, rm -r ... /var/lib/apt/lists), or never in a layer when the
+# directory is a BuildKit cache mount (RUN --mount=type=cache,target=/var/lib/apt).
+LISTS_CLEANED = re.compile(r"\brm\s+(-\w+\s+)*[^\n&|;]*/var/lib/apt/lists\b"
+                           r"|--mount=[^\s]*type=cache[^\s]*(target|dst|destination)=/var/lib/apt\b")
+
+
+def _lists_left(lines: list[str]) -> set[int]:
+    """The lines of the instructions whose apt lists nothing removes. What the final image is made of, the last stage and
+    the stages it starts from, has to clean up for itself; a build stage is thrown away, so any cleanup will do there."""
+    stages: list[dict] = [{"alias": "", "ref": "", "lines": set(), "cleaned": False}]
+    for start, end, text in _instructions(lines):
+        if m := re.match(r"FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", text, re.I):
+            stages.append({"alias": (m.group(2) or "").lower(), "ref": m.group(1).lower(), "lines": set(), "cleaned": False})
+        stages[-1]["lines"].update(range(start, end + 1))
+        stages[-1]["cleaned"] |= bool(LISTS_CLEANED.search(text))
+    image = [stages[-1]]
+    for stage in reversed(stages[:-1]):
+        if stage["alias"] and stage["alias"] == image[-1]["ref"]:
+            image.append(stage)
+    left = set() if any(s["cleaned"] for s in image) else {i for s in image for i in s["lines"]}
+    if not any(s["cleaned"] for s in stages):
+        left = {i for s in stages for i in s["lines"]}
+    return left
+
+
 SUDO_INSTALL = re.compile(r"\b(apt-get|apt|apk|yum|dnf)\s+(-\S+\s+)*(install|add)\b[^&|;]*\ssudo(\s|$|=)")
 
 
@@ -209,14 +235,11 @@ SUDO_INSTALL = re.compile(r"\b(apt-get|apt|apk|yum|dnf)\s+(-\S+\s+)*(install|add
       fix="Use apt-get install --no-install-recommends ... && rm -rf /var/lib/apt/lists/*, and don't install sudo.")
 def apt_hygiene(path, text, lines):
     info = apt_hygiene.info
-    # The lists are gone if they are removed (rm -rf, rm -fr, rm -r ... /var/lib/apt/lists), or never in a layer when the
-    # directory is a BuildKit cache mount (RUN --mount=type=cache,target=/var/lib/apt).
-    cleaned = re.search(r"\brm\s+(-\w+\s+)*[^\n&|;]*/var/lib/apt/lists\b"
-                        r"|--mount=[^\s]*type=cache[^\s]*(target|dst|destination)=/var/lib/apt\b", text)
+    left = _lists_left(lines)
     for i, line in enumerate(lines, start=1):
         if line.lstrip().startswith("#"):
             continue
-        if re.search(r"\bapt(-get)?\s+(-\S+\s+)*install\b", line) and not cleaned:
+        if re.search(r"\bapt(-get)?\s+(-\S+\s+)*install\b", line) and i in left:
             yield make(info, path, i, "apt lists are never cleaned, which bloats the image and widens the attack surface.")
         elif SUDO_INSTALL.search(line):
             yield make(info, path, i, "sudo inside a container is almost never needed.")
@@ -314,8 +337,21 @@ OPTIONS_WITH_VALUES = {"-t", "--target", "--platform", "--python-version", "--im
 NPM_SCOPED = re.compile(r"@[\w.-]+/[\w.-]+(@\S+)?")      # @scope/package, not a path
 
 
+# The rest of a command, up to a &, | or ; that no quotes hold ("tomli==2.2.1 ; python_version < '3.11'").
+ARGUMENTS = r"""(?:(?<=[\s=])"[^"]*"|(?<=[\s=])'[^']*'|[^&|;])*"""
 UNPINNED_INSTALL = re.compile(
-    r"\bpip3?\s+install\b(?P<pip>[^&|;]*)|\bnpm\s+(install|i|add)\s+(-g|--global)\b(?P<npm>[^&|;]*)|\bgo\s+install\s+(?P<go>\S+@(latest|main|master))")
+    rf"\bpip3?\s+install\b(?P<pip>{ARGUMENTS})|\bnpm\s+(install|i|add)\b(?P<npm>{ARGUMENTS})|\bgo\s+install\s+(?P<go>\S+@(latest|main|master))")
+
+
+def _words(arguments: str) -> list[str]:
+    """The words of a command as the shell splits them, "torch >= 2.0" being one, without redirections (> /dev/null 2>&1)."""
+    words, target = [], False
+    for word in re.findall(r"""(?:(?<!\S)"[^"]*"|(?<!\S)'[^']*'|\S)+""", arguments):
+        redirect = re.match(r"\d*>>?(?!=)(.*)", word)
+        if not redirect and not target:
+            words.append(word)
+        target = bool(redirect) and not redirect.group(1)          # the file is the next word
+    return words
 
 
 @rule("ACR-DOCKER-012", "Package installed into the image at whatever version is latest", Severity.MEDIUM, "container", DF,
@@ -331,8 +367,9 @@ def unpinned_install(path, text, lines):
             if m.group("go"):
                 loose_all.append(f"'{m.group('go')}' moves with the branch")
                 continue
-            # Without redirections: `> /dev/null 2>&1` is the shell's (">=1.0" inside a quoted requirement is not one).
-            args = re.sub(r"(?<!\S)\d*>>?(?!=)\s*\S*", " ", m.group("pip") or m.group("npm") or "").split()
+            args = _words(m.group("pip") or m.group("npm") or "")
+            if m.group("npm") is not None and not {"-g", "--global", "--location=global"} & set(args):
+                continue                               # without the flag, before or after the package, package.json pins it
             # The word after an option that takes a value is that value, not a package: --only-binary :all:,
             # --target vendor, --platform manylinux2014_x86_64, npm's --prefix.
             values = {i + 1 for i, a in enumerate(args) if a in OPTIONS_WITH_VALUES}
@@ -343,8 +380,8 @@ def unpinned_install(path, text, lines):
             # -r/-c files, -e ., URLs and local paths are pinned elsewhere or deliberate; a bare name is the problem
             if any(a in ("-r", "--requirement", "-c", "--constraint", "-e", "--editable") for a in args) or not pkgs:
                 continue
-            loose = [p for p in pkgs if not re.search(r"==|@\d|@v\d|@v?\$|@\^|@~|@[0-9a-f]{7,}", p) and not p.endswith((".whl", ".tar.gz", ".tgz"))]
-            loose_all += [f"'{p}' has a range, not an exact version" if re.search(r"[<>~!]=?", p) else f"'{p}' has no version"
+            loose = [p for p in pkgs if not re.search(r"==|@\d|@v\d|@v?\$|@\^|@~|@[0-9a-f]{7,}", p.split(";")[0]) and not p.endswith((".whl", ".tar.gz", ".tgz"))]
+            loose_all += [f"'{p}' has a range, not an exact version" if re.search(r"[<>~!]=?", p.split(";")[0]) else f"'{p}' has no version"
                           for p in loose]
         if loose_all and not any(ignored(l, info.rule_id) for l in lines[line_no - 1:end]):
             # One finding per RUN, naming everything loose in it. It spans the instruction, so a package added on a
@@ -363,3 +400,4 @@ def build_password(path, text, lines):
     pat = re.compile(r"\|\s*(sudo\s+)?chpasswd\b|\bchpasswd\b[^\n]*<<<|\|\s*(sudo\s+)?passwd\b|\bpasswd\s+--stdin\b"
                      r"|\b(useradd|usermod|adduser)\b[^\n#;&|]*\s(-p|--password)[\s=]+\S")      # not mkdir -p after &&
     yield from line_matches(build_password.info, path, lines, pat)
+    yield from _over_lines(build_password.info, path, lines, pat, re.compile(r"(?<!\S)(-p|--password|--stdin)\b"))

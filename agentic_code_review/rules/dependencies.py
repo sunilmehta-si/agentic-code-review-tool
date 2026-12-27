@@ -97,7 +97,11 @@ def _host(url: str) -> str:
     """The host a URL connects to: what follows user:password@, so http://localhost:80@pypi.example is not local and
     http://ci:secret@localhost:3141 is."""
     return re.match(r"\w+://(?:[^/?#]*@)?(\[[^\]]*\]|[^:/?#]*)", url).group(1).lower()
-TRUSTED_HOST = re.compile(r"^\s*--trusted-host[=\s]+(\S+)")
+
+
+# pip reads several options on one line; what follows a space and a # is a comment.
+COMMENT = re.compile(r"(^|\s)#.*$")
+TRUSTED_HOST = re.compile(r"(?<!\S)--trusted-host[=\s]+(\S+)")
 
 
 @rule("ACR-DEP-002", "Packages fetched over plain HTTP or from a host exempted from TLS checks",
@@ -112,11 +116,11 @@ def insecure_package_source(path: str, text: str, lines: list[str]) -> Iterable[
             continue
         if url := next((m.group(2) for m in INSECURE_SOURCE.finditer(line) if _host(m.group(2)) not in THIS_MACHINE), None):
             yield make(info, path, i, f"{public_url(url)}: anyone on the network path can serve a different package.")
-        elif m := TRUSTED_HOST.match(line):
-            yield make(info, path, i, f"--trusted-host {m.group(1)} accepts any certificate, or none, from that host.")
+        elif host := next((h for h in TRUSTED_HOST.findall(COMMENT.sub("", line)) if _host(f"https://{h}") not in THIS_MACHINE), None):
+            yield make(info, path, i, f"--trusted-host {host} accepts any certificate, or none, from that host.")
 
 
-EXTRA_INDEX = re.compile(r"^\s*--extra-index-url[=\s]+(\S+)")
+EXTRA_INDEX = re.compile(r"(?<!\S)--extra-index-url[=\s]+(\S+)")
 
 
 @rule("ACR-DEP-003", "Extra package index next to PyPI, open to dependency confusion",
@@ -133,7 +137,7 @@ def extra_index_confusion(path: str, text: str, lines: list[str]) -> Iterable[Fi
     if not path.lower().endswith((".txt", ".in")):
         return
     for i, line in enumerate(lines, start=1):
-        if (m := EXTRA_INDEX.match(line)) and not ignored(line, info.rule_id):
+        if (m := EXTRA_INDEX.search(COMMENT.sub("", line))) and not ignored(line, info.rule_id):
             yield make(info, path, i, f"{public_url(m.group(1))} is searched alongside the default index for every package.")
 
 
@@ -228,7 +232,8 @@ def dependabot_cooldown(path, text, lines):
     starts = [i for i, line in enumerate(lines, start=1) if UPDATE_ITEM.match(line)]
     fallback = next((i for i, line in enumerate(lines, start=1) if re.match(r"^updates\s*:", line)), 1)
     for n, update in enumerate(updates):
-        if not isinstance(update, dict):
+        # A limit of 0 turns version updates off and leaves the security updates, which wait for no cooldown.
+        if not isinstance(update, dict) or _days(update.get("open-pull-requests-limit")) == 0:
             continue
         line = starts[n] if len(starts) == len(updates) else fallback
         days = cooldown_days(update)
@@ -249,11 +254,23 @@ def unsafe_index_strategy(path: str, text: str, lines: list[str]) -> Iterable[Fi
     """unsafe-best-match (pip's behaviour) and unsafe-first-match search every index for every package, so a public
     package with an internal package's name can win; uv's documentation names the dependency-confusion risk. Set on
     the command line, in UV_INDEX_STRATEGY, or as index-strategy in pyproject.toml or uv.toml."""
-    pat = re.compile(r"""(--index-strategy[\s=]+|UV_INDEX_STRATEGY['"]?\s*[:=]\s*|^\s*index-strategy\s*=\s*)['"]?"""
+    pat = re.compile(r"""(--index-strategy[\s=]+|UV_INDEX_STRATEGY['"]?\s*[:=]\s*|^\s*ENV\s+UV_INDEX_STRATEGY\s+|^\s*index-strategy\s*=\s*)['"]?"""
                      r"""unsafe-(best|first)-match\b""", re.M)
-    for f in line_matches(unsafe_index_strategy.info, path, lines, pat):
-        if not lines[f.line - 1].lstrip().startswith("#"):
-            yield f
+    # A container's env entry, whose name and value are keys of their own on one line or on two.
+    name = re.compile(r"""\bname['"]?\s*:\s*['"]?UV_INDEX_STRATEGY\b""")
+    value = re.compile(r"""\bvalue['"]?\s*:\s*['"]?unsafe-(best|first)-match\b""")
+    for i, line in enumerate(lines, start=1):
+        if line.lstrip().startswith("#"):
+            continue
+        if pat.search(line):
+            yield make(unsafe_index_strategy.info, path, i)
+        elif name.search(line):
+            entry = [i]                                              # a line that starts with a dash opens the next entry
+            if i < len(lines) and not lines[i].lstrip().startswith("-"):
+                entry.append(i + 1)
+            if i > 1 and not line.lstrip().startswith("-"):
+                entry.append(i - 1)
+            yield from (make(unsafe_index_strategy.info, path, n) for n in entry if value.search(lines[n - 1]))
 
 
 @rule("ACR-DEP-008", "Dependabot allowed to run code from the manifests it updates", Severity.MEDIUM, "dependency",

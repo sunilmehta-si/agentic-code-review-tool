@@ -121,14 +121,14 @@ def _custom_rules(value) -> list[CustomRule]:
             pattern = re.compile(str(raw["pattern"]))
         except re.error as exc:
             raise ConfigError(f"{where} ({rid}): pattern is not a valid regular expression: {exc}.") from exc
-        level = str(raw.get("severity", "medium")).lower()
+        level = str(raw.get("severity") or "medium").lower()
         if level not in ("critical", "high", "medium", "low", "info"):
             raise ConfigError(f"{where} ({rid}): severity must be critical, high, medium, low or info.")
-        category = str(raw.get("category", "other"))
+        category = str(raw.get("category") or "other")
         if category not in CATEGORIES:
             raise ConfigError(f"{where} ({rid}): category must be one of {', '.join(CATEGORIES)}.")
         out.append(CustomRule(rid, str(raw["title"]), pattern, Severity.parse(level), tuple(_list(raw.get("files"), f"{where}.files")),
-                              str(raw.get("fix", "")), category, tuple(_list(raw.get("references"), f"{where}.references"))))
+                              str(raw.get("fix") or ""), category, tuple(_list(raw.get("references"), f"{where}.references"))))
     return out
 
 

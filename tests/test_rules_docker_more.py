@@ -26,6 +26,21 @@ class BuildPassword(unittest.TestCase):
             self.assertNotIn("ACR-DOCKER-013", ids("Dockerfile", f"FROM debian:13\n{line}\n", DF), line)
 
 
+class BuildPasswordOverLines(unittest.TestCase):
+    def lines(self, run):
+        from agentic_code_review.rules.base import run_rules
+        return [f.line for f in run_rules("Dockerfile", f"FROM debian:13\n{run}\nUSER 10001\n", DF) if f.rule_id == "ACR-DOCKER-013"]
+
+    def test_the_password_option_on_a_line_of_its_own(self):
+        self.assertEqual(self.lines("RUN useradd --create-home \\\n    --password \"$HASH\" \\\n    dev"), [3])
+        self.assertEqual(self.lines("RUN apt-get update && usermod \\\n  -p abc app"), [3])
+        self.assertEqual(self.lines("RUN echo pw | passwd \\\n  --stdin dev"), [2])
+
+    def test_another_commands_option_on_a_later_line_is_quiet(self):
+        self.assertEqual(self.lines("RUN useradd -m app \\\n && mkdir -p /data \\\n && chown app /data"), [])
+        self.assertEqual(self.lines("RUN useradd -m app && install \\\n  -p src dst"), [])
+
+
 class RemoteScript(unittest.TestCase):
     """ACR-DOCKER-003 and the workflow rule ACR-GHA-012 share one pattern."""
 
@@ -129,6 +144,26 @@ class InstallOptionValues(unittest.TestCase):
         self.assertIn("ACR-DOCKER-012", f)
 
 
+class PackagesAsTheShellReadsThem(unittest.TestCase):
+    def details(self, cmd):
+        from agentic_code_review.rules.base import run_rules
+        return [f.detail for f in run_rules("Dockerfile", f"FROM node:22.1\nRUN {cmd}\nUSER 10001\n", DF) if f.rule_id == "ACR-DOCKER-012"]
+
+    def test_npms_global_flag_may_follow_the_package(self):
+        for cmd in ("npm install pnpm -g", "npm i pnpm --global", "npm install --loglevel error pnpm -g && node -v"):
+            self.assertEqual(self.details(cmd), ["'pnpm' has no version."], cmd)
+        for cmd in ("npm install pnpm@9.1.0 -g", "npm install pnpm", "npm install && npm ls -g", "npm install -g pnpm@9.1.0"):
+            self.assertEqual(self.details(cmd), [], cmd)
+
+    def test_a_requirement_in_quotes_is_one_package(self):
+        self.assertEqual(self.details("pip install 'pkg @ https://example.com/pkg-1.0-py3-none-any.whl'"), [])
+        self.assertEqual(self.details("pip install \"torch >= 2.0\" flask"), ["'\"torch >= 2.0\"' has a range, not an exact version; 'flask' has no version."])
+        self.assertEqual(self.details("pip install \"tomli==2.2.1 ; python_version < '3.11'\""), [])
+        self.assertEqual(self.details("pip install \"tomli ; python_version < '3.11'\""), ["'\"tomli ; python_version < '3.11'\"' has no version."])
+        self.assertEqual(self.details("bash -c \"pip install flask==3.1.2\" && echo \"done\""), [])
+        self.assertEqual(self.details("pip install \"torch == 2.9.0\" 'numpy==2.3.4' > /dev/null"), [])
+
+
 class SecretInEnv(unittest.TestCase):
     def found(self, line):
         return "ACR-DOCKER-005" in ids("Dockerfile", f"FROM python:3.13-slim\n{line}\nUSER 10001\n", DF)
@@ -158,6 +193,13 @@ class SecretInEnv(unittest.TestCase):
         for line in ("ENV DB_PASSWORD=12345678", "ENV API_KEY=4096", "ENV HF_TOKEN=hf_4096", "ENV TOKENIZER=x HF_TOKEN=hf_a"):
             self.assertTrue(self.found(line), line)
 
+    def test_settings_about_passwords_and_tokens_are_not_secrets(self):
+        for line in ("ENV PASSWORD_HASH_ROUNDS=12", "ENV TOKEN_ALGORITHM=HS256 JWT_SECRET_ALGORITHM=RS256", "ENV SECRETS_MANAGER=aws",
+                     "ENV SECRETS_PROVIDER=vault SECRETS_BACKEND=vault", "ENV TOKEN_ISSUER=accounts TOKEN_AUDIENCE=api"):
+            self.assertFalse(self.found(line), line)
+        for line in ("ENV PASSWORD_HASH=pbkdf2", "ENV SECRET_KEY_BASE=abcdef", "ENV TOKEN_SECRET=abc", "ENV PASSWORD_ROUNDSX=abc"):
+            self.assertTrue(self.found(line), line)
+
 
 class AptLists(unittest.TestCase):
     def found(self, run):
@@ -174,6 +216,27 @@ class AptLists(unittest.TestCase):
     def test_apt_install_and_options_before_install_are_read(self):
         for run in ("RUN apt update && apt install -y curl", "RUN apt-get -qq update && apt-get -y --no-install-recommends install curl"):
             self.assertTrue(self.found(run), run)
+
+
+class AptListsOfTheFinalImage(unittest.TestCase):
+    INSTALL = "RUN apt-get update && apt-get install -y curl\n"
+    CLEAN = "RUN apt-get update && apt-get install -y gcc && rm -rf /var/lib/apt/lists/*\n"
+
+    def lines(self, dockerfile):
+        from agentic_code_review.rules.base import run_rules
+        return [f.line for f in run_rules("Dockerfile", dockerfile, DF) if f.rule_id == "ACR-DOCKER-006"]
+
+    def test_a_cleanup_that_is_commented_out_cleans_nothing(self):
+        self.assertEqual(self.lines(f"FROM debian:13\n{self.INSTALL}# RUN rm -rf /var/lib/apt/lists/*\n"), [2])
+        self.assertEqual(self.lines("FROM debian:13\nRUN apt-get install -y curl \\\n  # && rm -rf /var/lib/apt/lists/*\n  && true\n"), [2])
+
+    def test_a_cleanup_in_a_build_stage_is_not_the_final_images(self):
+        self.assertEqual(self.lines(f"FROM debian:13 AS build\n{self.CLEAN}FROM debian:13\n{self.INSTALL}"), [4])
+
+    def test_a_cleanup_in_the_final_stage_or_the_stage_it_starts_from(self):
+        self.assertEqual(self.lines(f"FROM debian:13 AS base\n{self.INSTALL}FROM base\nRUN rm -rf /var/lib/apt/lists/*\n"), [])
+        self.assertEqual(self.lines(f"FROM debian:13 AS Base\n{self.CLEAN}FROM golang:1.27 AS b\nFROM base\nRUN apt-get install -y curl\n"), [])
+        self.assertEqual(self.lines(f"FROM debian:13 AS build\n{self.INSTALL}FROM debian:13\n{self.CLEAN}"), [])      # thrown away
 
 
 class WorldWritable(unittest.TestCase):
@@ -227,6 +290,11 @@ class NonrootBaseImage(unittest.TestCase):
         for ref in ("gcr.io/distroless/static:nonroot", "gcr.io/distroless/cc-debian12:debug-nonroot"):
             self.assertEqual(ids("Dockerfile", f"FROM golang:1.27 AS b\nFROM {ref} AS run\nFROM run\n", DF), [], ref)
             self.assertEqual(ids("Dockerfile", f"FROM {ref}\nUSER root\n", DF), ["ACR-DOCKER-002"], ref)
+
+    def test_the_nonroot_tag_of_one_architecture(self):
+        for tag, user in (("nonroot-amd64", True), ("nonroot-arm64", True), ("debug-nonroot-arm64@sha256:" + "a" * 64, True),
+                          ("latest-amd64", False), ("debug-arm64", False)):
+            self.assertEqual("ACR-DOCKER-002" in ids("Dockerfile", f"FROM gcr.io/distroless/static-debian12:{tag}\n", DF), not user, tag)
 
 
 class LinesInsideAnInstruction(unittest.TestCase):

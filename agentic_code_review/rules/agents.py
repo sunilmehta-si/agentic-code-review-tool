@@ -95,18 +95,69 @@ def mcp_unpinned(path, text, lines):
         if re.search(r"(?i)\bcmd(\.exe)?$", cmd) and len(args) > 1 and args[0].lower() == "/c":
             cmd, args = args[1], args[2:]
         cmd = re.sub(r"(?i)\.(exe|cmd)$", "", cmd)
-        pkgs = [a for a in args if not a.startswith("-")]
-        if cmd.endswith("pipx") and pkgs[:1] == ["run"]:
-            pkgs = pkgs[1:]
-        if cmd.endswith(("npx", "bunx", "pnpx")) and pkgs and not re.search(r".@\d", pkgs[0]):
-            yield make(info, path, find_line(lines, f'"{name}"'),
-                       f"Server '{name}' runs '{public_url(pkgs[0])}' at whatever version is latest.")
-        # uvx takes pkg@1.2.3 as well as pkg==1.2.3, and a git source at a commit
-        if cmd.endswith(("uvx", "pipx")) and pkgs and "==" not in " ".join(args) and \
-                not any(re.search(r"^[\w.\[\],-]+@\d|^git\+\S+@[0-9a-f]{40}\b", a) for a in pkgs):
-            yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' runs '{public_url(pkgs[0])}' unpinned.")
-        if cmd == "docker" and any(re.match(r"^[\w./-]+(:latest)?$", a) and "/" in a for a in pkgs) and not any("@sha256:" in a for a in args):
-            yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' runs a container image without a digest.")
+        loose = None
+        if cmd.endswith(("npx", "bunx", "pnpx")):
+            loose = next((p for p in _packages(args, NPX_VALUES, NPX_PACKAGE) if not re.search(r".@\d", p)), None)
+            why = f"runs '{public_url(loose or '')}' at whatever version is latest."
+        elif cmd.endswith(("uvx", "pipx")):
+            args = args[1:] if cmd.endswith("pipx") and args[:1] == ["run"] else args
+            # uvx takes pkg@1.2.3 as well as pkg==1.2.3, and a git source at a commit
+            loose = next((p for p in _packages(args, UVX_VALUES, UVX_PACKAGE)
+                          if "==" not in p and not re.search(r"^[\w.\[\],-]+@\d|\bgit\+\S+@[0-9a-f]{40}\b", p)), None)
+            why = f"runs '{public_url(loose or '')}' unpinned."
+        elif re.search(r"(^|[\\/])docker$", cmd):
+            loose = _docker_image(args)
+            if "/" not in loose or not re.fullmatch(r"[\w./-]+(:\d+/[\w./-]+)?(:latest)?", loose):
+                loose = None
+            why = "runs a container image without a digest."
+        if loose is not None:
+            yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' {why}")
+
+
+# Options whose value is the next argument, and those that name the package when the command run from it has another name.
+NPX_VALUES = {"--registry", "-c", "--call", "-w", "--workspace", "--cache", "--prefix", "--userconfig"}
+NPX_PACKAGE = {"-p", "--package"}
+UVX_VALUES = {"-p", "--python", "-i", "--index-url", "--index", "--default-index", "--extra-index-url", "-f", "--find-links", "-w", "--with",
+              "--with-editable", "--with-requirements", "--cache-dir", "--directory", "--project", "--config-file", "--env-file",
+              "--refresh-package", "--pip-args", "--suffix"}
+UVX_PACKAGE = {"--from", "--spec"}
+
+
+def _packages(args: list[str], values: set[str], package: set[str]) -> list[str]:
+    """What npx or uvx installs: the packages its options name, else the first argument that is not an option or its value.
+    What follows that argument is the server's own command line."""
+    named, i = [], 0
+    while i < len(args):
+        option, given, value = args[i].partition("=")
+        if not option.startswith("-"):
+            return named or [args[i]]
+        if option in package | values and not given:
+            i += 1
+            value = args[i] if i < len(args) else ""
+        if option in package and value:
+            named.append(value)
+        i += 1
+    return named
+
+
+# docker run's options that take no value; every other one is followed by its value.
+DOCKER_FLAGS = {"--rm", "--init", "--interactive", "--tty", "--detach", "--privileged", "--publish-all", "--read-only", "--quiet",
+                "--no-healthcheck", "--oom-kill-disable"}
+
+
+def _docker_image(args: list[str]) -> str:
+    """The image `docker run` starts, or "". The arguments after it belong to the server, not to docker."""
+    if "run" not in args or not (args[0] in ("run", "container") or args[0].startswith("-")):
+        return ""                                      # docker exec, docker compose run, docker mcp gateway run
+    rest = iter(args[args.index("run") + 1:])
+    for a in rest:
+        if not a.startswith("-"):
+            return a
+        # -it is two flags; -v and -itv take the next argument, -v/src:/dst and --volume=/src:/dst have theirs
+        takes_next = a not in DOCKER_FLAGS and "=" not in a if a.startswith("--") else re.fullmatch(r"-[itdPq]*[^itdPq]", a)
+        if takes_next:
+            next(rest, None)
+    return ""
 
 
 @rule("ACR-MCP-002", "Credential stored in plain text in an MCP config", Severity.CRITICAL, "secrets", MCP,
@@ -118,11 +169,47 @@ def mcp_secret(path, text, lines):
             v = str(value)
             if CRED_NAME.search(key) and not NOT_CRED_NAME.search(key) and len(v) >= 8 and not PLACEHOLDER.search(v):
                 yield make(info, path, _setting_line(lines, name, key), f"'{key}' for server '{name}' is a literal value (not shown).")
-        # Remote servers sometimes take the key in the URL, where it also lands in proxy and server logs.
-        url = _url(cfg)
-        for key, value in re.findall(r"[?&]([^=&#]+)=([^&#]*)", url):
-            if CRED_NAME.search(key) and len(value) >= 8 and not PLACEHOLDER.search(value):
-                yield make(info, path, find_line(lines, f"{key}="), f"Server '{name}' has '{key}' in its URL (value not shown).")
+        args = _args(cfg)
+        for at, key in _argument_credentials(args):
+            line = find_line(lines, json.dumps(args[at], ensure_ascii=False), _setting_line(lines, name, "args"))
+            yield make(info, path, line, f"'{key}' for server '{name}' is a literal value in its arguments (not shown).")
+        # Remote servers sometimes take the key in the URL, where it also lands in proxy and server logs. A bridge such as
+        # mcp-remote is given that URL as an argument.
+        for url in (_url(cfg), *(a for a in args if re.match(r"(?i)https?://", a))):
+            for key, value in re.findall(r"[?&]([^=&#]+)=([^&#]*)", url):
+                if CRED_NAME.search(key) and len(value) >= 8 and not PLACEHOLDER.search(value):
+                    yield make(info, path, find_line(lines, f"{key}="), f"Server '{name}' has '{key}' in its URL (value not shown).")
+
+
+# --api-key=value, -e API_KEY=value, or a header: "Authorization: Bearer value"
+NAMED_ARGUMENT = re.compile(r"(?:-e(?=\w)|--env=|--header=|-{1,2})?([\w-]+)(?:=|:\s*(?!/))(.+)", re.S)
+# Not the credential: a file it is read from, or the name of the variable that holds it.
+KEPT_ELSEWHERE = re.compile(r"[~.@]?/|@|[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$")
+
+
+def _argument_credentials(args: list[str]) -> list[tuple[int, str]]:
+    """Where a server's arguments hold a credential, and its name: every client shows them, and so does `ps`."""
+    found = []
+    for i, arg in enumerate(args):
+        at, key, value = i, "", ""
+        if m := NAMED_ARGUMENT.fullmatch(arg):
+            key, value = m.groups()
+        elif re.fullmatch(r"(?i)--?[\w-]*(token|secret|password|passwd|key)", arg) and i + 1 < len(args):
+            at, key, value = i + 1, arg.lstrip("-"), args[i + 1]
+        if CRED_NAME.search(key) and not NOT_CRED_NAME.search(key) and len(value) >= 8 and not value.startswith("-") \
+                and not PLACEHOLDER.search(value) and not KEPT_ELSEWHERE.match(value):
+            found.append((at, key))
+    return found
+
+
+def _host_path(arg: str) -> str:
+    """The directory of this machine that an argument hands over: a directory as it is, the source of a container's mount
+    (/src:/dst, --volume=/src:/dst, type=bind,source=/src,target=/dst)."""
+    if m := re.search(r"(?:^|,)(?:source|src)=([^,]*)", arg.removeprefix("--mount=")):
+        return m.group(1)
+    arg = re.sub(r"^(--volume=|-v(?=.))", "", arg)
+    m = re.match(r"([^:]*):/", arg)
+    return m.group(1) if m and not re.match(r"[A-Za-z]:/", arg) else arg
 
 
 @rule("ACR-MCP-003", "MCP server over plain HTTP or with broad host access", Severity.HIGH, "ai-security", MCP,
@@ -136,7 +223,7 @@ def mcp_exposure(path, text, lines):
         if url.lower().startswith("http://") and not THIS_MACHINE.match(url):
             yield make(info, path, find_line(lines, url), f"Server '{name}' talks to {public_url(url)} without TLS.")
         args = _args(cfg)
-        broad = [a for a in args if a in ("/", "~", "$HOME", "${HOME}", "/Users", "/home", "C:\\") or a.startswith("/:/")]
+        broad = [a for a in map(_host_path, args) if a.rstrip("/\\") in {b.rstrip("/\\") for b in BROAD_DIRS} and a]
         # A container server given the host's Docker socket, or its PID or network namespace, is no longer contained:
         # the socket alone lets it start a privileged container on the host.
         host = [a for a in args if re.search(r"(^|[=,:])/(var/)?run/docker\.sock\b", a)
@@ -245,6 +332,11 @@ def agent_shell_allow(path, text, lines):
                        severity=Severity.MEDIUM)
 
 
+# One tool of allowed-tools, with what it is limited to: Read, Bash(git diff:*). The list is written with spaces or commas,
+# in brackets, or one to a line.
+TOOL = re.compile(r"(?<![\w-])[A-Za-z]\w*(?:\([^)]*\))?")
+
+
 @rule("ACR-SKILL-004", "Agent skill pre-approves unrestricted shell access", Severity.MEDIUM, "ai-security", SKILL,
       fix="List only the commands the skill needs in allowed-tools, e.g. Bash(git diff:*), so loading the skill can't "
           "silently grant the agent any shell command.",
@@ -258,17 +350,17 @@ def skill_shell(path, text, lines):
         return
     in_list = False
     for i in range(1, end):
-        line = lines[i]
+        line = re.sub(r"(^|\s)#.*", "", lines[i])
         m = re.match(r"^allowed-tools\s*:\s*(.*)$", line)
         if m:
             in_list = not m.group(1).strip()
-            entries = [e.strip(" '\"[]") for e in m.group(1).split(",")]
+            entries = TOOL.findall(m.group(1))
         elif in_list and re.match(r"^\s*-\s*", line):
-            entries = [line.strip()[1:].strip(" '\"")]
+            entries = TOOL.findall(line)
         else:
             in_list = in_list and line.startswith((" ", "\t"))
             continue
-        if any(re.fullmatch(r"Bash(\(\s*\*?\s*\))?", e) for e in entries):
+        if any(re.fullmatch(r"Bash(\(\s*(:?\*)?\s*\))?", e) for e in entries):
             yield make(info, path, i + 1)
 
 

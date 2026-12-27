@@ -11,8 +11,10 @@ from .base import LINE_FILTERS, make, rule
 
 TF = ["terraform"]
 SENSITIVE_PORTS = {22, 3389, 3306, 5432, 1433, 27017, 6379, 9200, 5601, 2375, 2376, 6443, 10250}
-# Where a rule's sources are listed, up to the end of the list, which terraform fmt often puts one item to a line.
-SOURCES = re.compile(r"(cidr_blocks|source_ranges|source_address_prefix(es)?|cidr_ipv[46])\s*=\s*(?P<value>\[[^\]]*|[^\n]*)")
+# Where a rule's sources are listed, up to the end of the list, which terraform fmt often puts one item to a line, or of
+# the single value, which a comma ends in an object written on one line.
+# egress_cidr_blocks, an input of the usual security group module, says where traffic may go.
+SOURCES = re.compile(r"(?<!\w)(?!egress)\w*(cidr_blocks|source_ranges|source_address_prefix(es)?|cidr_ipv[46])\s*=\s*(?P<value>\[[^\]]*|[^\n,]*)")
 ANYWHERE = re.compile(r'"(0\.0\.0\.0/0|::/0|\*|Internet)"')
 
 
@@ -110,7 +112,7 @@ def _ports(block: str) -> set[int]:
     # Either may be written first, and -1 (ICMP) is no port.
     for lo, hi in zip(re.findall(r'\bfrom_port\s*=\s*"?(-?\d+)', block), re.findall(r'\bto_port\s*=\s*"?(-?\d+)', block)):
         add(lo, hi)
-    for spec in re.findall(r"destination_port_ranges?\s*=\s*(\[[^\]]*|[^\n]*)", block):
+    for spec in re.findall(r"destination_port_ranges?\s*=\s*(\[[^\]]*|[^\n,]*)", block):
         for lo, hi in _port_items(spec.lstrip("[")):
             add("0" if lo == "*" else lo, "65535" if lo == "*" else hi or lo)
     for spec in re.findall(r"\bports\s*=\s*\[([^\]]*)", block):          # GCP: "22" or "8000-9000"
@@ -130,19 +132,33 @@ def _port_items(spec: str) -> list[tuple[str, str]]:
 ALL_PORTS = re.compile(r'\b(ip_)?protocol\s*=\s*("(-1|all)"|-1\b)', re.I)  # AWS -1 / GCP "all": every port, every protocol
 
 
-def _nested(lines: list[str], start: int, end: int, name: str):
-    """(start, end) of each `name { ... }` block nested inside lines start..end."""
-    i = start
-    while i <= end:
-        if re.match(rf"^\s*{name}\s*\{{", lines[i - 1]):
-            depth = 0
-            for j in range(i, end + 1):
-                depth += lines[j - 1].count("{") - lines[j - 1].count("}")
-                if depth <= 0:
-                    yield i, j
-                    i = j
-                    break
-        i += 1
+def _closes(blank: str, start: int) -> int | None:
+    """Where the bracket that opens at `start` closes, just past it. `blank` is the text with its strings blanked."""
+    depth = 0
+    for i in range(start, len(blank)):
+        depth += (blank[i] in "{[") - (blank[i] in "}]")
+        if depth == 0:
+            return i + 1
+    return None
+
+
+def _nested(text: str, name: str) -> list[tuple[int, int]]:
+    """(start, end) in `text` of each `name { ... }` block, of each `dynamic "name" { ... }` block that writes them, and
+    of each object of a `name = [{ ... }, { ... }]` list, which is the same thing as an attribute."""
+    blank = STRING.sub(lambda m: "x" * len(m.group(0)), text)
+    out, pos = [], 0
+    header = re.compile(rf'^[ \t]*(?:(?:{name}|dynamic\s+"{name}")\s*(?=\{{)|{name}\s*=\s*(?=\[))', re.M)
+    while (m := header.search(text, pos)):
+        end = _closes(blank, m.end())
+        pos = end or m.end()
+        if end and text[m.end()] == "{":
+            out.append((m.start(), end))
+        elif end:
+            i = m.end() + 1
+            while (i := blank.find("{", i, end)) >= 0:
+                out.append((i, _closes(blank, i) or end))
+                i = out[-1][1]
+    return out
 
 
 # Rules that let nothing in: outbound ones, and Azure's access = "Deny".
@@ -160,28 +176,30 @@ def open_ingress(path, text, lines):
             continue
         if "egress_rule" in header:
             continue
-        # Inline ingress blocks, and a network security group's rules, are judged one by one, so an open egress block or
-        # an outbound rule never counts for or against them.
-        units = list(_nested(code, start, end, "ingress")) or list(_nested(code, start, end, "security_rule")) or [(start, end)]
+        # Inline ingress blocks, and a network security group's rules, are judged one by one, and an egress block is left
+        # out, so an open egress block or an outbound rule never counts for or against them.
+        block = "\n".join(code[start - 1:end])
+        for a, b in _nested(block, "egress") + _nested(block, r"egress_with_\w+"):
+            block = block[:a] + re.sub(r"[^\n]", " ", block[a:b]) + block[b:]
+        units = _nested(block, "ingress") or _nested(block, "security_rule")
+        # terraform-aws-modules/security-group: each entry names its own sources, unless ingress_cidr_blocks does for all.
+        if not units and not re.search(r"\bingress_(ipv6_)?cidr_blocks\s*=", block):
+            units = _nested(block, r"ingress_with_\w+")
+        units = units or [(0, len(block))]
         for s, e in units:
-            unit = ports = "\n".join(code[s - 1:e])
+            unit = ports = block[s:e]
             if NOT_LET_IN.search(unit):
                 continue
-            allow = ["\n".join(code[a - 1:b]) for a, b in _nested(code, s, e, "allow")]
-            if "google_compute_firewall" in header and (allow or any(_nested(code, s, e, "deny"))):
+            allow = [unit[a:b] for a, b in _nested(unit, "allow")]
+            if "google_compute_firewall" in header and (allow or _nested(unit, "deny")):
                 ports = "\n".join(allow)               # what the rule denies is closed
             every = ALL_PORTS.search(ports) or any(GCP_TCP.search(a) and not re.search(r"\bports\s*=", a) for a in allow)
             exposed = SENSITIVE_PORTS if every else _ports(ports) & SENSITIVE_PORTS
             if not exposed:
                 continue
             what = "Every port is" if every else f"Ports {sorted(exposed)[:6]} are"
-            for i in (s + n for n in _open_sources(unit)):
-                if not (units == [(start, end)] and _in_egress(code, start, end, i)):
-                    yield make(info, path, i, f"{what} reachable from anywhere.")
-
-
-def _in_egress(lines: list[str], start: int, end: int, line: int) -> bool:
-    return any(s <= line <= e for s, e in _nested(lines, start, end, "egress"))
+            for n in _open_sources(unit):
+                yield make(info, path, start + block.count("\n", 0, s) + n, f"{what} reachable from anywhere.")
 
 
 @rule("ACR-TF-002", "Storage or data service exposed publicly", Severity.HIGH, "iac", TF,
@@ -197,7 +215,9 @@ def public_data(path, text, lines):
       fix="Enable encryption at rest, require HTTPS, and set the minimum TLS version to 1.2.")
 def encryption(path, text, lines):
     pat = re.compile(r'\b(encrypted|storage_encrypted|enable_https_traffic_only|https_traffic_only_enabled|encryption_at_host_enabled)\s*=\s*false'
-                     r'|min(imum)?_tls_version\s*=\s*"(TLS1_0|TLS1_1|1\.0|1\.1|TLSv1|TLSv1\.1)"')
+                     # Azure's TLS1_0, Google's TLS_1_0, Cloudflare's 1.0; CloudFront's minimum_protocol_version has a policy's year
+                     r'|min(imum)?_tls_version\s*=\s*"(TLS_?1_0|TLS_?1_1|1\.0|1\.1|TLSv1|TLSv1\.1)"'
+                     r'|\bminimum_protocol_version\s*=\s*"(SSLv3|TLSv1(_2016)?|TLSv1\.1_2016)"')
     yield from _settings(encryption.info, path, lines, pat)
 
 
@@ -247,14 +267,21 @@ def cluster_endpoint(path, text, lines):
     pat = re.compile(r'endpoint_public_access\s*=\s*true|private_cluster_enabled\s*=\s*false|enable_legacy_abac\s*=\s*true'
                      r'|local_account_disabled\s*=\s*false')
     code, _heredoc = _code(lines)
-    # An EKS endpoint that is public only to the networks listed in public_access_cidrs is the fix this rule gives. An
-    # empty list is AWS's default, everyone.
-    listed = [(start, end) for start, end, _header in _blocks(lines)
-              if (m := re.search(r"public_access_cidrs\s*=\s*(\[[^\]]*\]|[^\n]+)", "\n".join(code[start - 1:end])))
-              and not ANYWHERE.search(m.group(1)) and not re.fullmatch(r"\[\s*\]\s*", m.group(1))]
+    # A public endpoint that answers only the networks listed for it is the fix this rule gives. EKS names them in
+    # public_access_cidrs, AKS in authorized_ip_ranges. An empty list is the default, everyone.
+    listed = {setting: [(start, end) for start, end, _header in _blocks(lines)
+                        if (m := re.search(networks + r"\s*=\s*(\[[^\]]*\]|[^\n]+)", "\n".join(code[start - 1:end])))
+                        and not ANYWHERE.search(m.group(1)) and not re.fullmatch(r"\[\s*\]\s*", m.group(1))]
+              for setting, networks in (("endpoint_public_access", "public_access_cidrs"),
+                                        ("private_cluster_enabled", "authorized_ip_ranges"))}
     for f in _settings(cluster_endpoint.info, path, lines, pat):
-        if not ("endpoint_public_access" in code[f.line - 1] and any(start <= f.line <= end for start, end in listed)):
+        if not any(setting in code[f.line - 1] and any(start <= f.line <= end for start, end in blocks)
+                   for setting, blocks in listed.items()):
             yield f
+
+
+# The names a repository's default branch and its development branch go by: each new commit moves them.
+MOVING_REF = re.compile(r"(refs/heads/.+|main|master|HEAD|develop|trunk)")
 
 
 @rule("ACR-TF-006", "Module source not pinned to a version", Severity.LOW, "iac", TF,
@@ -272,18 +299,29 @@ def module_pin(path, text, lines):
         if not src or src.group(1).startswith(("./", "../")):
             continue
         s = src.group(1)
-        # ref is one argument of the URL's query and need not be the first: ?depth=1&ref=v1.2.0.
-        pinned = bool(re.search(r"[?&]ref=", s)) if s.startswith(("git::", "github.com", "git@")) else \
-            bool(re.search(r"^\s*version\s*=", block, re.M))
+        # ref is one argument of the URL's query and need not be the first: ?depth=1&ref=v1.2.0. A branch is no pin.
+        ref = re.search(r"[?&]ref=([^&]*)", s)
+        if ref or s.startswith(("git::", "github.com", "git@")):
+            pinned = bool(ref and ref.group(1)) and not MOVING_REF.fullmatch(ref.group(1))
+        else:
+            pinned = bool(re.search(r"^\s*version\s*=", block, re.M))
         if not pinned:
             yield make(info, path, start, f"Module source '{s}' is not pinned.")
+
+
+# Resources that take deletion_protection = false and hold no data of their own: Google's provider turns the protection on
+# by default, so every cluster, service, job and VM that Terraform may replace has to say false.
+NO_DATA = re.compile(r'resource\s+"google_(container_cluster|cloud_run_v2_\w+|compute_(region_)?instance\w*|workflows_workflow|project|folder)"')
 
 
 @rule("ACR-TF-007", "Database can be destroyed without protection or a final backup", Severity.MEDIUM, "iac", TF,
       fix="Set deletion_protection = true and keep a final snapshot (skip_final_snapshot = false) on stateful data stores.")
 def db_protection(path, text, lines):
     pat = re.compile(r"\bdeletion_protection(_enabled)?\s*=\s*false|\bskip_final_snapshot\s*=\s*true|\bprevent_destroy\s*=\s*false")
-    yield from _settings(db_protection.info, path, lines, pat)
+    compute = [(start, end) for start, end, header in _blocks(lines) if NO_DATA.match(header)]
+    for f in _settings(db_protection.info, path, lines, pat):
+        if not any(start <= f.line <= end for start, end in compute):
+            yield f
 
 
 @rule("ACR-TF-008", "Instance metadata reachable without session tokens (credential theft via SSRF)", Severity.MEDIUM, "iac", TF,
@@ -385,14 +423,17 @@ def iam_access_key(path, text, lines):
 def gce_default_account(path, text, lines):
     info = gce_default_account.info
     kinds = ("google_compute_instance", "google_compute_instance_template", "google_compute_region_instance_template")
+    code, _heredoc = _code(lines)
     for start, end, header in _blocks(lines):
         if not re.match(rf'^resource\s+"({"|".join(kinds)})"', header):
             continue
-        body = "\n".join(lines[start - 1:end])
+        body = "\n".join(code[start - 1:end])
         sa = re.search(r"service_account\s*\{([^{}]*)\}", body)
-        if not sa or not re.search(r"cloud-platform", sa.group(1)):
+        # The whole scope: cloud-platform.read-only is another one.
+        if not sa or not re.search(r'\bcloud-platform"', sa.group(1)):
             continue
-        email = re.search(r"email\s*=\s*([^\n]+)", sa.group(1))
+        # null and "" are how an optional variable leaves the email out.
+        email = re.search(r'\bemail\s*=\s*(?!\s|null\s*$|""\s*$)([^\n]+)', sa.group(1), re.M)
         if email is None or re.search(r"-compute@developer\.gserviceaccount\.com|default_service_account", email.group(1)):
             yield make(info, path, start + body[:sa.start()].count("\n"),
                        "service_account has the cloud-platform scope and no email of its own, so the VM gets the "

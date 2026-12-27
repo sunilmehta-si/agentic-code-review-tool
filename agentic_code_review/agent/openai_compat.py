@@ -6,6 +6,7 @@ ACR_OPENAI_API_KEY or OPENAI_API_KEY (optional for local servers).
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import random
@@ -13,7 +14,7 @@ import time
 import urllib.error
 import urllib.request
 
-from .review import SYSTEM_PROMPT, AgentError, parse_result
+from .review import SYSTEM_PROMPT_WITH_SCHEMA, AgentError, parse_result
 from .tools import TOOL_SPECS, RepoTools
 
 RETRYABLE = {408, 409, 429, 500, 502, 503, 504}
@@ -45,7 +46,7 @@ class OpenAICompatReviewer:
                 if exc.code not in RETRYABLE or attempt == 3:
                     detail = exc.read().decode(errors="replace")[:200]
                     raise AgentError(f"Model endpoint returned HTTP {exc.code}: {detail}") from exc
-            except (urllib.error.URLError, TimeoutError) as exc:
+            except (OSError, http.client.HTTPException) as exc:      # URLError, a timeout, a connection closed mid-answer
                 if attempt == 3:
                     raise AgentError(f"Could not reach {self.base_url}: {exc}") from exc
             time.sleep(min(2 ** attempt + random.random(), 20))
@@ -54,7 +55,7 @@ class OpenAICompatReviewer:
     def review(self, user_message: str, tools: RepoTools) -> dict:
         tool_defs = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                        "parameters": t["schema"]}} for t in TOOL_SPECS]
-        messages: list = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user_message}]
+        messages: list = [{"role": "system", "content": SYSTEM_PROMPT_WITH_SCHEMA}, {"role": "user", "content": user_message}]
         for _ in range(self.max_steps):
             data = self._transport({"model": self.model, "messages": messages, "tools": tool_defs,
                                     "max_tokens": 16000, "temperature": 0})

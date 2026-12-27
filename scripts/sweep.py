@@ -61,6 +61,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=1, help="Seed for the sample (default 1).")
     args = ap.parse_args(argv)
     random.seed(args.seed)
+    args.repos = [repo.resolve() for repo in args.repos]          # "." has no name to file its findings under
+    for folder in (*args.repos, *([args.before] if args.before else [])):
+        if not folder.is_dir():
+            ap.error(f"{folder} is not a directory")              # it would be swept as a repository without findings
+    names = collections.Counter(repo.name for repo in args.repos)
+    if twice := sorted(name for name, n in names.items() if n > 1):
+        ap.error(f"two repositories are called {', '.join(twice)}, and each writes <name>.json")
 
     by_repo = {repo.name: sweep(repo, args.out) for repo in args.repos}
     now = counts(by_repo)

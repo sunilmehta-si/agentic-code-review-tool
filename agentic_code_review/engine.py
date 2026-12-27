@@ -6,7 +6,6 @@ deterministic part first means every finding is reproducible and placed on an ex
 from __future__ import annotations
 
 import fnmatch
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -61,12 +60,15 @@ def _timed(fn, *args):
     return fn(*args), time.perf_counter() - start
 
 
+def _covers(pattern: str, rule_id: str) -> bool:
+    """Whether a rule id or glob from .acr.yml names the rule, in any case, as `acr:ignore[...]` and `acr explain` read it."""
+    return fnmatch.fnmatchcase(rule_id.upper(), pattern.strip().upper())
+
+
 def _override(rule_id: str, overrides: dict[str, Severity]) -> Severity | None:
     """Exact rule id first, then the most specific matching glob (longest pattern), e.g. 'hadolint:*'."""
-    if rule_id in overrides:
-        return overrides[rule_id]
-    for pat in sorted(overrides, key=len, reverse=True):
-        if fnmatch.fnmatchcase(rule_id, pat):
+    for pat in sorted(overrides, key=lambda pat: (pat.upper() == rule_id.upper(), len(pat)), reverse=True):
+        if _covers(pat, rule_id):
             return overrides[pat]
     return None
 
@@ -77,7 +79,7 @@ def _is_lock(path: str) -> bool:
 
 def apply_policy(findings: list[Finding], disable: tuple[str, ...], overrides: dict[str, Severity]) -> list[Finding]:
     """Repository policy: drop disabled rules (ids or globs) and apply per-rule severity overrides."""
-    findings = [f for f in findings if not any(fnmatch.fnmatch(f.rule_id, pat) for pat in disable)]
+    findings = [f for f in findings if not any(_covers(pat, f.rule_id) for pat in disable)]
     for f in findings:
         level = _override(f.rule_id, overrides)
         if level is not None:
@@ -125,9 +127,11 @@ def _run_custom(custom_rules, path: str, lines: list[str]) -> list[Finding]:
         if cr.files and not any(fnmatch.fnmatch(path, g) or fnmatch.fnmatch(name, g) for g in cr.files):
             continue
         for i, line in enumerate(lines, start=1):
-            if cr.pattern.search(line) and not rules_base.ignored(line, cr.rule_id):
-                out.append(Finding(rule_id=cr.rule_id, title=cr.title, severity=cr.severity, path=path, line=i, tool="acr",
-                                   category=cr.category, fix=cr.fix, references=list(cr.references)))
+            if cr.pattern.search(line):
+                f = Finding(rule_id=cr.rule_id, title=cr.title, severity=cr.severity, path=path, line=i, tool="acr",
+                            category=cr.category, fix=cr.fix, references=list(cr.references))
+                if not rules_base.suppressed(lines, f):         # notes a marker whose date has passed
+                    out.append(f)
     return out
 
 
@@ -191,7 +195,7 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
     ran, missing, failed = [], [], {}
     if use_scanners:
         wanted = only_scanners
-        from .scanners.tools import ALL_SCANNERS, ScannerError
+        from .scanners.tools import ALL_SCANNERS, TIMEOUT, ScannerError, env_count
         installed = {s.name for s in available_scanners(wanted)}
         missing = [s.name for s in ALL_SCANNERS if (wanted is None or s.name in wanted) and s.name not in installed]
         all_kinds = set().union(*file_kinds.values()) if file_kinds else set()
@@ -201,7 +205,8 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
             if targets and ("*" in scanner.kinds or scanner.kinds & all_kinds):
                 jobs.append((scanner, targets))
         # Scanners are separate processes, so threads run them concurrently; results keep a stable order.
-        workers = max(1, min(len(jobs), int(os.environ.get("ACR_SCANNER_WORKERS", "4"))))
+        workers = max(1, min(len(jobs), env_count("ACR_SCANNER_WORKERS", 4)))
+        env_count("ACR_SCANNER_TIMEOUT", TIMEOUT)  # a mistake in it stops the run here, not every scanner in turn
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [(scanner, pool.submit(_timed, scanner.run, root, targets)) for scanner, targets in jobs]
             for scanner, fut in futures:

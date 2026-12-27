@@ -12,6 +12,7 @@ that is a deliberate, harmless fixture.
 from __future__ import annotations
 
 import argparse
+import codecs
 import fnmatch
 import re
 import subprocess
@@ -25,7 +26,7 @@ RULES: list[tuple[str, re.Pattern[str]]] = [
     ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
     ("github-fine-grained-token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{50,}\b")),
     ("slack-token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
-    ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
+    ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}(?!\w)")),
     ("anthropic-api-key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}\b")),
     ("openai-api-key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{32,}\b")),
     ("stripe-live-key", re.compile(r"\b[sr]k_live_[A-Za-z0-9]{16,}\b")),
@@ -35,7 +36,9 @@ RULES: list[tuple[str, re.Pattern[str]]] = [
     (
         "hardcoded-credential",
         re.compile(
-            r"(?i)[a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[a-z0-9_.-]*"
+            # What comes before the word is not needed, and what follows it is bounded: each start would otherwise read
+            # to the end of a long line without a space again.
+            r"(?i)(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[a-z0-9_.-]{0,80}"
             r"\s*[:=]\s*['\"]([^'\"\s]{12,})['\"]"
         ),
     ),
@@ -66,12 +69,9 @@ def scan_line(line: str) -> list[str]:
         return []
     hits = []
     for name, pattern in RULES:
-        match = pattern.search(line)
-        if not match:
-            continue
-        if name == "hardcoded-credential" and PLACEHOLDER.search(match.group(1)):
-            continue
-        hits.append(name)
+        # A placeholder can come before a real value on one line.
+        if any(name != "hardcoded-credential" or not PLACEHOLDER.search(m.group(1)) for m in pattern.finditer(line)):
+            hits.append(name)
     return hits
 
 
@@ -83,7 +83,8 @@ def forbidden_name(path: str) -> bool:
 
 
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=True, errors="replace").stdout
+    # Decoded here: text=True would make a line break of a lone carriage return inside a line.
+    return subprocess.run(["git", *args], check=True, capture_output=True).stdout.decode("utf-8", errors="replace")
 
 
 def names(*args: str) -> list[str]:
@@ -92,12 +93,24 @@ def names(*args: str) -> list[str]:
     return [name for name in git(*args, "-z").split("\0") if name]
 
 
+def _name(header: str) -> str:
+    """The path in a `+++ b/path` line. git quotes one with a quote, a backslash or a non-ASCII letter in it, and ends one
+    with a space in it with a tab."""
+    if header.startswith('"'):
+        header = codecs.escape_decode(header[1:header.rindex('"')].encode())[0].decode("utf-8", errors="replace")
+    return header.rstrip("\t").removeprefix("b/")
+
+
 def added_lines(diff: str) -> list[tuple[str, str]]:
-    current, out = "?", []
-    for raw in diff.splitlines():
-        if raw.startswith("+++ b/"):
-            current = raw[6:]
-        elif raw.startswith("+") and not raw.startswith("+++"):
+    current, header, out = "?", True, []
+    for raw in diff.split("\n"):                 # not splitlines(), which also breaks at a form feed or U+2028
+        if raw.startswith("diff "):
+            header = True
+        elif raw.startswith("@@"):               # from here to the next file, +++ is an added line that starts with ++
+            header = False
+        elif header and raw.startswith("+++ "):
+            current = _name(raw[4:])
+        elif not header and raw.startswith("+"):
             out.append((current, raw[1:]))
     return out
 
@@ -111,8 +124,9 @@ def scan_added(diff: str, label: str = "") -> list[Finding]:
 
 
 # The added lines as they are in the files: not what an external diff tool (diff.external) or a textconv filter prints,
-# and not "Binary files differ" for a path that .gitattributes marks -diff or binary.
-AS_TEXT = ("-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text")
+# and not "Binary files differ" for a path that .gitattributes marks -diff or binary. Names start with a/ and b/ whatever
+# diff.noprefix and diff.mnemonicPrefix say.
+AS_TEXT = ("-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 def run_staged() -> list[Finding]:
@@ -126,10 +140,10 @@ def run_all() -> list[Finding]:
         if forbidden_name(path):
             findings.append(Finding("forbidden-file", path, path))
         try:
-            with open(path, encoding="utf-8", errors="strict") as handle:
+            with open(path, encoding="utf-8", errors="replace") as handle:
                 for number, line in enumerate(handle, 1):
                     findings += [Finding(r, f"{path}:{number}", line) for r in scan_line(line)]
-        except (UnicodeDecodeError, IsADirectoryError, FileNotFoundError):
+        except (IsADirectoryError, FileNotFoundError):
             continue
     return findings
 

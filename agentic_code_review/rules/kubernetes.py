@@ -15,7 +15,8 @@ from .base import LINE_FILTERS, is_fixture, line_matches, make, rule
 K8S = ["kubernetes", "helm-template"]
 PSS = "https://kubernetes.io/docs/concepts/security/pod-security-standards/"
 POLICY_DOC = re.compile(r"^apiVersion:\s*(kyverno\.io|templates\.gatekeeper\.sh|constraints\.gatekeeper\.sh)/")
-WORKLOADS = {"Pod", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob"}
+WORKLOADS = {"Pod", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "ReplicationController", "Job",
+             "CronJob"}
 
 CRD_KIND = re.compile(r"^kind:\s*CustomResourceDefinition\s*(?:#.*)?$")
 DOC_BREAK = re.compile(r"^---\s*(?:#.*)?$")
@@ -72,7 +73,7 @@ def host_path(path, text, lines):
     sock = re.compile(r"\b(docker|containerd|crio|cri-dockerd)\.sock\b")
     # hostPath may open the volume's list entry. It is a mapping there; the plain path a kind cluster's extraMounts and
     # kubeadm's extraVolumes take under the same name configures the node itself, not a pod.
-    pat = re.compile(r"(^\s*(-\s+)*|[{,]\s*)(?P<key>hostPath)\s*:\s*($|[#{&*])")
+    pat = re.compile(r"(^\s*(-\s+)*|[{,]\s*)(?P<key>['\"]?hostPath)['\"]?\s*:\s*($|[#{&*])")
     for f in line_matches(info, path, lines, pat):
         m = pat.search(lines[f.line - 1])
         # Its value: the rest of the line and the lines indented below the key, not the volume after it.
@@ -149,20 +150,38 @@ def image_pin(path, text, lines):
     info = image_pin.info
     # Kyverno/Gatekeeper policies contain image *patterns* that enforce pinning, not images
     policies = _document_lines(lines, POLICY_DOC)
-    pat = re.compile(r"^\s*-?\s*image\s*:\s*(?:&\S+\s+)?['\"]?([^'\"\s#]+)")      # &name: a YAML anchor on the value
     for i, line in enumerate(lines, start=1):
-        m = pat.match(line)
-        if not m or "{{" in line or i in policies:
+        if "{{" in line or i in policies:
             continue
-        ref = m.group(1)
-        # A ${VAR} or $(VAR) is filled in at deploy time (envsubst, kustomize, Tekton), so the pin is not in this file.
-        if "@sha256:" in ref or "*" in ref or ref.startswith("!") or "$" in ref:
-            continue
-        name = ref.rsplit("/", 1)[-1]
-        if re.fullmatch(r"<[^<>]+>", name):       # <DOCKER_IMAGE>: whoever fills it in chooses the tag
-            continue
-        if ":" not in name or name.endswith(":latest"):
-            yield make(info, path, i, f"Image '{ref}' can change underneath you.")
+        for ref in _images(re.sub(r"(^|\s)#.*", "", line), lines[i:]):
+            if not _pinned(ref):
+                yield make(info, path, i, f"Image '{ref}' can change underneath you.")
+
+
+# At the start of its line, or inside a flow mapping: - {name: web, image: nginx}. &name is a YAML anchor on the value.
+# Not "image" in quotes: that is mostly JSON kept in a ConfigMap, where a chart's values give the tag beside it.
+IMAGE = re.compile(r"(^\s*(?:-\s*)?|[{,]\s*)image\s*:\s*(?:&\S+\s+)?")
+
+
+def _images(line: str, after: list[str]):
+    """The images a line names. A block scalar (image: >-) has its text on the next line that has any."""
+    for m in IMAGE.finditer(line):
+        value = line[m.end():]
+        if re.fullmatch(r"[|>][-+\d]*\s*", value):
+            value = next((text.strip() for text in after if text.strip()), "")
+        ref = re.match(r"['\"]?([^'\"\s,{}\[\]]+)", value)
+        if ref and ref.group(1) not in ("null", "~"):
+            yield ref.group(1)
+
+
+def _pinned(ref: str) -> bool:
+    # A ${VAR} or $(VAR) is filled in at deploy time (envsubst, kustomize, Tekton), so the pin is not in this file.
+    if "@sha256:" in ref or "*" in ref or ref.startswith("!") or "$" in ref:
+        return True
+    name = ref.rsplit("/", 1)[-1]
+    if re.fullmatch(r"<[^<>]+>", name):       # <DOCKER_IMAGE>: whoever fills it in chooses the tag
+        return True
+    return ":" in name and not name.endswith(":latest")
 
 
 @rule("ACR-K8S-006", "Container runs as root (UID 0)", Severity.HIGH, "kubernetes", K8S,
@@ -189,7 +208,7 @@ def host_port(path, text, lines):
     # hostPort is a pod-spec field; a kind cluster config's extraPortMappings has one too and is not a workload
     if _parsed_without_workloads(text):
         return
-    yield from line_matches(host_port.info, path, lines, re.compile(r"(^\s*-?\s*|[{,]\s*)hostPort\s*:\s*['\"]?[1-9]\d*"))
+    yield from line_matches(host_port.info, path, lines, re.compile(FIELD + r"hostPort['\"]?\s*:\s*['\"]?[1-9]\d*"))
 
 
 @rule("ACR-K8S-014", "Container sees the host's unmasked /proc (procMount: Unmasked)", Severity.HIGH, "kubernetes", K8S,
@@ -260,7 +279,8 @@ def _at_item(node, key, value) -> int:
 
 @functools.lru_cache(maxsize=2)      # every structural rule reads the same file in turn
 def _load(text: str) -> list[dict] | None:
-    """The mappings among a file's YAML documents, or None when it cannot be parsed (a template) or PyYAML is absent."""
+    """The mappings among a file's YAML documents, or None when it cannot be parsed (a template) or PyYAML is absent. What
+    a `kind: List` holds (kubectl get -o yaml writes one) follows it, since kubectl apply creates each of its items."""
     try:
         import yaml  # optional dependency
     except ImportError:
@@ -274,7 +294,8 @@ def _load(text: str) -> list[dict] | None:
     Loader.add_constructor("tag:yaml.org,2002:map", _construct_mapping)
     Loader.add_constructor("tag:yaml.org,2002:seq", _construct_sequence)
     try:
-        return [d for d in yaml.load_all(text, Loader) if isinstance(d, dict)]  # noqa: S506 (a SafeLoader)
+        docs = [d for d in yaml.load_all(text, Loader) if isinstance(d, dict)]  # noqa: S506 (a SafeLoader)  acr:ignore[ACR-APP-004]
+        return [d for doc in docs for d in [doc, *(filter(_map, _seq(doc.get("items"))) if doc.get("kind") == "List" else ())]]
     except (yaml.YAMLError, ValueError, RecursionError):
         return None
 
@@ -331,7 +352,11 @@ def limits(path, text, lines):
     if is_fixture(path):      # a manifest under testdata/ or fixtures/ is a test's input, never deployed
         return
     for doc in _workloads(text):
-        for c in _containers(_pod_spec(doc)):
+        spec = _pod_spec(doc)
+        # A limit on the pod itself (spec.resources, on by default since Kubernetes 1.34) holds all its containers.
+        if _map(_map(spec.get("resources")).get("limits")).get("memory"):
+            continue
+        for c in _containers(spec):
             res = _map(c.get("resources"))
             if not _map(res.get("limits")).get("memory"):
                 yield make(limits.info, path, _at(c),
@@ -446,6 +471,10 @@ def restricted_profile_gaps(path, text, lines):
     info = restricted_profile_gaps.info
     for doc in _workloads(text):
         spec = _pod_spec(doc)
+        # Neither field exists on Windows: the API server refuses a pod with os.name windows that sets them, and the
+        # restricted profile does not ask for them there.
+        if _map(spec.get("os")).get("name") == "windows":
+            continue
         for c in _containers(spec, init=True):
             sc = _map(c.get("securityContext"))
             drops = [str(x).upper() for x in _seq(_map(sc.get("capabilities")).get("drop"))]
@@ -461,8 +490,8 @@ def restricted_profile_gaps(path, text, lines):
 
 # Not a committed value: a template field or placeholder, or one SOPS encrypted, which is the fix these rules recommend.
 # A placeholder in angle brackets is a word between the two (<password>, <YOUR TOKEN>); a < alone is a character of a
-# generated password.
-NOT_LITERAL = re.compile(r"\{\{|\$\{|<[a-z][\w .-]*>|CHANGE|REPLACE|^ENC\[AES256_GCM,", re.I)
+# generated password, and "exchange" is a word of its own.
+NOT_LITERAL = re.compile(r"\{\{|\$\{|<[a-z][\w .-]*>|(?<!ex)CHANGE|REPLACE|^ENC\[AES256_GCM,", re.I)
 # The same once decoded. Anchored, because the bytes of a real key can hold any of those characters.
 ENCODED_PLACEHOLDER = re.compile(rb"\s*(<[^<>\n]+>|\$\{\w+\}|(change|replace)[ _-]?(me|this|with)[\w .-]*)\s*", re.I)
 
@@ -521,7 +550,20 @@ def exposed_service(path, text, lines):
 
 CREDENTIAL_KEY = re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)$")
 # scheme://user:password@host. The user may be empty, as Redis writes it: redis://:password@host.
-CREDENTIAL_URL = re.compile(r"://[^/\s:@]*:[^/\s@]{3,}@")
+CREDENTIAL_URL = re.compile(r"://[^/\s:@]*:([^/\s@]{3,})@")
+# A script's $PASSWORD, or kustomize's and Kubernetes' $(PASSWORD): the value is somewhere else.
+VARIABLE = re.compile(r"\$(\(\w+\)|[A-Za-z_]\w*)")
+
+
+def _url_credential(value: str) -> bool:
+    """A URL in `value` carries a password of its own. Each URL is judged alone: a config file or a script kept in a
+    ConfigMap can hold a ${VARIABLE}, or the word "change", far from the URL that has the password."""
+    return any(_literal(m.group(0)) and not VARIABLE.fullmatch(m.group(1)) for m in CREDENTIAL_URL.finditer(value))
+
+
+# Where a credential is, not what it is: GOOGLE_APPLICATION_CREDENTIALS: /var/secrets/google/key.json, or a token endpoint.
+# A generated key can start with a slash too, and has capitals and no file extension.
+LOCATION = re.compile(r"(file://)?~?/[a-z0-9._@-]+(/[a-z0-9._@-]+)*/?|(file://)?~?/[\w.@-]+(/[\w.@-]+)*\.[A-Za-z]{2,5}|https?://\S+")
 
 
 @rule("ACR-K8S-018", "Credential stored in a ConfigMap", Severity.HIGH, "secrets", ["kubernetes"],
@@ -533,9 +575,8 @@ def configmap_credentials(path, text, lines):
     for doc in _docs(text, {"ConfigMap"}):
         for key, value in _map(doc.get("data")).items():
             v = str(value or "")
-            if not _literal(v):
-                continue
-            if (CREDENTIAL_KEY.search(str(key)) and len(v) >= 8) or CREDENTIAL_URL.search(v):
+            named = CREDENTIAL_KEY.search(str(key)) and len(v) >= 8 and _literal(v) and not LOCATION.fullmatch(v.strip())
+            if named or _url_credential(v):
                 yield make(info, path, _at(doc["data"], key),
                            f"ConfigMap '{_map(doc.get('metadata')).get('name', '')}' key '{key}' holds a credential (not shown).")
 

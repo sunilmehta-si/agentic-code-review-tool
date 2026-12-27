@@ -66,6 +66,19 @@ class SecretRules(unittest.TestCase):
                             ("cfg.DB." + "Pass" + "word", "Tr0ub4dor&3xyz")):
             self.assertEqual(ids("a.py", f'{name} = "{value}"\n', PY), ["ACR-SEC-002"], name)
 
+    def test_a_google_key_that_ends_in_a_hyphen(self):
+        for last in ("-", "_", "7"):
+            key = "AI" + "za" + "Sy4x" * 8 + "Q9" + last
+            for text in (f'key = "{key}"\n', f"key={key}\n", f"https://maps.example.com/js?key={key}&v=3\n"):
+                self.assertEqual(ids("a.html", text, set()), ["ACR-SEC-001"], text[:8] + last)
+        self.assertEqual(ids("a.html", "AI" + "za" + "Sy4x" * 8 + "Q9-7\n", set()), [])         # one character too many
+
+    def test_a_token_of_xs_shows_the_form_and_is_not_a_token(self):
+        for form in ("gh" + "p_" + "x" * 36, "s" + "k-" + "x" * 48, "s" + "k-proj-" + "X" * 40, "h" + "f_" + "x" * 34, "AK" + "IA" + "X" * 16):
+            self.assertEqual(ids(".env.example", f"TOKEN_VALUE={form}\n", set()), [], form[:8])
+        real = "gh" + "p_" + "a1B2" * 9
+        self.assertEqual(ids("notes.md", "gh" + "p_" + "x" * 36 + f" becomes {real}\n", set()), ["ACR-SEC-001"])
+
 
 class AppRules(unittest.TestCase):
     def test_injection_patterns(self):
@@ -687,6 +700,13 @@ class SkillShellRule(unittest.TestCase):
         listed = "---\nname: deploy\nallowed-tools:\n  - Read\n  - Bash(*)\n---\nBody mentions Bash freely.\n"
         from agentic_code_review.rules import base
         self.assertEqual([f.line for f in base.run_rules("skills/d/SKILL.md", listed, sk) if f.rule_id == "ACR-SKILL-004"], [5])
+
+    def test_a_list_written_with_spaces_or_followed_by_a_comment(self):
+        for value in ("Read Grep Bash", "Bash Read", "Read, Bash # deploys need it", "[Read, Bash]", '"Bash Read"', "Bash(git diff:*) Bash(*)",
+                      "# the tools\n  - Bash # all of it"):
+            self.assertIn("ACR-SKILL-004", ids("skills/d/SKILL.md", f"---\nallowed-tools: {value}\n---\n", {"agent-skill"}), value)
+        for value in ("Bash(git diff:*) Bash(jq:*) Read", "Read # not Bash", "BashOutput Read", "Bash(npm run Bash *)", "Read\nname: Bash"):
+            self.assertEqual(ids("skills/d/SKILL.md", f"---\nallowed-tools: {value}\n---\n", {"agent-skill"}), [], value)
 
     def test_scoped_commands_and_body_text_pass(self):
         sk = {"agent-skill"}

@@ -63,6 +63,12 @@ def source_text(data: bytes) -> str:
     return OTHER_BREAKS.sub(lambda m: "" if m.group() == "\f" else " ", data.decode("utf-8-sig", errors="replace"))
 
 
+def _names(root: Path, *options: str) -> list[str]:
+    """The file names `git ls-files` prints, one to a line. Only "\\n" ends a line: git prints a name with a Unicode line
+    separator in it as it is, and str.splitlines() made two names of it, neither of which was a file to review."""
+    return [unquote(name) for name in _git(root, "ls-files", *options).split("\n") if name]
+
+
 def in_work_tree(root: Path) -> bool:
     """Whether `root` is inside a git work tree. Asked of git itself, by exit status: its messages are translated and
     `git diff` outside a repository does not fail the way `git ls-files` does."""
@@ -148,7 +154,7 @@ def _changed_files(root: Path, base: str | None, head: str | None, staged: bool)
         return parse_unified_diff(_range_diff(root, base, head, LINES))
     files = parse_unified_diff(_git(root, *LINES, "HEAD"))
     # Untracked files count as fully added in workspace mode.
-    for path in map(unquote, _git(root, "ls-files", "--others", "--exclude-standard").splitlines()):
+    for path in _names(root, "--others", "--exclude-standard"):
         p = root / path
         if p.is_file():
             files[path] = ChangedFile(path, set(range(1, _line_count(p) + 1)))
@@ -182,7 +188,7 @@ def all_files(root: Path) -> dict[str, ChangedFile]:
     """Full-repository mode: every tracked file, every line counts as changed. A directory that is not a git work
     tree (an unpacked release, a source export) is walked instead."""
     out: dict[str, ChangedFile] = {}
-    names = [unquote(n) for n in _git(root, "ls-files").splitlines()] if in_work_tree(root) else _walk(root)
+    names = _names(root) if in_work_tree(root) else _walk(root)
     for path in names:
         p = root / path
         if p.is_file():
@@ -205,7 +211,7 @@ def unified_text(root: Path, base: str | None, head: str | None, staged: bool = 
     if base:
         return _range_diff(root, base, head, (*DIFF, "-U3"))
     text = _git(root, *DIFF, "-U3", "HEAD")
-    for path in map(unquote, _git(root, "ls-files", "--others", "--exclude-standard").splitlines()):
+    for path in _names(root, "--others", "--exclude-standard"):
         p = root / path
         try:
             body = p.read_text(errors="replace")

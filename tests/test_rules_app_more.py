@@ -1,3 +1,4 @@
+import time
 import unittest
 
 from agentic_code_review.rules.base import run_rules
@@ -177,3 +178,255 @@ class HashDeclaredNotForSecurity(unittest.TestCase):
         self.assertEqual(self.found("sig = hashlib.md5(pw, usedforsecurity=True).hexdigest()\n"), [1])
         self.assertEqual(self.found("a = hashlib.sha1(x)\nb = hashlib.md5(y, usedforsecurity=False)\n"), [1])
         self.assertEqual(self.found("a = hashlib.md5(x); b = other(y, usedforsecurity=False)\n"), [1])
+
+
+class BracketsInsideStrings(unittest.TestCase):
+    def found(self, src, rule_id, path="job.py", kind="lang:python"):
+        return [f.line for f in run_rules(path, src, {"app", kind}) if f.rule_id == rule_id]
+
+    def test_a_bracket_in_an_argument_does_not_end_the_call(self):
+        self.assertEqual(self.found("import subprocess\nsubprocess.run(\"grep -c ')' \" + name, shell=True)\n", "ACR-APP-002"), [2])
+        self.assertEqual(self.found("arr = np.load('a)b.npy', allow_pickle=True)\n", "ACR-APP-004"), [1])
+        self.assertEqual(self.found("requests.get('https://example.com/a)b', timeout=5)\n", "ACR-APP-021"), [])
+        self.assertEqual(self.found('c := http.Client{Transport: t, Name: "}", Timeout: time.Second}\n', "ACR-APP-020", "c.go", "lang:go"), [])
+
+    def test_a_bracket_in_an_argument_does_not_take_in_the_next_call(self):
+        src = "a = requests.get('https://example.com/(a')\nb = requests.get(url, timeout=5)\n"
+        self.assertEqual(self.found(src, "ACR-APP-021"), [1])
+        # an apostrophe in a comment opens no string
+        self.assertEqual(self.found("requests.get(\n    url,  # don't wait\n    timeout=5,\n)\nx = 'a'\n", "ACR-APP-021"), [])
+
+
+class DebugMode(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.end_line) for f in run_rules("app.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-006"]
+
+    def test_debug_after_a_nested_call_or_on_a_later_line(self):
+        self.assertEqual(self.found('app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)\n'), [(1, None)])
+        self.assertEqual(self.found("app.run(\n    port=5000,\n    debug=True,\n)\n"), [(1, 4)])
+
+    def test_other_calls_and_mentions_are_quiet(self):
+        for src in ("app.run(\n    port=5000,\n    # debug=True,\n)\n", "app.run(port=port(debug=True))\n",
+                    "asyncio.run(main(), debug=True)\n", 'app.run(title="debug=True")\n',
+                    'def serve():\n    """Never app.run(debug=True) in production."""\n', "app.run(debug=False)\n"):
+            self.assertEqual(self.found(src), [], src)
+
+
+class CookieFlags(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.end_line) for f in run_rules("app.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-015"]
+
+    def test_a_flag_after_a_nested_call_or_on_a_later_line(self):
+        self.assertEqual(self.found('resp.set_cookie("session", sign(uid), httponly=False)\n'), [(1, None)])
+        self.assertEqual(self.found('resp.set_cookie(\n    "session",\n    token,\n    secure=False,\n)\n'), [(1, 5)])
+        self.assertEqual(self.found('resp.set_cookie(\n    "session",\n    token,\n    secure=True,\n    httponly=True,\n)\n'), [])
+        self.assertEqual(self.found('resp.set_cookie("session", sign(uid, secure=False), httponly=True)\n'), [])
+
+
+class JwtDecode(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.end_line) for f in run_rules("auth.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-008"]
+
+    def test_verify_false_after_a_nested_call_or_on_a_later_line(self):
+        self.assertEqual(self.found("claims = jwt.decode(bearer(request), verify=False)\n"), [(1, None)])
+        self.assertEqual(self.found("claims = jwt.decode(\n    token,\n    verify=False,\n)\n"), [(1, 4)])
+        self.assertEqual(self.found("claims = jwt.decode(\n    token,\n    key,\n    algorithms=['HS256'],\n)\n"), [])
+
+    def test_none_anywhere_among_the_algorithms(self):
+        self.assertEqual(self.found('jwt.decode(token, key, algorithms=["HS256", "none"])\n'), [(1, None)])
+        self.assertEqual(self.found('jwt.decode(token, key, algorithms=["HS256"], options=["none"])\n'), [])
+
+
+class TlsVerification(unittest.TestCase):
+    def found(self, src):
+        return [f.line for f in run_rules("client.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-005"]
+
+    def test_a_negated_name_set_to_false_leaves_verification_on(self):
+        for src in ("Config(insecure_skip_tls_verify=False)\n", "skip_verify = False\n", "no_verify = False\n",
+                    "jwt.decode(token(), verify=False)\n", "jwt.decode(\n    token,\n    verify=False,\n)\n"):
+            self.assertEqual(self.found(src), [], src)
+        for src in ("requests.get(url, verify=False)\n", "session.verify = False\n", "tls_verify = False\n",
+                    "c(skip_verify=False, verify=False)\n", "a = jwt.decode(t, k); requests.get(url, verify=False)\n"):
+            self.assertEqual(self.found(src), [1], src)
+
+    def test_the_kubernetes_and_elasticsearch_clients(self):
+        for src in ("configuration.verify_ssl = False\n", 'Elasticsearch(url, verify_certs=False)\n', "connect(verify_tls=False)\n"):
+            self.assertEqual(self.found(src), [1], src)
+        for src in ("configuration.verify_ssl = True\n", "no_verify_ssl = False\n", "verify_signature = False\n"):
+            self.assertEqual(self.found(src), [], src)
+
+
+class PredictableSecrets(unittest.TestCase):
+    def found(self, src, path="a.py", kind="lang:python"):
+        return [f.line for f in run_rules(path, src, {"app", kind}) if f.rule_id == "ACR-APP-010"]
+
+    def test_counts_and_ids_of_a_models_tokens_are_not_secrets(self):
+        for src in ("num_tokens = random.randint(1, 512)\n", "max_tokens=random.choice([64, 128]),\n", "tokens = random.choices(vocab, k=8)\n",
+                    "token_ids = [random.randint(0, 100) for _ in range(8)]\n", "footprint = random.random()\n",
+                    '{"prompt_tokens": random.randint(1, 9)}\n'):
+            self.assertEqual(self.found(src), [], src)
+
+    def test_the_random_value_has_to_be_the_secrets_own(self):
+        for src in ("client(api_key=key, seed=random.randint(0, 9))\n", '{"token": token, "jitter": random.random()}\n',
+                    "if token == expected and random.random() < 0.1:\n"):
+            self.assertEqual(self.found(src), [], src)
+
+    def test_secrets_are_still_reported(self):
+        for src in ('token = "".join(random.choice(chars) for _ in range(32))\n', "reset_token = str(random.randint(0, 999999))\n",
+                    "otp = random.randint(100000, 999999)\n", "user_otp: str = str(random.randrange(10**6))\n",
+                    '{"id": 1, "password": random.choice(words)}\n', "invite_tokens = [random.random() for _ in users]\n",
+                    "admin_token = random.random()\n", "loginToken = random.random()\n", "userOtp = random.random()\n",
+                    "save(token=random.getrandbits(64), user=user)\n"):
+            self.assertEqual(self.found(src), [1], src)
+        self.assertEqual(self.found("const sessionId = Math.random().toString(36)\n", "a.js", "lang:javascript"), [1])
+        self.assertEqual(self.found("const resetToken: string = pick(a, Math.random())\n", "a.ts", "lang:typescript"), [1])
+        go = 'import "math/rand"\nfunc f() {\n\ttoken := rand.Intn(9)\n\tnumTokens := rand.Intn(9)\n}\n'
+        self.assertEqual(self.found(go, "a.go", "lang:go"), [3])
+
+    def test_characters_joined_over_several_lines(self):
+        src = 'token = "".join(\n    random.choice(string.ascii_letters + string.digits) for _ in range(32)\n)\n'
+        self.assertEqual(self.found(src), [1])
+        for other in (src.replace("random.choice", "secrets.choice"), src.replace("token", "label"), "# " + src,
+                      'token = "".join(\n    parts\n)\nx = random.choice(y)\n'):
+            self.assertEqual(self.found(other), [], other)
+
+
+class UnsafeLoads(unittest.TestCase):
+    def found(self, src):
+        return [f.line for f in run_rules("load.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-004"]
+
+    def test_the_module_or_its_functions_under_another_name(self):
+        for src in ("import pickle as pkl\nm = pkl.load(f)\n", "from pickle import loads\nm = loads(data)\n",
+                    "import _pickle as cp\nm = cp.loads(data)\n", "from joblib import load as read\nm = read(path)\n",
+                    "import pandas\ndf = pandas.read_pickle(p)\n", "from yaml import load, FullLoader\nc = load(f, Loader=FullLoader)\n",
+                    "import numpy\na = numpy.load(p, allow_pickle=True)\n"):
+            self.assertEqual(self.found(src), [2], src)
+
+    def test_other_functions_of_that_name_are_quiet(self):
+        for src in ("from json import loads\nm = loads(data)\n", "from yaml import load, SafeLoader\nc = load(f, Loader=SafeLoader)\n",
+                    "from pickle import dumps\ndef loads(x): pass\nloads(y)\n", "import pickle as pkl\npkl.dump(m, f)\n",
+                    "import numpy as np\na = np.load(p)\n"):
+            self.assertEqual(self.found(src), [], src)
+        self.assertEqual(self.found("a, b = pickle.load(f), pickle.load(g)\n"), [1])
+
+    def test_several_yaml_documents_and_a_shelf(self):
+        for src in ("docs = list(yaml.load_all(f, Loader=yaml.FullLoader))\n", "docs = yaml.load_all(f)\n", "docs = yaml.unsafe_load_all(f)\n",
+                    "db = shelve.open(path)\n"):
+            self.assertEqual(self.found(src), [1], src)
+        for src in ("docs = yaml.load_all(f, Loader=yaml.SafeLoader)\n", "docs = yaml.safe_load_all(f)\n", "f = open(path)\n"):
+            self.assertEqual(self.found(src), [], src)
+
+
+class CallsShownInAString(unittest.TestCase):
+    CALLS = (("pickle.load(f)", "ACR-APP-004"), ("requests.get(url, verify=False)", "ACR-APP-005"), ("DEBUG = True", "ACR-APP-006"),
+             ("hashlib.md5(data)", "ACR-APP-007"), ("etree.XMLParser(resolve_entities=True)", "ACR-APP-011"),
+             ("ssl.SSLContext(ssl.PROTOCOL_TLSv1)", "ACR-APP-014"), ("tempfile.mktemp()", "ACR-APP-023"),
+             ("AES.new(key, AES.MODE_ECB)", "ACR-APP-027"))
+
+    def test_a_docstring_or_a_message_runs_nothing(self):
+        for call, rule_id in self.CALLS:
+            for src in (f'def f():\n    """Do not write\n\n    {call}\n    """\n', f'log.warning("{call} is not allowed")\n'):
+                self.assertNotIn(rule_id, ids("a.py", src, {"app", "lang:python"}), src)
+
+    def test_the_call_itself_is_reported_with_a_string_beside_it(self):
+        for call, rule_id in self.CALLS:
+            for src in (f'"""{call}"""\n{call}\n', f'{call}; log("{call}")\n'):
+                self.assertEqual(ids("a.py", src, {"app", "lang:python"}).count(rule_id), 1, src)
+
+
+class WorldWritableModes(unittest.TestCase):
+    def found(self, src, path="a.py"):
+        kind = "lang:go" if path.endswith(".go") else "lang:python"
+        return [(f.line, f.end_line) for f in run_rules(path, src, {"app", kind}) if f.rule_id == "ACR-APP-025"]
+
+    def test_the_mode_after_a_nested_call_or_on_a_later_line(self):
+        self.assertEqual(self.found('os.WriteFile(filepath.Join(dir, "x"), data, 0666)\n', "a.go"), [(1, None)])
+        self.assertEqual(self.found("os.MkdirAll(filepath.Dir(p), 0o777)\n", "a.go"), [(1, None)])
+        self.assertEqual(self.found("os.chmod(os.path.join(a, b), 0o777)\n"), [(1, None)])
+        self.assertEqual(self.found("os.chmod(\n    path,\n    0o666,\n)\n"), [(1, 4)])
+
+    def test_other_modes_and_text_are_quiet(self):
+        for src in ("os.chmod(os.path.join(a, b), 0o755)\n", "os.chmod(\n    path,\n    0o600,  # not 0o777\n)\n",
+                    'os.chmod(path("0o777"), 0o600)\n', '"""os.chmod(p, 0o777) is wrong."""\n', "os.chmod(a, 0o600)\nx = 0o777\n"):
+            self.assertEqual(self.found(src), [], src)
+        self.assertEqual(self.found("os.MkdirAll(filepath.Dir(p), 0777 &^ mask)\n", "a.go"), [])
+        self.assertEqual(self.found("os.Mkdir(filepath.Dir(p), 0755) // 0777\n", "a.go"), [])
+
+    def test_a_mode_copied_from_another_file(self):
+        self.assertEqual(self.found("tmp.chmod(target.stat().st_mode & 0o777)\n"), [])
+        self.assertEqual(self.found("os.chmod(tmp, os.stat(target).st_mode | 0o666)\n"), [(1, None)])
+
+    def test_a_umask_takes_the_bits_away(self):
+        self.assertEqual(self.found("old = os.umask(0o177)\n"), [])
+        self.assertEqual(self.found("os.umask(0o177); os.chmod(sock, 0o777)\n"), [(1, None)])
+
+
+class AllowedHosts(unittest.TestCase):
+    def found(self, src):
+        return [f.line for f in run_rules("settings.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-017"]
+
+    def test_a_wildcard_on_a_line_of_its_own_or_in_a_typed_list(self):
+        self.assertEqual(self.found('ALLOWED_HOSTS = [\n    "api.example.com",\n    "*",\n]\n'), [3])
+        self.assertEqual(self.found('ALLOWED_HOSTS: list[str] = ["*"]\n'), [1])
+        for src in ('ALLOWED_HOSTS = [\n    "api.example.com",\n    # "*",\n]\n', 'ALLOWED_HOSTS = []\nCORS = ["*"]\n',
+                    'ALLOWED_HOSTS = [".example.com"]\n'):
+            self.assertEqual(self.found(src), [], src)
+
+
+class CsrfExempt(unittest.TestCase):
+    def test_a_class_based_view(self):
+        for line, want in (('@method_decorator(csrf_exempt, name="dispatch")', True), ("@method_decorator([never_cache, csrf_exempt])", True),
+                           ('@method_decorator(csrf_protect, name="dispatch")', False), ("# @method_decorator(csrf_exempt)", False)):
+            found = ids("views.py", line + "\nclass Hook(View):\n    pass\n", {"app", "lang:python"})
+            self.assertEqual("ACR-APP-018" in found, want, line)
+
+
+class RequestsThatAreNotTheLibrary(unittest.TestCase):
+    def found(self, src):
+        return [f.line for f in run_rules("pods.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-021"]
+
+    def test_a_dict_named_requests(self):
+        for src in ('requests = resources.get("requests", {})\ncpu = requests.get("cpu")\n',
+                    'def cpu(requests, limits):\n    return requests.get("cpu")\n',
+                    'for name, requests in rows:\n    print(requests.get("memory"))\n'):
+            self.assertEqual(self.found(src), [], src)
+
+    def test_the_library_is_still_read(self):
+        self.assertEqual(self.found("import requests\nr = requests.get(url)\n"), [2])
+        self.assertEqual(self.found("import json, requests\ndef f(requests=None):\n    return requests.get(url)\n"), [3])
+        self.assertEqual(self.found("r = requests.get(url)\n"), [1])
+        self.assertEqual(self.found("requests = rows()\nurllib.request.urlopen(url)\n"), [2])
+
+
+class ExtractAll(unittest.TestCase):
+    def test_pandas_extracts_matches_not_files(self):
+        found = lambda src: [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-022"]  # noqa: E731
+        self.assertEqual(found('tags = df["text"].str.extractall(r"#(\\w+)")\n'), [])
+        self.assertEqual(found("tarfile.open(p).extractall(dest)\n"), [1])
+
+
+class SqlAlchemyText(unittest.TestCase):
+    def test_a_statement_wrapped_in_text(self):
+        found = lambda src: [f.line for f in run_rules("store.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-001"]  # noqa: E731
+        self.assertEqual(found('session.execute(text(f"SELECT * FROM users WHERE id = {uid}"))\n'), [1])
+        self.assertEqual(found('conn.execute(\n    sa.text("SELECT * FROM " + table)\n)\n'), [1])
+        self.assertEqual(found('session.execute(text("SELECT * FROM users WHERE id = :id"), {"id": uid})\n'), [])
+
+
+class CallsWithoutAnEnd(unittest.TestCase):
+    """A pull request's file is read whatever is in it, up to 1 MB."""
+
+    def test_a_file_of_calls_that_never_close(self):
+        for path, call in (("a.py", "x.run(a,\n"), ("a.py", "requests.get(u,\n"), ("a.py", "yaml.load(a,\n"), ("a.py", "os.chmod(a, '''\n"),
+                           ("a.py", "jwt.decode(a, \"\\\n"), ("a.go", "http.Cookie{a,\n")):
+            start = time.perf_counter()
+            run_rules(path, call * 6000, {"app", "lang:go" if path.endswith(".go") else "lang:python"})
+            self.assertLess(time.perf_counter() - start, 5, call)              # requests.get took over 20 s
+
+    def test_what_a_call_holds_is_still_found(self):
+        nested = "x.run(" * 300 + "a" + ")" * 299 + ", debug=True)\n"
+        found = lambda src: [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id in ("ACR-APP-006", "ACR-APP-021")]  # noqa: E731
+        self.assertEqual(found(nested), [1])
+        self.assertEqual(found("requests.get(u, timeout=(1, 2))\nrequests.get(\n    f(u, ')'),\n    timeout=5)\n"), [])
+        self.assertEqual(found("requests.get(u, \"it's (\")\nrequests.get(u, timeout=5)\n"), [1])
+        self.assertEqual(found("# don't (\nrequests.get(u, headers={'a': ')'}, timeout=5)\nx.run(a, b=[1], debug=True)\n"), [3])

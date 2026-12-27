@@ -54,9 +54,9 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--scanners", help="Comma-separated subset, e.g. semgrep,trivy.")
     r.add_argument("--exclude", action="append", default=[], help="Glob to skip (repeatable).")
     r.add_argument("--include", action="append", default=[], help="Only review paths matching this glob (repeatable).")
-    r.add_argument("--ai", choices=("claude", "openai"), default=os.environ.get("ACR_AI") or None,
+    r.add_argument("--ai", choices=("none", "claude", "openai"), default=os.environ.get("ACR_AI") or None,
                    # falls back to `ai:` in .acr.yml
-                   help="Have an LLM agent verify findings and explain fixes (claude needs the [claude] extra).")
+                   help="Have an LLM agent verify findings and explain fixes (claude needs the [claude] extra); none turns off the `ai:` of .acr.yml.")
     r.add_argument("--model", help="Model override (default: claude-opus-5-5 for claude; ACR_MODEL for openai).")
     r.add_argument("--max-steps", type=_at_least_one, default=12, help="Maximum agent tool-use steps (default: 12).")
     r.add_argument("--ai-dry-run", action="store_true",
@@ -227,7 +227,7 @@ def _cmd_review(args: argparse.Namespace) -> int:
         data = sys.stdin.buffer.read() if args.diff_file == "-" else Path(args.diff_file).read_bytes()
         diff_text = data.decode("utf-8", errors="replace")  # not text mode: it turns a lone "\r" into a line end
     args.fail_on = args.fail_on or cfg.fail_on or "high"
-    args.ai = args.ai or cfg.ai
+    args.ai = None if args.ai == "none" else args.ai or cfg.ai
     only = set(cfg.scanners) if cfg.scanners is not None else None
     if args.scanners:
         only = {s.strip() for s in args.scanners.split(",") if s.strip()}
@@ -250,11 +250,12 @@ def _cmd_review(args: argparse.Namespace) -> int:
     floor = args.min_severity or cfg.min_severity
     _drop_below(result, floor)  # before the AI step, so it never spends tokens on findings nobody will see
     if args.ai_dry_run:
-        from .agent.review import SYSTEM_PROMPT
+        from .agent.review import SYSTEM_PROMPT, SYSTEM_PROMPT_WITH_SCHEMA
         from .agent.run import build_request
         message = build_request(result, Path(args.root).resolve(), base=args.base, head=args.head, full=args.full,
                                 staged=args.staged, diff_text=diff_text, max_findings=args.ai_max_findings)
-        print(f"--- system prompt ---\n{SYSTEM_PROMPT}\n\n--- first user message ---\n{message}")
+        prompt = SYSTEM_PROMPT_WITH_SCHEMA if args.ai == "openai" else SYSTEM_PROMPT
+        print(f"--- system prompt ---\n{prompt}\n\n--- first user message ---\n{message}")
         return 0
     if args.ai:
         from .agent.review import AgentError

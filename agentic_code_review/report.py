@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from urllib.parse import quote
 
 from . import __version__
@@ -55,8 +56,13 @@ def _blob_base() -> str | None:
     return f"{server}/{repo}/blob/{sha}" if server and repo and sha else None
 
 
+def _cell(text: str) -> str:
+    """Text for one cell of a Markdown table: a | ends the cell, inside a code span too, and a line end ends the row."""
+    return re.sub(r"[\r\n]+", " ", text).replace("|", "\\|")
+
+
 def _location(f: Finding, base: str | None) -> str:
-    text = f"`{f.path}:{f.line}`"
+    text = f"`{_cell(f.path)}:{f.line}`"
     return f"[{text}]({base}/{quote(f.path)}#L{f.line})" if base else text
 
 
@@ -108,8 +114,7 @@ def to_markdown(result: ReviewResult, threshold: Severity | None = Severity.HIGH
         header = ["| | Severity | Location | Issue | Rule |", "|---|---|---|---|---|"]
         rows = []
         for f in shown:
-            title = f.title.replace("|", "\\|")
-            rows.append(f"| {ICON[f.severity]} | {f.severity.label()} | {_location(f, base)} | {title} | `{f.rule_id}` |")
+            rows.append(f"| {ICON[f.severity]} | {f.severity.label()} | {_location(f, base)} | {_cell(f.title)} | `{f.rule_id}` |")
         # Findings are sorted most severe first, so the visible rows are the ones that matter.
         lines += ["", *header, *rows[:TABLE_ROWS]]
         if len(rows) > TABLE_ROWS:
@@ -150,10 +155,13 @@ def to_sarif(result: ReviewResult) -> str:
     results = []
     for f in _visible(result):
         if f.rule_id not in rules:
+            # Code scanning titles every alert with its rule's description, and all the reviewer's own findings share one rule.
+            title = "Issue found by the AI reviewer" if f.tool == "agent" else f.title[:200]
+            help_text = "The message says what the issue is." if f.tool == "agent" else f.fix or f.title
             rules[f.rule_id] = {
                 "id": f.rule_id, "name": f.rule_id.replace(":", "_").replace("-", "_"),
-                "shortDescription": {"text": f.title[:200]},
-                "help": {"text": f.fix or f.title, "markdown": f.fix or f.title},
+                "shortDescription": {"text": title},
+                "help": {"text": help_text, "markdown": help_text},
                 "properties": {"tags": ["security", f.category], "security-severity": SECURITY_SEVERITY[f.severity]},
             }
             if f.references:
@@ -222,13 +230,22 @@ def to_gitlab(result: ReviewResult) -> str:
     """GitLab Code Quality report (artifacts:reports:codequality); GitLab shows it on merge request diffs."""
     import hashlib
     issues = []
+    seen: dict[str, int] = {}
     for f in _visible(result):
         fp = f.fingerprint or hashlib.sha256(f"{f.rule_id}|{f.path}|{f.line}".encode()).hexdigest()[:24]
+        # GitLab shows one issue per fingerprint, and ours is of the line's text: privileged: true twice in a file is two.
+        seen[fp] = seen.get(fp, 0) + 1
+        if seen[fp] > 1:
+            fp = hashlib.sha256(f"{fp}|{seen[fp]}".encode()).hexdigest()[:24]
         issues.append({"description": f"{f.title} ({f.rule_id})", "check_name": f.rule_id, "fingerprint": fp,
                        "severity": GITLAB_SEVERITY[f.severity], "categories": ["Security"],
                        "content": {"body": comment_body(f)},
                        "location": {"path": f.path, "lines": {"begin": max(1, f.line)}}})
     return json.dumps(issues, indent=2)
+
+
+# Characters XML 1.0 has no way to write, escaped or not: a scanner's coloured error message carries \x1b.
+NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
 def to_junit(result: ReviewResult, threshold: Severity | None = Severity.HIGH) -> str:
@@ -256,4 +273,4 @@ def to_junit(result: ReviewResult, threshold: Severity | None = Severity.HIGH) -
         ET.SubElement(case, "error", message=why, type="ScannerError")
     root = ET.Element("testsuites", name="acr")
     root.append(suite)
-    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + NOT_XML.sub("", ET.tostring(root, encoding="unicode"))

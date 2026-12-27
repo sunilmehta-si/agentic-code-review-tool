@@ -17,36 +17,63 @@ HARDENING = "https://docs.github.com/en/actions/security-for-github-actions/secu
 # head_commit.message, display_title), and a fork chooses its own default branch's name. GitHub's list of endings:
 # docs/content/actions/concepts/security/script-injections.md (body, default_branch, email, head_ref, label, message,
 # name, page_name, ref, title).
-UNTRUSTED = re.compile(r"\$\{\{\s*(github\.event\.(issue|pull_request|comment|review|review_comment|discussion|head_commit|commits|pages"
-                       r"|workflow_run)[^}]*\.(title|body|message|name|label|ref|email|head_ref|head_branch|display_title"
-                       r"|default_branch|page_name)|github\.head_ref)[^}]*\}\}")
+UNTRUSTED = re.compile(r"\bgithub\.event\.(issue|pull_request|comment|review|review_comment|discussion|head_commit|commits|pages"
+                       r"|workflow_run)[^\s,()|&}]*\.(title|body|message|name|label|ref|email|head_ref|head_branch|display_title"
+                       r"|default_branch|page_name)|\bgithub\.head_ref\b")
 # The base branch of a pull request is one of the repository's own branches, chosen from a list, not typed by the
 # author; KServe's workflows merge it in a run step, and that is not an injection.
-BASE_REF = re.compile(r"\$\{\{\s*github\.event\.pull_request\.base\.(ref|sha)\s*\}\}")
+BASE_REF = re.compile(r"\bgithub\.event\.pull_request\.base\.(ref|sha)\b")
+EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}")
+# What an expression uses without printing it: the arguments of a check, both sides of a comparison, what ! negates, and
+# the condition of `condition && value`.
+CHECK_CALL = re.compile(r"\b(contains|startsWith|endsWith|hashFiles)\s*\([^()]*\)", re.I)
+OTHER_CALL = re.compile(r"\b\w+\s*\(([^()]*)\)")
+OPERAND = r"[\w.*'\[\]-]+"
+NOT_PRINTED = re.compile(rf"{OPERAND}\s*(?:[=!]=|[<>]=?)\s*{OPERAND}|!\s*{OPERAND}|{OPERAND}\s*(?=&&)")
 FIRST_PARTY = ("actions/", "github/")
-ENV_FILE_WRITE = re.compile(r">>?\s*\"?\$\{?(GITHUB_ENV|GITHUB_PATH)\b")
+# Redirected into the file or through tee, by its variable or as ${{ github.env }}.
+ENV_FILE_WRITE = re.compile(r"(?:>>?|\btee\s(?:\s*-\S+\s)*)\s*\"?(?:\$\{?(?:GITHUB_ENV|GITHUB_PATH)\b|\$\{\{\s*github\.(?:env|path)\s*\}\})")
+
+
+def _printed(expression: str) -> str:
+    """The part of an expression that can end up in its value: github.event.issue.title == 'x' is only true or false;
+    toJSON() of the title, or the title after a condition, is the title. One too long to be written by hand is taken whole."""
+    if len(expression) > 1000 or "github." not in expression:
+        return expression
+    expression, before = re.sub(r"'(?:[^']|'')*'", "''", expression), None
+    while expression != before:                                         # from the innermost brackets outwards
+        before = expression
+        expression = NOT_PRINTED.sub("true", CHECK_CALL.sub("true", expression))
+        expression = OTHER_CALL.sub(lambda call: next((a.strip() for a in call.group(1).split(",") if UNTRUSTED.search(a)), "''"),
+                                    expression)
+        expression = re.sub(r"\(([^()|&]*)\)", r"\1", expression)
+    return expression
+
+
+def _untrusted(text: str) -> bool:
+    """Whether a ${{ }} in `text` prints something an outsider wrote."""
+    return any(UNTRUSTED.search(_printed(BASE_REF.sub("''", m.group(1)))) for m in EXPRESSION.finditer(text))
 
 
 def _run_block_lines(lines: list[str]) -> set[int]:
     """Line numbers that belong to a `run:` script (inline or block scalar)."""
     out, indent = set(), None
     for i, line in enumerate(lines, start=1):
+        if indent is not None:
+            # Every deeper line belongs to the script, one that says run: too (a workflow the script writes to a file).
+            if line.strip() == "" or _indent(line) > indent:
+                out.add(i)
+                continue
+            indent = None
         m = re.match(r"^(\s*)(-\s*)?run\s*:\s*(.*)$", line)
         if m:
             value = m.group(3).split(" #", 1)[0].strip()
             nxt = next((n for n in lines[i:] if n.strip()), "")
             # `defaults: run:` and a job called `run` are mappings, not scripts: their next line is a `key: value`.
             if value == "" and re.match(r"^\s*[\w-]+\s*:(\s|$)", nxt):
-                indent = None
                 continue
             out.add(i)
-            indent = len(m.group(1)) + (2 if m.group(2) else 0) if re.fullmatch(r"[|>][-+0-9]*|", value) else None
-            continue
-        if indent is not None:
-            if line.strip() == "" or len(line) - len(line.lstrip()) > indent:
-                out.add(i)
-            else:
-                indent = None
+            indent = len(m.group(1)) + len(m.group(2) or "")
     return out
 
 
@@ -94,6 +121,20 @@ def _starts_on(text: str, *events: str) -> bool:
     return bool(re.search(rf"^\s*(-\s*)?({names})\s*(:|$)|^on\s*:[^\n]*\b({names})\b", text, re.M))
 
 
+# A pull request's code, as a ref to check out.
+PR_CODE = r"github\.(event\.pull_request\.(head\.(sha|ref)|merge_commit_sha)|head_ref|event\.workflow_run\.head_(sha|branch))"
+REF_INPUT = re.compile(r"^\s*(?:-\s+)?ref\s*:\s*['\"]?\$\{\{(.*?)\}\}")
+# Conditions that keep a fork's code out: the unprivileged event, or a head in this very repository.
+NO_FORK = re.compile(r"event_name\s*==\s*'pull_request'|full_name\s*==\s*github\.repository\b|github\.repository\s*==\s*[\w.]*full_name")
+
+
+def _checks_out_pr(line: str) -> bool:
+    """Whether a ref: input takes the PR's code from behind a condition (a && head.sha || github.sha) or from format()."""
+    m = REF_INPUT.match(line)
+    return bool(m and not NO_FORK.search(m.group(1))
+                and (re.search(PR_CODE, _printed(m.group(1))) or re.search(r"\bformat\(\s*'refs/pull/", m.group(1))))
+
+
 @rule("ACR-GHA-001", "Privileged workflow checks out untrusted PR code", Severity.CRITICAL, "ci-cd", GHA,
       fix="Use pull_request for builds. pull_request_target, issue_comment and workflow_run run with secrets and a write "
           "token: never check out or run the PR's head there, or split the job and pass only data between them.",
@@ -103,11 +144,12 @@ def prt_checkout(path, text, lines):
         return
     # The PR's code is reachable as its head (sha, ref, head_ref), its test merge commit (merge_commit_sha holds the
     # PR's changes merged into the base), refs/pull/N/head or /merge, or the fork itself through checkout's repository:.
-    pat = re.compile(r"ref\s*:\s*['\"]?(\$\{\{\s*github\.(event\.pull_request\.(head\.(sha|ref)|merge_commit_sha)|head_ref"
-                     r"|event\.workflow_run\.head_(sha|branch))|refs/pull/\$\{\{)"
+    pat = re.compile(r"ref\s*:\s*['\"]?(\$\{\{\s*" + PR_CODE + r"(?!\s*[=!]=)|refs/pull/\$\{\{)"
                      r"|repository\s*:\s*['\"]?\$\{\{\s*github\.event\.(pull_request\.head\.repo\.full_name"
                      r"|workflow_run\.head_repository\.full_name)")
-    found = list(line_matches(prt_checkout.info, path, lines, pat))
+    info = prt_checkout.info
+    found = [make(info, path, i) for i, line in enumerate(lines, start=1)
+             if not line.lstrip().startswith("#") and not ignored(line, info.rule_id) and (pat.search(line) or _checks_out_pr(line))]
     refs = {f.line for f in found if "repository" not in lines[f.line - 1].split(":", 1)[0]}
     # One checkout that names both the fork and its head is one finding, at the ref.
     yield from (f for f in found if f.line in refs or not refs & set(range(f.line - 4, f.line + 5)))
@@ -152,7 +194,7 @@ def script_injection(path, text, lines):
     run_lines = _run_block_lines(lines)
     js_lines = _script_block_lines(lines) if "github-script@" in text else set()
     for i, line in enumerate(lines, start=1):
-        if (i in run_lines or i in js_lines) and UNTRUSTED.search(BASE_REF.sub("", line)):
+        if (i in run_lines or i in js_lines) and _untrusted(line):
             yield make(script_injection.info, path, i,
                        "Interpolated into actions/github-script JavaScript." if i in js_lines else "")
 
@@ -181,7 +223,7 @@ def unpinned_action(path, text, lines):
       references=[HARDENING])
 def permissions(path, text, lines):
     info = permissions.info
-    write_all = list(line_matches(info, path, lines, re.compile(r"^\s*permissions\s*:\s*write-all\b")))
+    write_all = list(line_matches(info, path, lines, re.compile(r"^\s*permissions\s*:\s*['\"]?write-all\b")))
     yield from write_all
     if not write_all and not re.search(r"^\s*permissions\s*:", text, re.M):
         yield make(info, path, 1, "No permissions block, so the token gets the repository default (often read/write).",
@@ -242,16 +284,31 @@ def workflow_oidc(path, text, lines):
     info = workflow_oidc.info
     in_top = False
     for i, line in enumerate(lines, start=1):
+        code = re.sub(r"(^|\s)#.*$", "", line)
         if re.match(r"^permissions\s*:", line):
             in_top = True
-            if re.search(r"write-all", line):
+            if re.search(r"write-all", code):
                 return  # covered by ACR-GHA-004
-            continue
-        if in_top:
-            if line.strip() and not line.startswith((" ", "\t")):
-                in_top = False
-            elif re.match(r"^\s+id-token\s*:\s*write\b", line):
-                yield make(info, path, i)
+        elif code.strip() and not line.startswith((" ", "\t")):
+            in_top = False
+        # on a line of its own, or on one line: permissions: {contents: read, id-token: write}
+        if in_top and re.search(r"(^\s+|[{,]\s*)['\"]?id-token['\"]?\s*:\s*['\"]?write\b", code):
+            yield make(info, path, i)
+
+
+def _job_uses(lines: list[str], line: int, indent: int) -> str:
+    """What the job that holds `line` calls. Its `uses:` is a sibling key: the same indentation, above or below, before a
+    line further left ends the job."""
+    for span in (range(line - 2, max(-1, line - 300), -1), range(line, min(len(lines), line + 300))):
+        for j in span:
+            if not lines[j].strip() or lines[j].lstrip().startswith("#"):
+                continue
+            if _indent(lines[j]) < indent:
+                break
+            m = re.match(r"^\s*uses\s*:\s*['\"]?([^'\"\s#]+)", lines[j])
+            if m and _indent(lines[j]) == indent:
+                return m.group(1)
+    return ""
 
 
 @rule("ACR-GHA-008", "Every repository secret handed to an external reusable workflow", Severity.MEDIUM, "ci-cd", GHA,
@@ -263,20 +320,9 @@ def secrets_inherit(path, text, lines):
         m = re.match(r"^(\s*)secrets\s*:\s*inherit\b", line)
         if not m:
             continue
-        indent = len(m.group(1))
-        # The job's `uses:` is a sibling key: same indentation, above this line, within the same job.
-        for j in range(i - 2, -1, -1):
-            prev = lines[j]
-            if not prev.strip() or prev.lstrip().startswith("#"):
-                continue
-            lead = len(prev) - len(prev.lstrip())
-            if lead < indent:
-                break
-            u = re.match(r"^\s*uses\s*:\s*['\"]?([^'\"\s#]+)", prev)
-            if lead == indent and u:
-                if not u.group(1).startswith("./"):
-                    yield make(info, path, i, f"'{u.group(1)}' receives every secret in this repository.")
-                break
+        uses = _job_uses(lines, i, len(m.group(1)))
+        if uses and not uses.startswith("./"):
+            yield make(info, path, i, f"'{uses}' receives every secret in this repository.")
 
 
 @rule("ACR-GHA-009", "Self-hosted runner used by a pull-request workflow", Severity.MEDIUM, "ci-cd", GHA,
@@ -287,19 +333,19 @@ def self_hosted_pr(path, text, lines):
     if not _starts_on(text, "pull_request", "pull_request_target"):
         return
     info = self_hosted_pr.info
-    in_runs_on = False
+    runs_on = None                                       # the indentation of the runs-on: whose value goes on below it
     for i, line in enumerate(lines, start=1):
-        m = re.match(r"^(\s*)runs-on\s*:\s*(.*)$", line)
-        if m:
-            in_runs_on = m.group(2).strip() in ("", "|", ">")
-            if "self-hosted" in m.group(2):
-                yield make(info, path, i)
+        code = re.sub(r"(^|\s)#.*$", "", line)
+        if m := re.match(r"^(\s*)runs-on\s*:(.*)$", code):
+            runs_on = len(m.group(1))
+            code = m.group(2)
+        elif not code.strip():
             continue
-        if in_runs_on:
-            if re.match(r"^\s*-\s*['\"]?self-hosted\b", line):
-                yield make(info, path, i)
-            elif not re.match(r"^\s*-", line):
-                in_runs_on = False
+        elif runs_on is not None and _indent(code) <= runs_on and not (_indent(code) == runs_on and code.lstrip().startswith("-")):
+            runs_on = None
+        # A label, a list of them, or labels: under a runner group.
+        if runs_on is not None and "self-hosted" in code:
+            yield make(info, path, i)
 
 
 @rule("ACR-GHA-010", "Insecure workflow commands re-enabled (ACTIONS_ALLOW_UNSECURE_COMMANDS)", Severity.HIGH, "ci-cd", GHA,
@@ -362,8 +408,9 @@ def docker_action_pin(path, text, lines):
             yield f
 
 
-# Hosts a workflow legitimately talks to with its own token; anything else receiving a secret is exfiltration.
-GITHUB_HOSTS = re.compile(r"https?://([\w.-]+\.)?(github\.com|githubusercontent\.com|githubassets\.com|github\.io|ghcr\.io|pkg\.github\.com|npm\.pkg\.github\.com)(/|\s|$|\")")
+# Hosts a workflow legitimately talks to with its own token, and the machine it runs on (a service the job started);
+# anything else receiving a secret is exfiltration.
+OWN_HOSTS = re.compile(r"https?://(localhost|127\.0\.0\.1|\[::1\])([:/?#]|$)|https?://([\w.-]+\.)?(github\.com|githubusercontent\.com|githubassets\.com|github\.io|ghcr\.io|pkg\.github\.com|npm\.pkg\.github\.com)(/|\s|$|\")")
 NETWORK_CMD = re.compile(r"\b(curl|wget|nc|ncat|socat|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b", re.I)
 SECRET_REF = re.compile(r"\$\{\{\s*secrets\.|\$\{?(GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN)\b", re.I)
 # env, printenv or set as a command of its own, its output piped (through sort or grep, say) into one of these. With
@@ -385,8 +432,9 @@ def secret_exfil(path, text, lines):
         if ENV_DUMP.search(command):
             f = make(info, path, start, "The step dumps its environment, secrets included, into a network command or an encoder.")
         elif NETWORK_CMD.search(command) and SECRET_REF.search(command):
-            urls = re.findall(r"https?://[^\s\"\'\)]+", command)
-            external = [u for u in urls if not GITHUB_HOSTS.match(u)]
+            urls = re.findall(r"https?://[^\s\"\'\)]+", re.sub(r"\$\{\{.*?\}\}", "***", command))
+            # The host is what follows user:password@.
+            external = [u for u in urls if not OWN_HOSTS.match(re.sub(r"(://)[^/?#\\]*@", r"\1", u))]
             if not external and (urls or GITHUB_URL_VAR.search(command)):
                 continue
             f = make(info, path, start, f"A secret is sent to {public_url(external[0]) if external else 'a host named outside the script'}.")
@@ -422,14 +470,14 @@ def _untrusted_env_names(lines: list[str]) -> set[str]:
     for line in lines:
         m = re.match(r"^(\s*)(-\s*)?env\s*:\s*$", line)
         if m:
-            in_env, indent = True, len(m.group(1)) + (2 if m.group(2) else 0)
+            in_env, indent = True, len(m.group(1)) + len(m.group(2) or "")
             continue
         if in_env:
             if line.strip() and len(line) - len(line.lstrip()) <= indent:
                 in_env = False
                 continue
             kv = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+)$", line)
-            if kv and UNTRUSTED.search(kv.group(2)):
+            if kv and _untrusted(kv.group(2)):
                 names.add(kv.group(1))
     return names
 
@@ -447,7 +495,7 @@ def env_file_injection(path, text, lines):
     for i, line in enumerate(lines, start=1):
         if i not in run_lines or not ENV_FILE_WRITE.search(line) or line.lstrip().startswith("#"):
             continue
-        if UNTRUSTED.search(line):
+        if _untrusted(line):
             yield make(info, path, i, "Event data is written straight into the file.")
         elif any(re.search(rf"\$\{{?{re.escape(n)}\b", line) for n in names):
             yield make(info, path, i, "The variable written here holds untrusted event data.")
@@ -458,7 +506,8 @@ MOVING_GIT_INSTALL = re.compile(
     r"|\buv\s+pip\s+install\b[^\n]*\bgit\+(https?|ssh)://(?![^\s]*@[0-9a-f]{40}\b)[^\s]+"
     r"|\bnpm\s+(install|i|add)\b[^\n]*\s(github:|git\+https?://|https?://github\.com/)(?![^\s]*#[0-9a-f]{40}\b)[^\s]+"
     r"|\bgo\s+install\s+[^\s]+@(latest|main|master|HEAD)\b"
-    r"|\bcargo\s+install\b[^\n]*--git\s+[^\s]+(?![^\n]*--rev\s+[0-9a-f]{7,})")
+    r"|\bcargo\s+install\b(?![^\n]*--rev[\s=]+[0-9a-f]{7,}\b)[^\n]*--git[\s=]")
+MOVING_REF = re.compile(r"^(?!.*[@#][0-9a-f]{40}\b).*(\bgit\+|\bgithub:|https?://github\.com/|--git\b|@(latest|main|master|HEAD)\b)")
 
 
 @rule("ACR-GHA-016", "Dependency installed from a moving git ref in a workflow", Severity.MEDIUM, "dependency", GHA,
@@ -468,10 +517,10 @@ MOVING_GIT_INSTALL = re.compile(
       references=[HARDENING])
 def moving_git_install(path, text, lines):
     info = moving_git_install.info
-    run_lines = _run_block_lines(lines)
-    for i, line in enumerate(lines, start=1):
-        if i in run_lines and not line.lstrip().startswith("#") and MOVING_GIT_INSTALL.search(line):
-            yield make(info, path, i)
+    for start, end, command in _commands(lines):
+        if MOVING_GIT_INSTALL.search(command):
+            # In a command over several lines, the line that names the repository is the one to change.
+            yield make(info, path, next((i for i in range(start, end + 1) if MOVING_REF.search(lines[i - 1])), start))
 
 
 WORKSPACE_PATHS = {".", "./", "*", "**", "./*", "./**", "${{ github.workspace }}", "${{ github.workspace }}/"}

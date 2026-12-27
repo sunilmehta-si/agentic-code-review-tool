@@ -270,6 +270,31 @@ class CommittedSecretValues(unittest.TestCase):
             self.assertEqual(self.found("Secret", "stringData", value), [], value)
             self.assertEqual(self.found("ConfigMap", "data", value), [], value)
 
+    def test_exchange_is_not_change_me(self):
+        for value in ("exchange" + "-9fQ2xK7", "amqp://app:hunter2" + "hunter2@exchange-mq:5672"):
+            self.assertEqual(self.found("Secret", "stringData", value), ["ACR-K8S-011"], value)
+            self.assertEqual(self.found("ConfigMap", "data", value), ["ACR-K8S-018"], value)
+        for value in ("CHANGE_ME", "please-change-this", "changeit"):
+            self.assertEqual(self.found("Secret", "stringData", value), [], value)
+
+    def test_each_url_in_a_config_map_is_judged_alone(self):
+        def script(*body):
+            src = "apiVersion: v1\nkind: ConfigMap\ndata:\n  run.sh: |\n" + "".join(f"    {line}\n" for line in body)
+            return ids("cm.yaml", src, K8S)
+        real = "psql postgres://app:" + "hunter2" + "hunter2@db:5432/app"
+        self.assertEqual(script("# change the host to suit", real), ["ACR-K8S-018"])
+        self.assertEqual(script('echo "connecting as ${USER}"', real), ["ACR-K8S-018"])
+        for password in ("$PGPASSWORD", "$(DB_PASSWORD)", "${PGPASSWORD}", "<password>", "CHANGE_ME"):
+            self.assertEqual(script(f"psql postgres://app:{password}@db:5432/app"), [], password)
+        self.assertEqual(script("psql postgres://app:$PGPASSWORD@db/app", real), ["ACR-K8S-018"])
+
+    def test_where_a_credential_is_kept_is_not_the_credential(self):
+        for value in ("/var/secrets/google/key.json", "/var/run/secrets/tokens/vault-token", "/etc/ssl/App/Client.key",
+                      "file:///run/secrets/db", "https://login.example.com/oauth2/token"):
+            self.assertEqual(self.found("ConfigMap", "data", value), [], value)
+        for value in ("/9fK2" + "xQ7+bR4/tLm8Wz1", "/hG7Kq2Lp" + "9Xv4Tz8Bn3", "https://app:hunter2" + "hunter2@example.com/token"):
+            self.assertEqual(self.found("ConfigMap", "data", value), ["ACR-K8S-018"], value)
+
 
 class ImagePinTests(unittest.TestCase):
     def found(self, src):
@@ -280,6 +305,21 @@ class ImagePinTests(unittest.TestCase):
         self.assertEqual(self.found("containers:\n- name: a\n  image: &img \"nginx\"\n"),
                          [(3, "Image 'nginx' can change underneath you.")])
 
+    def test_images_in_flow_style(self):
+        self.assertEqual(self.found("containers:\n- {name: a, image: nginx}\n- {image: 'redis:latest', name: b}\n"),
+                         [(2, "Image 'nginx' can change underneath you."), (3, "Image 'redis:latest' can change underneath you.")])
+        self.assertEqual([line for line, _ in self.found("containers: [{name: a, image: nginx}, {name: b, image: redis}]\n")], [1, 1])
+        self.assertEqual(self.found("- {name: a, image: nginx:1.29}\n# - {name: a, image: nginx}\nb: 1  # {image: nginx}\n"), [])
+
+    def test_json_values_in_a_config_map_are_no_container(self):
+        self.assertEqual(self.found('data:\n  values: |-\n    {\n      "proxy": {\n        "image": "proxyv2",\n        "tag": "1.29.1"\n      }\n    }\n'), [])
+
+    def test_an_image_on_the_line_after_its_key_and_an_empty_one(self):
+        self.assertEqual(self.found("- name: a\n  image: >-\n    ghcr.io/org/app:1.2@sha256:" + "a" * 64 + "\n"), [])
+        self.assertEqual(self.found("- name: a\n  image: >-\n    ghcr.io/org/app\n"),
+                         [(2, "Image 'ghcr.io/org/app' can change underneath you.")])
+        self.assertEqual(self.found("- image: null\n- image: {}\n- image: ~\n- image: {repository: nginx, tag: '1.29'}\n"), [])
+
     def test_a_placeholder_for_the_whole_image(self):
         self.assertEqual(self.found("- image: '<DOCKER_IMAGE>'\n- image: ghcr.io/me/<image>\n"), [])
         self.assertEqual(len(self.found("- image: <registry>/app:latest\n- image: <registry>/app\n")), 2)
@@ -289,6 +329,67 @@ class ImagePinTests(unittest.TestCase):
         self.assertEqual(self.found(policy), [])
         pod = "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - name: a\n    image: nginx\n"
         self.assertEqual([line for line, _ in self.found(policy + "---\n" + pod)], [13])
+
+
+class ReplicationControllerWorkload(unittest.TestCase):
+    def test_its_pod_template_is_read_like_a_replica_sets(self):
+        src = ("apiVersion: {0}\nkind: {1}\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n"
+               "      - name: web\n        image: web:1.2\n        ports:\n        - hostPort: 80\n")
+        want = ids("a.yaml", src.format("apps/v1", "ReplicaSet"), K8S)
+        self.assertIn("ACR-K8S-013", want)
+        self.assertEqual(ids("a.yaml", src.format("v1", "ReplicationController"), K8S), want)
+
+
+class FieldNamesInQuotes(unittest.TestCase):
+    def test_host_path_and_host_port_written_as_json(self):
+        pod = ('apiVersion: v1\nkind: Pod\nspec:\n  "containers":\n  - "name": "a"\n    "ports":\n    - "hostPort": 8080\n'
+               '  "volumes":\n  - "name": "sock"\n    "hostPath":\n      "path": "/run/containerd/containerd.sock"\n'
+               '  - {"name": "logs", "hostPath": {"path": "/var/log"}}\n')
+        found = [(f.rule_id, f.line, f.severity.name) for f in run_rules("pod.yaml", pod, K8S)]
+        for want in (("ACR-K8S-013", 7, "MEDIUM"), ("ACR-K8S-003", 10, "CRITICAL"), ("ACR-K8S-003", 12, "HIGH")):
+            self.assertIn(want, found)
+        kind = 'apiVersion: kind.x-k8s.io/v1alpha4\nkind: Cluster\nnodes:\n- "extraMounts":\n  - "hostPath": "/data"\n'
+        self.assertEqual(run_rules("kind.yaml", kind, K8S), [])
+
+
+class PodLevelResources(unittest.TestCase):
+    def test_a_memory_limit_on_the_pod_covers_its_containers(self):
+        def found(resources):
+            pod = f"apiVersion: v1\nkind: Pod\nspec:\n  resources: {resources}\n  containers:\n  - name: a\n    image: a:1\n  - name: b\n    image: b:1\n"
+            return [f.line for f in run_rules("pod.yaml", pod, K8S) if f.rule_id == "ACR-K8S-007"]
+        self.assertEqual(found("{limits: {memory: 1Gi}}"), [])
+        for resources in ("{limits: {cpu: 1}}", "{requests: {memory: 1Gi}}", "oops"):
+            self.assertEqual(found(resources), [6, 8], resources)
+
+
+class WindowsPods(unittest.TestCase):
+    def test_linux_capabilities_are_not_asked_of_a_windows_pod(self):
+        pod = "apiVersion: v1\nkind: Pod\nspec:\n  os: {name: %s}\n  containers:\n  - name: a\n    image: a:1\n"
+        self.assertNotIn("ACR-K8S-021", ids("pod.yaml", pod % "windows", K8S))
+        self.assertIn("ACR-K8S-009", ids("pod.yaml", pod % "windows", K8S))       # runAsNonRoot holds there too
+        self.assertIn("ACR-K8S-021", ids("pod.yaml", pod % "linux", K8S))
+
+
+class ObjectsInsideAList(unittest.TestCase):
+    """kubectl apply creates every item of a `kind: List`, the form kubectl get -o yaml writes."""
+    HEAD = "apiVersion: v1\nkind: List\nitems:\n"
+
+    def found(self, src):
+        return {(f.rule_id, f.line) for f in run_rules("all.yaml", self.HEAD + src, K8S)}
+
+    def test_each_item_is_read_at_its_own_line(self):
+        found = self.found("- apiVersion: apps/v1\n  kind: Deployment\n  metadata:\n    name: web\n  spec:\n    template:\n      spec:\n"
+                           "        containers:\n        - name: web\n          image: web:1.2\n          ports:\n          - hostPort: 80\n"
+                           "- apiVersion: v1\n  kind: Secret\n  metadata:\n    name: db\n  stringData:\n    password: hunter2hunter2\n"
+                           "- apiVersion: rbac.authorization.k8s.io/v1\n  kind: ClusterRole\n  metadata:\n    name: all\n  rules:\n"
+                           "  - verbs: ['*']\n    resources: ['*']\n    apiGroups: ['*']\n")
+        for want in (("ACR-K8S-007", 12), ("ACR-K8S-009", 12), ("ACR-K8S-013", 15), ("ACR-K8S-011", 20), ("ACR-K8S-010", 27)):
+            self.assertIn(want, found)
+
+    def test_a_list_of_nothing_or_of_harmless_objects_is_quiet(self):
+        for items in ("- oops\n-\n", "- apiVersion: v1\n  kind: ConfigMap\n  data:\n    a: b\n"):
+            self.assertEqual(self.found(items), set(), items)
+        self.assertEqual(run_rules("all.yaml", "apiVersion: v1\nkind: List\nitems: oops\n", K8S), [])
 
 
 class ExposedServiceSourceRanges(unittest.TestCase):

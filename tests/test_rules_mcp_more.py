@@ -49,6 +49,27 @@ class McpPackagePins(unittest.TestCase):
             self.assertEqual(self.details(command, *args), ["Server 's' runs 'docs-mcp' at whatever version is latest."], command)
         self.assertEqual(self.details("cmd", "/c", "npx", "-y", "docs-mcp@1.4.0"), [])
 
+    def test_the_package_is_told_from_the_values_of_options(self):
+        for args in (["--registry", "https://npm.corp", "docs-mcp@1.2.3"], ["-y", "--package=docs-mcp@1.2.3", "docs"],
+                     ["-p", "docs-mcp@1.2.3", "docs", "./src"]):
+            self.assertEqual(self.details("npx", *args), [], args)
+        for args in (["--registry", "https://npm.corp", "docs-mcp"], ["-p", "docs-mcp", "docs"], ["docs-mcp", "--like", "x@1.2.3"]):
+            self.assertEqual(self.details("npx", *args), ["Server 's' runs 'docs-mcp' at whatever version is latest."], args)
+        self.assertEqual(self.details("uvx", "--python", "3.12", "--from", "docs-mcp==1.2.3", "docs"), [])
+        for args in (["--with", "pydantic==2.12.0", "docs-mcp"], ["--index-url", "https://pypi.corp", "docs-mcp", "--pin", "a==1"]):
+            self.assertEqual(self.details("uvx", *args), ["Server 's' runs 'docs-mcp' unpinned."], args)
+
+    def test_a_path_given_to_a_container_is_not_its_image(self):
+        loose = ["Server 's' runs a container image without a digest."]
+        image = "ghcr.io/org/docs-mcp"
+        for tail in (["/data"], ["--root", "/data/docs"]):
+            self.assertEqual(self.details("docker", "run", "-i", "--rm", image + ":1.4.0", *tail), [], tail)
+            self.assertEqual(self.details("docker", "run", "-i", "--rm", image + "@sha256:" + "a" * 64, *tail), [], tail)
+            self.assertEqual(self.details("docker", "run", "-i", "--rm", image, *tail), loose, tail)
+        self.assertEqual(self.details("docker", "run", "-it", "-w", "/work", "-e", "TOKEN", image + ":latest"), loose)
+        self.assertEqual(self.details("docker", "run", "--entrypoint", "/bin/mcp", image + ":1.4.0"), [])
+        self.assertEqual(self.details("docker", "exec", "-i", "docs", "/bin/mcp"), [])
+
 
 class McpStoredCredentials(unittest.TestCase):
     VALUE = "Zx81kQ" + "0pLm77vW"
@@ -71,6 +92,22 @@ class McpStoredCredentials(unittest.TestCase):
     def test_limits_and_locations_are_not_credentials(self):
         self.assertEqual(self.lines({"a": {"command": "x", "env": {
             "MAX_MCP_OUTPUT_TOKENS": "25000000", "TOKEN_FILE": "/run/secrets/token", "TOKEN_URL": "https://auth.corp/token"}}}), [])
+
+
+    def test_a_credential_among_the_arguments(self):
+        for args, line in ((["--api-key", self.VALUE], f'"{self.VALUE}"'), ([f"--api-key={self.VALUE}"], f'"--api-key={self.VALUE}"'),
+                           (["-e", f"GITHUB_TOKEN={self.VALUE}", "img"], f'"GITHUB_TOKEN={self.VALUE}",'),
+                           (["--header", f"Authorization: Bearer {self.VALUE}"], f'"Authorization: Bearer {self.VALUE}"'),
+                           ([f"https://mcp.corp/sse?api_key={self.VALUE}"], f'"https://mcp.corp/sse?api_key={self.VALUE}"')):
+            self.assertEqual(self.lines({"a": {"command": "x", "args": args}}), [line], args)
+        two = self.lines({"a": {"command": "x", "args": ["--token", "${TOKEN}"]}, "b": {"command": "x", "args": ["--token", self.VALUE]}})
+        self.assertEqual(two, [f'"{self.VALUE}"'])
+
+    def test_arguments_that_only_name_a_credential(self):
+        for args in (["--api-key", "${API_KEY}"], ["-e", "GITHUB_TOKEN"], ["--token", "GITHUB_TOKEN"], ["--token-file", "/run/secrets/token"],
+                     ["--token=/run/secrets/token"], ["-v", "token:/run/secrets/token"], ["--password-stdin", "registry.corp"], ["--token"],
+                     ["--max-tokens", "100000000"], ["--api-key", "--verbose-output"], ["--header", "Authorization:${AUTH_HEADER}"]):
+            self.assertEqual(self.lines({"a": {"command": "x", "args": args}}), [], args)
 
 
 class McpPlainHttp(unittest.TestCase):
@@ -120,6 +157,16 @@ class McpHostAccess(unittest.TestCase):
         cfg = json.dumps({"mcpServers": {"r": {"url": f"http://ops:{key}@mcp.corp/sse?api_key={key}"}}}, indent=2)
         found = [f for f in run_rules(".mcp.json", cfg, MCP) if f.rule_id == "ACR-MCP-003"]
         self.assertEqual([(f.line, f.detail) for f in found], [(4, "Server 'r' talks to http://mcp.corp/sse without TLS.")])
+
+    def test_the_whole_disk_or_home_directory_however_it_is_given(self):
+        for path in ("/", "~/", "~", "$HOME", "${HOME}/", "/home/", "/Users/", "/root", "C:\\", "C:/"):
+            self.assertEqual(details(["mcp-fs@1.0.0", path]), [f"Server 'gh' is given {path} access."], path)
+        for mount in (["-v", "~:/work"], ["-v", "$HOME:/work:ro"], ["--volume=/home:/work"], ["-v/root/:/work"],
+                      ["--mount", "type=bind,source=/,target=/work"], ["--mount=type=bind,src=${HOME},dst=/work"]):
+            self.assertEqual(len(details(["run", *mount, self.IMAGE])), 1, mount)
+        for args in (["~/work"], ["/home/ana/docs"], ["-v", "/srv/docs:/home"], ["-v", "docs:/"], ["--path=/"], ["-v", "/srv:/root"],
+                     ["--mount", "type=volume,source=docs,target=/root"], ["C:/work"], [""], ["-v"]):
+            self.assertEqual(details(["run", *args, self.IMAGE]), [], args)
 
     def test_a_contained_server_is_quiet(self):
         self.assertEqual(details(["run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", "-v", "./repo:/work",

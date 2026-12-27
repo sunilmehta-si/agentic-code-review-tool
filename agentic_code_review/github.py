@@ -6,6 +6,7 @@ rejects a position the review falls back to the summary alone instead of failing
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -72,9 +73,13 @@ def _request(method: str, url: str, token: str, body: dict | None = None) -> dic
             wait = _retry_after(exc, text, attempt)
             if wait is None or attempt == ATTEMPTS - 1:
                 raise GitHubError(f"GitHub API {exc.code}: {text[:300]}") from exc
-        except urllib.error.URLError as exc:
+        # OSError: no connection (URLError), or one that timed out or was closed while the answer was read, which urllib
+        # passes on as it is; HTTPException: an answer cut short.
+        except (OSError, http.client.HTTPException) as exc:
+            if method == "POST" and not isinstance(exc, urllib.error.URLError):       # it was sent: a second one is a second review
+                raise GitHubError(f"GitHub's answer was lost ({exc!r}); the review may have been posted.") from exc
             if attempt == ATTEMPTS - 1:
-                raise GitHubError(f"Could not reach the GitHub API: {exc.reason}") from exc
+                raise GitHubError(f"Could not reach the GitHub API: {getattr(exc, 'reason', None) or exc!r}") from exc
             wait = float(2 ** attempt)
         _sleep(wait)
     raise GitHubError("GitHub API request failed after retries.")

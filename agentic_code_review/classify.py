@@ -30,9 +30,11 @@ def kinds(path: str, text: str) -> set[str]:
     if COMPOSE.fullmatch(name.lower()):
         out.add("compose")
     if p.suffix in (".yml", ".yaml") and "github-actions" not in out and "compose" not in out:
-        if "/templates/" in lower and _in_helm_chart(path):
+        template = _in_helm_chart(path)
+        if template:
             out.add("helm-template")
-        elif "apiVersion:" in text and "kind:" in text:
+        # A template with nothing to fill in is a plain manifest, which the rules that parse one can read.
+        if "apiVersion:" in text and "kind:" in text and not (template and "{{" in text):
             out.add("kubernetes")
     if _is_shell(p, text):
         out.add("shell")
@@ -48,7 +50,7 @@ def kinds(path: str, text: str) -> set[str]:
         out.add("agent-plugin")
     if _is_agent_instructions(lower):
         out.add("agent-instructions")
-    if lower.endswith("skill.md") or "/skills/" in lower and p.suffix == ".md":
+    if lower.endswith("skill.md") or "/skills/" in "/" + lower and p.suffix == ".md":
         out.add("agent-skill")
     lang = APP_EXT.get(p.suffix)
     if lang:
@@ -105,22 +107,24 @@ def _imports_ai(text: str) -> bool:
     return bool(VERCEL_AI.search(text)) or any(_matches_hint(m, h) for m in _module_refs(text) for h in AI_IMPORT_HINTS)
 
 
-DOCKERFILE = re.compile(r"(Dockerfile|Containerfile)(\..+)?|.+\.[Dd]ockerfile")  # Dockerfile.gpu, api.Dockerfile, ...
+# Dockerfile.gpu, api.Dockerfile, ...; docker build also takes a plain dockerfile (dockerfile.py is something else)
+DOCKERFILE = re.compile(r"(Dockerfile|Containerfile)(\..+)?|dockerfile|.+\.[Dd]ockerfile")
 COMPOSE = re.compile(r"(docker-)?compose(\.[\w.-]+)?\.ya?ml")  # compose.yaml, docker-compose.prod.yml, ...
 # Files that pin exact dependency versions: what a CVE or a compromised release is checked against.
 LOCKFILES = {"uv.lock", "poetry.lock", "pipfile.lock", "pdm.lock", "package-lock.json", "npm-shrinkwrap.json"}
-PIP_PINS = re.compile(r"(requirements|constraints)([-_.][\w.-]+)?\.(txt|in)")
+# requirements.txt, requirements-dev.in, dev-requirements.txt (as OpenStack and others name it), constraints.txt
+PIP_PINS = re.compile(r"([\w.-]+[-_.])?(requirements|constraints)([-_.][\w.-]+)?\.(txt|in)")
 
 
 def _is_lockfile(p: Path) -> bool:
     name = p.name.lower()
-    return name in LOCKFILES or bool(PIP_PINS.fullmatch(name)) or (p.parent.name == "requirements" and p.suffix == ".txt")
+    return name in LOCKFILES or bool(PIP_PINS.fullmatch(name)) or (p.parent.name == "requirements" and p.suffix in (".txt", ".in"))
 SHEBANG = re.compile(r"^#!\s*(/usr/bin/env\s+)?(/bin/|/usr/bin/|/usr/local/bin/)?(ba|z|da|k)?sh\b")
 
 
 def _is_shell(p: Path, text: str) -> bool:
     """Shell scripts by extension or shebang, plus Makefiles, whose recipes are shell commands."""
-    if p.suffix in (".sh", ".bash", ".zsh") or p.name in ("Makefile", "GNUmakefile") or p.suffix == ".mk":
+    if p.suffix in (".sh", ".bash", ".zsh") or p.name in ("GNUmakefile", "makefile", "Makefile") or p.suffix == ".mk":
         return True
     return not p.suffix and bool(SHEBANG.match(text[:100]))
 
@@ -156,5 +160,4 @@ def _is_agent_instructions(lower: str) -> bool:
 
 
 def _in_helm_chart(path: str) -> bool:
-    parts = Path(path).parts
-    return "templates" in parts
+    return "templates" in Path(path).parts[:-1]

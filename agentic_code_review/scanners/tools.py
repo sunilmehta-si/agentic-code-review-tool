@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -15,7 +16,15 @@ from typing import Callable
 
 from ..models import Finding, Severity
 
-TIMEOUT = int(os.environ.get("ACR_SCANNER_TIMEOUT", "300"))
+TIMEOUT = 300          # seconds for one scanner, unless ACR_SCANNER_TIMEOUT says otherwise
+
+
+def env_count(name: str, default: int) -> int:
+    """A whole number of 1 or more from the environment; unset and empty (an unset CI variable) mean the default."""
+    value = os.environ.get(name, "").strip()
+    if value and not (value.isascii() and value.isdigit() and int(value) > 0):
+        raise ValueError(f"{name} must be a whole number of 1 or more, not '{value}'.")
+    return int(value or default)
 
 
 @dataclass
@@ -36,11 +45,12 @@ class ScannerError(RuntimeError):
 def _exec(cmd: list[str], cwd: Path) -> str:
     """Run a scanner. Most exit 1 when they find issues, but then they print a report: a non-zero exit with nothing
     printed is an error (trivy exits 1 when it cannot download its database), and so are a timeout and a failure to start."""
+    timeout = env_count("ACR_SCANNER_TIMEOUT", TIMEOUT)
     try:
         proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=TIMEOUT)
+                              timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        raise ScannerError(f"timed out after {TIMEOUT}s (ACR_SCANNER_TIMEOUT)") from exc
+        raise ScannerError(f"timed out after {timeout}s (ACR_SCANNER_TIMEOUT)") from exc
     except OSError as exc:
         raise ScannerError(f"could not start: {exc}") from exc
     if proc.returncode != 0 and not proc.stdout.strip():
@@ -69,17 +79,30 @@ def _loads(raw: str):
 
 def _rel(root: Path, p: str) -> str:
     p = p.lstrip("/") if not Path(p).is_absolute() or not str(p).startswith(str(root)) else str(Path(p).relative_to(root))
-    return p.replace("\\", "/")
+    return p.replace("\\", "/").removeprefix("./")
 
 
 def _line_of(root: Path, rel: str, needle: str) -> int:
+    """The line that holds `needle` as a whole name: requests is not the one in requests-oauthlib or @types/requests, and
+    `name: web` not the one in `name: web-api`. Failing that, the first line with the text anywhere in it."""
+    if not needle:
+        return 1
     try:
-        for i, line in enumerate((root / rel).read_text(errors="ignore").splitlines(), start=1):
-            if needle and needle in line:
-                return i
+        lines = (root / rel).read_text(encoding="utf-8", errors="ignore").splitlines()
     except OSError:
-        pass
+        return 1
+    whole = re.compile(rf"(?:(?<![\w@/.-])|(?<=node_modules/)){re.escape(needle)}(?![\w/-]|\.\w)", re.I)
+    for found in (whole.search, lambda line: needle in line):
+        for i, line in enumerate(lines, start=1):
+            if found(line):
+                return i
     return 1
+
+
+def _named(files: list[str]) -> list[str]:
+    """File names as a scanner's arguments. The change under review names its files, and one called `--exclude=*.py` or
+    `-c.yaml` would be read as an option, which can switch the scanner off for the rest."""
+    return [f"./{f}" if f.startswith("-") else f for f in files]
 
 
 # --- gitleaks -------------------------------------------------------------------------
@@ -96,7 +119,7 @@ def run_gitleaks(root: Path, files: list[str]) -> list[Finding]:
 # --- semgrep --------------------------------------------------------------------------
 def run_semgrep(root: Path, files: list[str]) -> list[Finding]:
     config = os.environ.get("ACR_SEMGREP_CONFIG", "p/default")
-    data = _loads(_exec(["semgrep", "scan", "--config", config, "--json", "--quiet", "--metrics=off", *files], root)) or {}
+    data = _loads(_exec(["semgrep", "scan", "--config", config, "--json", "--quiet", "--metrics=off", *_named(files)], root)) or {}
     if isinstance(data, dict) and not data.get("results"):  # a bad config or an unreachable registry is reported in the JSON
         failed = [e for e in data.get("errors") or [] if isinstance(e, dict) and e.get("level") == "error"]
         if failed:
@@ -139,7 +162,7 @@ def run_trivy(root: Path, files: list[str]) -> list[Finding]:
 # --- checkov --------------------------------------------------------------------------
 def run_checkov(root: Path, files: list[str]) -> list[Finding]:
     args = ["checkov", "--output", "json", "--quiet", "--compact"]
-    for f in files:
+    for f in _named(files):
         args += ["-f", f]
     data = _loads(_exec(args, root))
     reports = data if isinstance(data, list) else [data] if isinstance(data, dict) else []
@@ -156,7 +179,7 @@ def run_checkov(root: Path, files: list[str]) -> list[Finding]:
 
 # --- hadolint -------------------------------------------------------------------------
 def run_hadolint(root: Path, files: list[str]) -> list[Finding]:
-    data = _loads(_exec(["hadolint", "--format", "json", "--no-fail", *files], root)) or []
+    data = _loads(_exec(["hadolint", "--format", "json", "--no-fail", *_named(files)], root)) or []
     return [Finding(rule_id=f"hadolint:{d.get('code')}", title=(d.get("message") or "")[:160],
                     severity=Severity.parse(d.get("level"), Severity.LOW), path=_rel(root, d.get("file", "")),
                     line=int(d.get("line") or 1), tool="hadolint", category="container")
@@ -165,7 +188,7 @@ def run_hadolint(root: Path, files: list[str]) -> list[Finding]:
 
 # --- actionlint -----------------------------------------------------------------------
 def run_actionlint(root: Path, files: list[str]) -> list[Finding]:
-    data = _loads(_exec(["actionlint", "-format", "{{json .}}", "-no-color", *files], root)) or []
+    data = _loads(_exec(["actionlint", "-format", "{{json .}}", "-no-color", *_named(files)], root)) or []
     return [Finding(rule_id=f"actionlint:{d.get('kind', 'lint')}", title=(d.get("message") or "")[:160],
                     severity=Severity.HIGH if d.get("kind") in ("expression", "credentials", "permissions") and "injection" in (d.get("message") or "").lower()
                     else Severity.LOW,
@@ -175,7 +198,7 @@ def run_actionlint(root: Path, files: list[str]) -> list[Finding]:
 
 # --- kube-linter ----------------------------------------------------------------------
 def run_kube_linter(root: Path, files: list[str]) -> list[Finding]:
-    data = _loads(_exec(["kube-linter", "lint", "--format", "json", *files], root)) or {}
+    data = _loads(_exec(["kube-linter", "lint", "--format", "json", *_named(files)], root)) or {}
     out = []
     for r in data.get("Reports") or [] if isinstance(data, dict) else []:
         obj = r.get("Object") or {}

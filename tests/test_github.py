@@ -1,13 +1,21 @@
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
+import urllib.error
+from pathlib import Path
 from unittest import mock
+
+import yaml
 
 from agentic_code_review.engine import review
 from agentic_code_review.github import GitHubError, build_review, post_review
 from agentic_code_review.models import Severity
 from tests.helpers import git_repo
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class GitHubReviewTests(unittest.TestCase):
@@ -52,6 +60,52 @@ class GitHubReviewTests(unittest.TestCase):
 
         post_review(self.result, Severity.HIGH, request=request)
         self.assertEqual(attempts, [len(self.result.findings), 0])
+
+
+class ActionStepTests(unittest.TestCase):
+    """The steps of action.yml run in the checkout of the pull request, whose files are not to be trusted."""
+
+    def run_step(self, name, files, **env):
+        steps = yaml.safe_load((ROOT / "action.yml").read_text())["runs"]["steps"]
+        script = next(s for s in steps if s.get("name") == name)["run"]
+        with tempfile.TemporaryDirectory() as d:
+            work, tools = Path(d) / "work", Path(d) / "bin"
+            work.mkdir()
+            tools.mkdir()
+            for path, body in files.items():
+                (work / path).write_text(body)
+            for tool, body in (("python", f'exec "{sys.executable}" "$@"'), ("acr", 'echo "$@" > args\n' + env.pop("ACR", "exit 0"))):
+                (tools / tool).write_text(f"#!/bin/sh\n{body}\n")
+                (tools / tool).chmod(0o755)
+            proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=work, capture_output=True,
+                                  text=True, env={"PATH": f"{tools}:/usr/bin:/bin", "GITHUB_OUTPUT": str(work / "out"),
+                                                  "GITHUB_STEP_SUMMARY": str(work / "summary"), **env})
+            read = lambda name: (work / name).read_text() if (work / name).exists() else ""  # noqa: E731
+            return proc, read("out"), read("ran") or read("args")
+
+    REPORT = """{"findings": [{"ai_verdict": null}, {"ai_verdict": "false_positive"}], "gate": {"blocking": 1}}"""
+
+    def test_a_module_in_the_pull_request_is_not_imported(self):
+        planted = 'open("ran", "w").write("planted")\n'
+        _, _, did = self.run_step("Install agentic-code-review-tool", {"pip.py": planted}, AI="none", ACTION_PATH="/nonexistent")
+        self.assertNotIn("planted", did)
+        proc, out, did = self.run_step("Review the pull request", {"json.py": planted, "acr-report.json": self.REPORT, "acr-summary.md": "x\n"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("planted", did)
+        self.assertIn("findings=1\nblocking=1\n", out)
+
+
+    def test_the_gate_of_the_repositorys_config_is_not_overridden(self):
+        action = yaml.safe_load((ROOT / "action.yml").read_text())
+        self.assertEqual(action["inputs"]["fail-on"]["default"], "")
+        report = {"acr-report.json": self.REPORT, "acr-summary.md": "x\n"}
+        self.assertNotIn("--fail-on", self.run_step("Review the pull request", report, FAIL_ON="")[2])
+        self.assertIn("--fail-on medium", self.run_step("Review the pull request", report, FAIL_ON="medium")[2])
+
+    def test_a_run_that_stopped_early_keeps_its_exit_code(self):
+        proc, out, _ = self.run_step("Review the pull request", {}, ACR="echo 'acr: config error' >&2; exit 2")
+        self.assertEqual((proc.returncode, out), (2, ""))
+        self.assertEqual(proc.stderr.strip(), "acr: config error")
 
 
 class RepeatCommentTests(unittest.TestCase):
@@ -103,6 +157,40 @@ class RetryTests(unittest.TestCase):
                 mock.patch.object(github, "_sleep", waits.append):
             self.assertEqual(github._request("POST", "https://api", "t", {}), {"html_url": "u"})
         self.assertEqual(waits, [1.0, 7.0])
+
+    def test_a_connection_dropped_while_the_answer_is_read(self):
+        import http.client
+        import io
+
+        from agentic_code_review import github
+        ok = mock.MagicMock()
+        ok.__enter__.return_value = io.BytesIO(b'{"html_url": "u"}')
+        dropped = [http.client.RemoteDisconnected("closed"), TimeoutError("timed out"), http.client.IncompleteRead(b"{")]
+        with mock.patch.object(github, "_sleep"):
+            with mock.patch.object(github.urllib.request, "urlopen", side_effect=[*dropped, ok]):
+                self.assertEqual(github._request("GET", "https://api", "t"), {"html_url": "u"})
+            for error in dropped:
+                with mock.patch.object(github.urllib.request, "urlopen", side_effect=[error] * 4):
+                    with self.assertRaisesRegex(GitHubError, f"Could not reach the GitHub API: {type(error).__name__}"):
+                        github._request("GET", "https://api", "t")
+
+    def test_a_review_whose_answer_is_lost_is_not_posted_again(self):
+        import http.client
+        import io
+
+        from agentic_code_review import github
+        ok = mock.MagicMock()
+        ok.__enter__.return_value = io.BytesIO(b'{"html_url": "u"}')
+        with mock.patch.object(github, "_sleep"):
+            for error in (http.client.RemoteDisconnected("closed"), TimeoutError("timed out"), http.client.IncompleteRead(b"{")):
+                with mock.patch.object(github.urllib.request, "urlopen", side_effect=[error, ok]) as sent:
+                    with self.assertRaisesRegex(GitHubError, "may have been posted"):
+                        github._request("POST", "https://api", "t", {})
+                    self.assertEqual(sent.call_count, 1)
+            # no connection, so nothing was sent
+            refused = urllib.error.URLError(ConnectionRefusedError("refused"))
+            with mock.patch.object(github.urllib.request, "urlopen", side_effect=[refused, ok]):
+                self.assertEqual(github._request("POST", "https://api", "t", {}), {"html_url": "u"})
 
     def test_client_errors_fail_immediately(self):
         from agentic_code_review import github

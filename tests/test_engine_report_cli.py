@@ -147,6 +147,44 @@ class ScannerParsingTests(unittest.TestCase):
                 tools.run_semgrep(tools.Path("."), ["a.py"])
 
 
+class ScannerLineTests(unittest.TestCase):
+    """trivy and kube-linter name a package or an object, not a line."""
+
+    def test_the_line_is_the_one_with_that_very_name(self):
+        from agentic_code_review.scanners.tools import _line_of
+        root = git_repo({"README.md": "x\n"})
+        for name, text, needle, want in (
+                ("requirements.txt", "requests-oauthlib==2.0.0\nzope.requests==1\nRequests==2.31.0\n", "requests", 3),
+                ("package-lock.json", '{\n"node_modules/@types/lodash": {},\n"node_modules/lodash": {}\n}\n', "lodash", 3),
+                ("go.mod", "require (\n\tgithub.com/org/lib/v2 v2.1.0\n\tgithub.com/org/lib v1.0.0\n)\n", "github.com/org/lib", 3),
+                ("app.yaml", "metadata:\n  name: web-api\n---\nmetadata:\n  name: web\n", "name: web", 5),
+                ("yarn.lock", "x:\n  requests-plus:\n", "requests", 2), ("none.txt", "x\n", "requests", 1)):
+            (root / name).write_text(text)
+            self.assertEqual(_line_of(root, name, needle), want, name)
+
+
+class ScannerFileNameTests(unittest.TestCase):
+    def test_a_file_named_like_an_option_is_still_a_file(self):
+        seen = []
+
+        def fake(cmd, cwd):
+            seen.append(cmd)
+            return ""
+        with mock.patch.object(tools, "_exec", fake):
+            for run in (tools.run_semgrep, tools.run_checkov, tools.run_hadolint, tools.run_actionlint, tools.run_kube_linter):
+                run(tools.Path("."), ["--exclude=*.py", "a.py"])
+        for cmd in seen:
+            self.assertIn("./--exclude=*.py", cmd)
+            self.assertNotIn("--exclude=*.py", cmd)
+            self.assertIn("a.py", cmd)
+        self.assertEqual(len(seen), 5)
+
+    def test_its_findings_are_on_the_file_under_review(self):
+        found = json.dumps([{"code": "DL3007", "file": "./--Dockerfile", "line": 1, "level": "warning", "message": "latest"}])
+        with mock.patch.object(tools, "_exec", return_value=found):
+            self.assertEqual(tools.run_hadolint(tools.Path("."), ["--Dockerfile"])[0].path, "--Dockerfile")
+
+
 class GitHubAnnotationTests(unittest.TestCase):
     def test_annotations_are_escaped_and_levelled(self):
         from agentic_code_review.engine import ReviewResult
@@ -306,6 +344,23 @@ class ScannerFailureTests(unittest.TestCase):
         self.assertIn("unexpected output", result.scanners_failed["hadolint"])
 
 
+class ScannerSettingsTests(unittest.TestCase):
+    def test_a_number_that_is_not_one_is_refused_and_an_empty_one_is_the_default(self):
+        import os
+        import sys
+        root = git_repo({"README.md": "x\n"})
+
+        def acr(**env):       # a process of its own: the values used to be read on import (and no Dockerfile, so nothing runs)
+            return subprocess.run([sys.executable, "-m", "agentic_code_review", "review", "--root", str(root), "--scanners", "hadolint"],
+                                  capture_output=True, text=True, env={**os.environ, **env})
+        for name in ("ACR_SCANNER_TIMEOUT", "ACR_SCANNER_WORKERS"):
+            for value in ("5m", "0", "-1"):
+                proc = acr(**{name: value})
+                self.assertEqual((proc.returncode, proc.stderr),
+                                 (2, f"acr: error: {name} must be a whole number of 1 or more, not '{value}'.\n"))
+            self.assertEqual(acr(**{name: ""}).returncode, 0)
+
+
 class SarifInvocationTests(unittest.TestCase):
     def test_scanner_problems_become_notifications(self):
         from agentic_code_review.engine import ReviewResult
@@ -327,6 +382,17 @@ class SarifRuleMetadataTests(unittest.TestCase):
         self.assertTrue(rules["ACR-APP-002"]["helpUri"].startswith("https://"))
         self.assertEqual(rules["ACR-APP-002"]["properties"]["precision"], "high")
         self.assertNotIn("precision", rules["semgrep:x"]["properties"])
+
+
+    def test_two_findings_of_the_ai_reviewer_do_not_share_the_firsts_title(self):
+        from agentic_code_review.engine import ReviewResult
+        found = [Finding("ACR-AGENT", title, Severity.HIGH, "a.py", n, "agent", "app-security", ai_explanation="Why.")
+                 for n, title in enumerate(("Token is logged", "Path is not checked"), start=1)]
+        run = json.loads(report.to_sarif(ReviewResult(found, {}, {})))["runs"][0]
+        rule, = run["tool"]["driver"]["rules"]
+        self.assertEqual(rule["shortDescription"]["text"], "Issue found by the AI reviewer")
+        self.assertNotIn("Token", json.dumps(rule))
+        self.assertEqual([r["message"]["text"] for r in run["results"]], ["Token is logged Why.", "Path is not checked Why."])
 
 
 class JsonGateTests(unittest.TestCase):
@@ -399,6 +465,15 @@ class MarkdownLinkTests(unittest.TestCase):
         self.assertIn("[`src/my app.py:7`](https://github.com/o/r/blob/abc123/src/my%20app.py#L7)", md)
 
 
+class TableCellTests(unittest.TestCase):
+    def test_a_file_name_or_a_title_does_not_split_the_row(self):
+        from agentic_code_review.engine import ReviewResult
+        f = Finding("ACR-AGENT", "Token is logged\nand a | b", Severity.HIGH, "src/a|b.py", 7, "agent", "app-security")
+        with mock.patch.dict("os.environ", {"GITHUB_SERVER_URL": "", "GITHUB_REPOSITORY": ""}):
+            md = report.to_markdown(ReviewResult([f], {}, {}))
+        self.assertIn("| high | `src/a\\|b.py:7` | Token is logged and a \\| b | `ACR-AGENT` |\n", md)
+
+
 class LongTableTests(unittest.TestCase):
     def test_rows_beyond_the_limit_are_collapsed(self):
         from agentic_code_review.engine import ReviewResult
@@ -446,6 +521,17 @@ class GitLabReportTests(unittest.TestCase):
         self.assertEqual(len({i["fingerprint"] for i in issues}), 2)
 
 
+    def test_the_same_line_twice_in_a_file_is_two_issues(self):
+        root = git_repo({"README.md": "x\n"})
+        (root / "a.py").write_text("os.system(cmd)\nx = 1\nos.system(cmd)\nos.system(cmd)\n")
+        result = review(root, use_scanners=False)
+        issues = json.loads(report.to_gitlab(result))
+        self.assertEqual([i["location"]["lines"]["begin"] for i in issues], [1, 3, 4])
+        self.assertEqual(len({i["fingerprint"] for i in issues}), 3)
+        self.assertEqual(issues[0]["fingerprint"], result.findings[0].fingerprint)     # the first keeps its own
+        self.assertEqual(issues, json.loads(report.to_gitlab(result)))
+
+
 class JUnitReportTests(unittest.TestCase):
     def test_failures_match_the_gate(self):
         import xml.etree.ElementTree as ET
@@ -467,6 +553,16 @@ class JUnitReportTests(unittest.TestCase):
         from agentic_code_review.engine import ReviewResult
         suite = ET.fromstring(report.to_junit(ReviewResult([], {}, {}))).find("testsuite")
         self.assertEqual((suite.get("tests"), suite.get("failures")), ("1", "0"))
+
+
+    def test_a_control_character_does_not_break_the_file(self):
+        import xml.etree.ElementTree as ET
+        result = review(git_repo({"README.md": "x\n"}), use_scanners=False)
+        result.scanners_failed = {"semgrep": "exited with 2: \x1b[31mbad rule\x1b[0m"}
+        result.findings = [Finding("semgrep:x", "nul \x00 and caf\u00e9 \U0001f534", Severity.LOW, "a.py", 1, "semgrep")]
+        suite = ET.fromstring(report.to_junit(result).encode())[0]
+        self.assertEqual([c.get("name") for c in suite], ["semgrep:x line 1: nul  and caf\u00e9 \U0001f534", "semgrep"])
+        self.assertEqual(suite[1][0].get("message"), "exited with 2: [31mbad rule[0m")
 
 
 class MinSeverityTests(unittest.TestCase):

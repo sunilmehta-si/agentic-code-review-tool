@@ -38,6 +38,44 @@ class ClassifyTests(unittest.TestCase):
         self.assertIn("ai-code", kinds("bot.py", "from anthropic import Anthropic"))
         self.assertNotIn("ai-code", kinds("util.py", "import os"))
 
+    def test_other_names_of_pip_files(self):
+        for path in ("requirements/dev.in", "api/requirements/base.in", "dev-requirements.txt", "test_requirements.in", "ci.constraints.txt"):
+            self.assertIn("lockfile", kinds(path, ""), path)
+        for path in ("requirements/README.md", "docs/dev.in", "myrequirements.txt", "docs/dev-requirements.md"):
+            self.assertNotIn("lockfile", kinds(path, ""), path)
+
+    def test_the_names_the_tools_look_for_in_lower_case(self):
+        self.assertIn("dockerfile", kinds("svc/dockerfile", "FROM x"))
+        for path in ("makefile", "lib/makefile", "GNUmakefile"):
+            self.assertIn("shell", kinds(path, "all:\n\tgo build\n"), path)
+        for path in ("rules/dockerfile.py", "docs/dockerfile.md", "makefile.md"):
+            self.assertEqual(kinds(path, "") & {"dockerfile", "shell"}, set(), path)
+
+    def test_the_files_beside_a_skill_wherever_the_skills_folder_is(self):
+        for path in ("skills/pdf/reference.md", "plugins/a/skills/pdf/reference.md", ".claude/skills/pdf/SKILL.md"):
+            self.assertIn("agent-skill", kinds(path, ""), path)
+        for path in ("docs/skills.md", "myskills/pdf/reference.md", "skills/pdf/run.txt"):
+            self.assertNotIn("agent-skill", kinds(path, ""), path)
+
+
+class HelmTemplateTests(unittest.TestCase):
+    ROLE = ("apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: NAME\nrules:\n"
+            "  - apiGroups: ['*']\n    resources: ['*']\n    verbs: ['*']\n")
+
+    def test_a_template_with_nothing_to_fill_in_is_a_manifest_too(self):
+        from agentic_code_review.rules.base import run_rules
+        for path in ("chart/templates/role.yaml", "templates/role.yaml"):
+            found = [f.rule_id for f in run_rules(path, self.ROLE, kinds(path, self.ROLE))]
+            self.assertEqual(found, ["ACR-K8S-010"], path)
+            self.assertEqual(kinds(path, self.ROLE), {"helm-template", "kubernetes"}, path)
+
+    def test_a_template_with_values_to_fill_in_is_not(self):
+        filled = self.ROLE.replace("NAME", "{{ .Release.Name }}")
+        for path in ("chart/templates/role.yaml", "templates/role.yaml"):          # the second with --root at the chart
+            self.assertEqual(kinds(path, filled), {"helm-template"}, path)
+        self.assertEqual(kinds("templates/values.yaml", "a: 1\n"), {"helm-template"})
+        self.assertEqual(kinds("k8s/role.yaml", self.ROLE), {"kubernetes"})
+
 
 class AiImportDetectionTests(unittest.TestCase):
     def test_mentions_in_strings_are_not_imports(self):
@@ -155,6 +193,17 @@ class QuotedPathTests(unittest.TestCase):
         self.assertEqual(len(review(root, full=True, use_scanners=False).findings), 2)
         subprocess.run(["git", "-C", str(root), "add", "."], check=True)
         self.assertEqual(len(review(root, staged=True, use_scanners=False).findings), 2)
+
+
+    def test_a_line_separator_in_a_name_does_not_hide_the_file(self):
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        name = "a\u2028b.py"
+        root = git_repo({"README.md": "x\n"})
+        (root / name).write_text("os.system(cmd)\n")
+        self.assertEqual([f.path for f in review(root, use_scanners=False).findings], [name])                # untracked
+        root = git_repo({name: "os.system(cmd)\n"})
+        self.assertEqual([f.path for f in review(root, full=True, use_scanners=False).findings], [name])     # tracked
 
 
 class NoMergeBaseTests(unittest.TestCase):

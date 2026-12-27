@@ -6,7 +6,6 @@ support prompt caching (Anthropic) can reuse it across every review.
 from __future__ import annotations
 
 import json
-import re
 
 from .redact import redact
 
@@ -73,6 +72,9 @@ VERDICT_SCHEMA = {
     "additionalProperties": False,
 }
 
+# For an endpoint that is not handed the schema with the request, the prompt's "required schema" has to be in the prompt.
+SYSTEM_PROMPT_WITH_SCHEMA = SYSTEM_PROMPT + "\n\nThe required schema:\n" + json.dumps(VERDICT_SCHEMA)
+
 MAX_DIFF_CHARS = 60_000
 
 
@@ -88,14 +90,19 @@ def build_user_message(findings: list[dict], diff_text: str) -> str:
 
 
 def parse_result(text: str) -> dict:
-    """Parse the model's final JSON; tolerate a fenced code block."""
-    t = text.strip()
-    if t.startswith("```"):
-        t = re.sub(r"^```\w*", "", t).rsplit("```", 1)[0]
-    try:
-        data = json.loads(t)
-    except ValueError as exc:
-        raise AgentError(f"Model did not return valid JSON: {exc}") from exc
+    """Parse the model's final JSON. Models without structured output wrap it in a fenced code block, a sentence before or
+    after it, or their thoughts first."""
+    whole = text.strip()
+    answer = whole.rsplit("</think>", 1)[-1]
+    braces = answer[answer.find("{"):answer.rfind("}") + 1]
+    for t in (whole, braces):
+        try:
+            data = json.loads(t)
+            break
+        except ValueError as exc:
+            problem = exc
+    else:
+        raise AgentError(f"Model did not return valid JSON: {problem}")
     if not isinstance(data, dict):
         raise AgentError("Model returned JSON that is not an object.")
     data.setdefault("verdicts", [])

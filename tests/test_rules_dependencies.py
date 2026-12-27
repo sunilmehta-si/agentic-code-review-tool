@@ -94,6 +94,21 @@ class InsecurePackageSourceRule(unittest.TestCase):
         both = "--index-url http://localhost:3141/simple --extra-index-url http://pypi.corp/simple"
         self.assertEqual(self.details(both), ["//pypi.corp/simple"])
 
+    def test_trusting_this_machine_is_not_an_exemption(self):
+        for host in ("localhost", "localhost:3141", "127.0.0.1", "[::1]:3141"):
+            self.assertNotIn("ACR-DEP-002", ids("requirements.txt", f"--index-url http://localhost:3141/simple\n--trusted-host {host}\n", LOCK), host)
+        for host in ("pypi.corp", "localhost.pypi.corp", "127.0.0.10"):
+            self.assertIn("ACR-DEP-002", ids("requirements.txt", f"--trusted-host {host}\n", LOCK), host)
+
+    def test_options_that_follow_another_on_the_line(self):
+        line = "--index-url https://pypi.corp/simple --trusted-host pypi.corp --extra-index-url https://ci:pw@mirror.corp/simple\n"
+        found = [(f.rule_id, f.detail.split(" ")[1 if f.rule_id == "ACR-DEP-002" else 0]) for f in base.run_rules("requirements.txt", line, LOCK)]
+        self.assertEqual(found, [("ACR-DEP-002", "pypi.corp"), ("ACR-DEP-003", "https://mirror.corp/simple")])
+        both = ids("requirements.txt", "--trusted-host localhost --trusted-host pypi.corp\n", LOCK)
+        self.assertEqual(both, ["ACR-DEP-002"])
+        for text in ("flask==3.1.2  # was --extra-index-url https://pypi.corp/simple\n", "flask==3.1.2 # --trusted-host pypi.corp\n"):
+            self.assertEqual(ids("requirements.txt", text, LOCK), [], text)
+
 
 class ExtraIndexRule(unittest.TestCase):
     def test_an_extra_index_in_a_pip_file_is_flagged(self):
@@ -213,6 +228,21 @@ class CooldownDaysTests(unittest.TestCase):
         self.assertEqual(cooldown_days({"cooldown": {"default-days": True}}), 0)
 
 
+class DependabotSecurityUpdatesOnly(unittest.TestCase):
+    """open-pull-requests-limit: 0 is how an entry asks for security updates alone; those ignore a cooldown."""
+
+    def found(self, limit):
+        text = f"version: 2\nupdates:\n  - package-ecosystem: pip\n    directory: /\n    open-pull-requests-limit: {limit}\n"
+        return ids(".github/dependabot.yml", text, {"dependabot"})
+
+    def test_an_entry_that_opens_no_version_updates(self):
+        self.assertEqual(self.found("0"), [])
+
+    def test_any_other_limit_still_needs_a_cooldown(self):
+        for limit in ("1", "10", "", "false"):
+            self.assertEqual(self.found(limit), ["ACR-DEP-006"], limit)
+
+
 class DependabotCooldownRule(unittest.TestCase):
     def findings(self, text, path=".github/dependabot.yml", kinds=DEPENDABOT):
         return [f for f in base.run_rules(path, text, kinds) if f.rule_id == "ACR-DEP-006"]
@@ -280,6 +310,20 @@ class UnsafeIndexStrategy(unittest.TestCase):
                           ("pyproject.toml", "# index-strategy = \"unsafe-best-match\" was needed once\n"),
                           ("README.md", "Run with --index-strategy unsafe-best-match if you must.\n")):
             self.assertNotIn("ACR-DEP-007", ids(path, src, kinds(path, src)), src)
+
+    def test_a_container_env_entry_and_the_older_form_of_env(self):
+        def lines(path, src, kind):
+            return [f.line for f in base.run_rules(path, src, {kind}) if f.rule_id == "ACR-DEP-007"]
+        pod = "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n    - name: build\n      env:\n"
+        for env, line in (("        - name: UV_INDEX_STRATEGY\n          value: unsafe-best-match\n", 8),
+                          ("        - value: \"unsafe-first-match\"\n          name: UV_INDEX_STRATEGY\n", 7),
+                          ("        - {name: UV_INDEX_STRATEGY, value: unsafe-best-match}\n", 7)):
+            self.assertEqual(lines("k8s/pod.yaml", pod + env, "kubernetes"), [line], env)
+        for env in ("        - name: UV_INDEX_STRATEGY\n          value: first-index\n        - name: NOTE\n          value: unsafe-best-match\n",
+                    "        - name: NOTE\n          value: unsafe-best-match\n        - name: UV_INDEX_STRATEGY\n          value: first-index\n"):
+            self.assertEqual(lines("k8s/pod.yaml", pod + env, "kubernetes"), [], env)
+        self.assertEqual(lines("Dockerfile", "FROM python:3.14\nENV UV_INDEX_STRATEGY unsafe-best-match\n", "dockerfile"), [2])
+        self.assertEqual(lines("Dockerfile", "FROM python:3.14\nENV UV_INDEX_STRATEGY first-index\n", "dockerfile"), [])
 
 
 class DependabotCodeExecution(unittest.TestCase):

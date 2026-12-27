@@ -58,6 +58,24 @@ class ConfigAppliedTests(unittest.TestCase):
         self.assertIn("Unknown setting", err.getvalue())
 
 
+class NoAiTests(unittest.TestCase):
+    def test_none_means_no_reviewer_wherever_it_is_said(self):
+        import io
+        import os
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+
+        from agentic_code_review.cli import main
+        root = git_repo({"a.py": "x = 1\n", ".acr.yml": "ai: openai\n"})
+        for env, flags, asked in (({}, [], True), ({"ACR_AI": "none"}, [], False), ({}, ["--ai", "none"], False),
+                                  ({"ACR_AI": "none"}, ["--ai", "openai"], True)):
+            with mock.patch.dict(os.environ, {"ACR_AI": "", "ACR_MODEL": "", **env}), redirect_stdout(io.StringIO()) as out, \
+                    redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(["review", "--root", str(root), "--no-scanners", *flags]), 0)
+            self.assertEqual("AI review skipped: Set ACR_MODEL" in out.getvalue(), asked, (env, flags))
+            self.assertEqual("AI review skipped" in err.getvalue(), asked, (env, flags))
+
+
 class InitCommandTests(unittest.TestCase):
     def test_init_writes_a_valid_starter_and_refuses_to_overwrite(self):
         import io
@@ -88,6 +106,18 @@ class SeverityGlobTests(unittest.TestCase):
         self.assertEqual(_override("ACR-K8S-005", o), Severity.MEDIUM)
         self.assertEqual(_override("ACR-K8S-010", o), Severity.LOW)
         self.assertIsNone(_override("ACR-TF-001", o))
+
+
+    def test_ids_are_read_in_any_case(self):
+        from agentic_code_review.engine import apply_policy
+        from agentic_code_review.models import Finding
+
+        def left(disable, overrides):
+            found = [Finding(r, "t", Severity.HIGH, "a", 1, "acr") for r in ("ACR-K8S-001", "ACR-TF-001", "hadolint:DL3007")]
+            return [(f.rule_id, f.severity) for f in apply_policy(found, disable, overrides)]
+        self.assertEqual(left(("acr-k8s-001", "Hadolint:*"), {"acr-*": Severity.INFO, "acr-tf-001": Severity.LOW}),
+                         [("ACR-TF-001", Severity.LOW)])
+        self.assertEqual(len(left(("acr-k8s-01", "hadolint"), {})), 3)
 
 
 class IncludeConfigTests(unittest.TestCase):
@@ -127,6 +157,11 @@ class CustomRuleConfigTests(unittest.TestCase):
         self.assertEqual((r.rule_id, r.severity, r.files, r.category), ("ORG-001", Severity.HIGH, ("*.py",), "other"))
         self.assertTrue(r.pattern.search("x = 'http://billing.internal/api'"))
 
+    def test_a_field_left_empty_is_the_same_as_one_left_out(self):
+        r = self._load("custom_rules:\n  - id: ORG-1\n    title: t\n    pattern: x\n    severity:\n    category:\n    fix:\n"
+                       "    files:\n    references:\n").custom_rules[0]
+        self.assertEqual((r.severity, r.category, r.fix, r.files, r.references), (Severity.MEDIUM, "other", "", (), ()))
+
     def test_mistakes_are_explained(self):
         cases = {
             "custom_rules: {}\n": "must be a list",
@@ -165,6 +200,17 @@ class CustomRuleEngineTests(unittest.TestCase):
         with open(root / ".acr.yml", "a") as fh:
             fh.write("severity:\n  ORG-001: low\n")
         self.assertEqual(run(), (0, [("ORG-001", "svc/a.py", 2, "low")]))
+
+
+    def test_a_lapsed_exemption_is_noted_as_for_a_built_in_rule(self):
+        from agentic_code_review.engine import review
+        root = git_repo({"README.md": "x\n"})
+        (root / "a.py").write_text("os.system(FLAG)  # acr:ignore[ACR-*, ORG-*] until=2020-01-31\n")
+        (root / "b.py").write_text("os.system(FLAG)  # acr:ignore[ACR-*, ORG-*] until=2999-01-31\n")
+        (root / ".acr.yml").write_text("custom_rules:\n  - {id: ORG-001, title: t, pattern: FLAG, files: ['*.py']}\n")
+        found = review(root, use_scanners=False, custom_rules=tuple(load(root).custom_rules)).findings
+        self.assertEqual([(f.rule_id, f.path, f.detail) for f in found],
+                         [(r, "a.py", "The acr:ignore on this line expired on 2020-01-31.") for r in ("ACR-APP-002", "ORG-001")])
 
 
 class CustomRuleListingTests(unittest.TestCase):

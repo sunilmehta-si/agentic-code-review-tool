@@ -12,7 +12,8 @@ PROVIDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
     ("GitHub fine-grained token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{50,}\b")),
     ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
-    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
+    # one in 64 ends in a hyphen, which is no word boundary before a quote
+    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}(?!\w)")),
     ("Anthropic API key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}\b")),
     ("OpenAI API key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{32,}\b")),
     ("Hugging Face token", re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")),
@@ -23,6 +24,8 @@ PROVIDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Stripe live key", re.compile(r"\b[sr]k_live_[A-Za-z0-9]{16,}\b")),
     ("Private key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY")),
 ]
+# A key written as ghp_xxxxxxxx... in a .env.example or a README shows what one looks like.
+SHOWN_FORM = re.compile(r"x{8,}", re.I)
 # The name's length is bounded: every dot and hyphen starts a new word, so on a long run of them (SVG path data, a list of
 # versions) an unbounded name is scanned to the end of the line again from each one.
 _ASSIGNED = (
@@ -77,7 +80,7 @@ def provider_secret(path, text, lines):
     info = provider_secret.info
     for i, line in enumerate(lines, start=1):
         for name, pat in PROVIDER_PATTERNS:
-            if m := pat.search(line):
+            if m := next((m for m in pat.finditer(line) if not SHOWN_FORM.search(m.group(0))), None):
                 if name == "Private key" and not KEY_BODY.search("\n".join([line[m.end():], *lines[i:i + 6]])):
                     continue
                 yield make(info, path, i, f"Looks like a {name}. The value is not shown here on purpose.")
