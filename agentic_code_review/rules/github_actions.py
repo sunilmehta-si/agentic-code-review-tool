@@ -500,7 +500,8 @@ MOVING_GIT_INSTALL = re.compile(
     r"|\buv\s+pip\s+install\b[^\n]*\bgit\+(https?|ssh)://(?![^\s]*@[0-9a-f]{40}\b)[^\s]+"
     r"|\bnpm\s+(install|i|add)\b[^\n]*\s(github:|git\+https?://|https?://github\.com/)(?![^\s]*#[0-9a-f]{40}\b)[^\s]+"
     r"|\bgo\s+install\s+[^\s]+@(latest|main|master|HEAD)\b"
-    r"|\bcargo\s+install\b[^\n]*--git\s+[^\s]+(?![^\n]*--rev\s+[0-9a-f]{7,})")
+    r"|\bcargo\s+install\b(?![^\n]*--rev[\s=]+[0-9a-f]{7,}\b)[^\n]*--git[\s=]")
+MOVING_REF = re.compile(r"^(?!.*[@#][0-9a-f]{40}\b).*(\bgit\+|\bgithub:|https?://github\.com/|--git\b|@(latest|main|master|HEAD)\b)")
 
 
 @rule("ACR-GHA-016", "Dependency installed from a moving git ref in a workflow", Severity.MEDIUM, "dependency", GHA,
@@ -510,10 +511,10 @@ MOVING_GIT_INSTALL = re.compile(
       references=[HARDENING])
 def moving_git_install(path, text, lines):
     info = moving_git_install.info
-    run_lines = _run_block_lines(lines)
-    for i, line in enumerate(lines, start=1):
-        if i in run_lines and not line.lstrip().startswith("#") and MOVING_GIT_INSTALL.search(line):
-            yield make(info, path, i)
+    for start, end, command in _commands(lines):
+        if MOVING_GIT_INSTALL.search(command):
+            # In a command over several lines, the line that names the repository is the one to change.
+            yield make(info, path, next((i for i in range(start, end + 1) if MOVING_REF.search(lines[i - 1])), start))
 
 
 WORKSPACE_PATHS = {".", "./", "*", "**", "./*", "./**", "${{ github.workspace }}", "${{ github.workspace }}/"}

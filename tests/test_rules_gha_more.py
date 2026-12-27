@@ -153,6 +153,27 @@ class EnvironmentFileWrites(unittest.TestCase):
             self.assertEqual(self.lines(run), [], run)
 
 
+class MovingGitInstall(unittest.TestCase):
+    SHA = "60a0d83039c74a4aee543508d2ffcb1c3799cdea"
+
+    def lines(self, script):
+        body = "".join(f"          {line}\n" for line in script.split("\n"))
+        return [line for line, *_ in found("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n" + body,
+                                           "ACR-GHA-016")]
+
+    def test_an_install_written_over_several_lines(self):
+        self.assertEqual(self.lines(f"pip install --no-cache-dir \\\n  git+https://github.com/o/a@{self.SHA} \\\n  git+https://github.com/o/r@main\npytest"), [9])
+        self.assertEqual(self.lines("cargo install \\\n  --git https://github.com/o/r \\\n  --locked"), [8])
+        self.assertEqual(self.lines(f"pip install \\\n  git+https://github.com/o/r@{self.SHA}\necho git+https://github.com/o/r"), [])
+
+    def test_cargos_rev_counts_wherever_it_is(self):
+        for script in (f"cargo install --rev {self.SHA} --git https://github.com/o/r", f"cargo install --git https://github.com/o/r --rev={self.SHA}",
+                       f"cargo install --git https://github.com/o/r \\\n  --rev {self.SHA} tool"):
+            self.assertEqual(self.lines(script), [], script)
+        for script in ("cargo install --git https://github.com/o/r --branch main", "cargo install --rev main --git https://github.com/o/r"):
+            self.assertEqual(self.lines(script), [7], script)
+
+
 class ActorBotCheck(unittest.TestCase):
     def wf(self, trigger, cond):
         return (f"on:\n  {trigger}:\n    types: [opened, synchronize]\njobs:\n  automerge:\n    runs-on: ubuntu-latest\n"
