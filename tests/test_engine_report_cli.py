@@ -384,6 +384,17 @@ class SarifRuleMetadataTests(unittest.TestCase):
         self.assertNotIn("precision", rules["semgrep:x"]["properties"])
 
 
+    def test_two_findings_of_the_ai_reviewer_do_not_share_the_firsts_title(self):
+        from agentic_code_review.engine import ReviewResult
+        found = [Finding("ACR-AGENT", title, Severity.HIGH, "a.py", n, "agent", "app-security", ai_explanation="Why.")
+                 for n, title in enumerate(("Token is logged", "Path is not checked"), start=1)]
+        run = json.loads(report.to_sarif(ReviewResult(found, {}, {})))["runs"][0]
+        rule, = run["tool"]["driver"]["rules"]
+        self.assertEqual(rule["shortDescription"]["text"], "Issue found by the AI reviewer")
+        self.assertNotIn("Token", json.dumps(rule))
+        self.assertEqual([r["message"]["text"] for r in run["results"]], ["Token is logged Why.", "Path is not checked Why."])
+
+
 class JsonGateTests(unittest.TestCase):
     def test_gate_section(self):
         root = git_repo({"a.py": "x = 1\n"})

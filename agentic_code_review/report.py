@@ -155,10 +155,13 @@ def to_sarif(result: ReviewResult) -> str:
     results = []
     for f in _visible(result):
         if f.rule_id not in rules:
+            # Code scanning titles every alert with its rule's description, and all the reviewer's own findings share one rule.
+            title = "Issue found by the AI reviewer" if f.tool == "agent" else f.title[:200]
+            help_text = "The message says what the issue is." if f.tool == "agent" else f.fix or f.title
             rules[f.rule_id] = {
                 "id": f.rule_id, "name": f.rule_id.replace(":", "_").replace("-", "_"),
-                "shortDescription": {"text": f.title[:200]},
-                "help": {"text": f.fix or f.title, "markdown": f.fix or f.title},
+                "shortDescription": {"text": title},
+                "help": {"text": help_text, "markdown": help_text},
                 "properties": {"tags": ["security", f.category], "security-severity": SECURITY_SEVERITY[f.severity]},
             }
             if f.references:
