@@ -403,14 +403,17 @@ def iam_access_key(path, text, lines):
 def gce_default_account(path, text, lines):
     info = gce_default_account.info
     kinds = ("google_compute_instance", "google_compute_instance_template", "google_compute_region_instance_template")
+    code, _heredoc = _code(lines)
     for start, end, header in _blocks(lines):
         if not re.match(rf'^resource\s+"({"|".join(kinds)})"', header):
             continue
-        body = "\n".join(lines[start - 1:end])
+        body = "\n".join(code[start - 1:end])
         sa = re.search(r"service_account\s*\{([^{}]*)\}", body)
-        if not sa or not re.search(r"cloud-platform", sa.group(1)):
+        # The whole scope: cloud-platform.read-only is another one.
+        if not sa or not re.search(r'\bcloud-platform"', sa.group(1)):
             continue
-        email = re.search(r"email\s*=\s*([^\n]+)", sa.group(1))
+        # null and "" are how an optional variable leaves the email out.
+        email = re.search(r'\bemail\s*=\s*(?!\s|null\s*$|""\s*$)([^\n]+)', sa.group(1), re.M)
         if email is None or re.search(r"-compute@developer\.gserviceaccount\.com|default_service_account", email.group(1)):
             yield make(info, path, start + body[:sa.start()].count("\n"),
                        "service_account has the cloud-platform scope and no email of its own, so the VM gets the "

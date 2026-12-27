@@ -45,6 +45,15 @@ class GceDefaultAccount(unittest.TestCase):
         narrow = '  service_account {\n    scopes = ["logging-write", "monitoring-write"]\n  }\n'
         self.assertEqual(found(self.vm(own), "ACR-TF-016") + found(self.vm(narrow), "ACR-TF-016"), [])
 
+    def test_an_email_or_a_scope_in_a_comment_is_not_set(self):
+        scope = '    scopes = ["cloud-platform"]\n'
+        for email in ("    # email = google_service_account.web.email\n", "    /* email = var.sa */\n", "    email = null\n", '    email = ""\n'):
+            found_ = found(self.vm("  service_account {\n" + email + scope + "  }\n"), "ACR-TF-016")
+            self.assertEqual([(line, "no email of its own" in detail) for line, detail in found_], [(4, True)], email)
+        for narrow in ('    scopes = ["logging-write"] # not cloud-platform\n    # "cloud-platform"\n',
+                       '    scopes = ["https://www.googleapis.com/auth/cloud-platform.read-only"]\n'):
+            self.assertEqual(found(self.vm("  service_account {\n" + narrow + "  }\n"), "ACR-TF-016"), [], narrow)
+
 
 class BlocksAndComments(unittest.TestCase):
     KEY = 'resource "aws_iam_access_key" "x" {\n  user = "a"\n}\n'
