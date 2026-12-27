@@ -58,6 +58,24 @@ class ConfigAppliedTests(unittest.TestCase):
         self.assertIn("Unknown setting", err.getvalue())
 
 
+class NoAiTests(unittest.TestCase):
+    def test_none_means_no_reviewer_wherever_it_is_said(self):
+        import io
+        import os
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+
+        from agentic_code_review.cli import main
+        root = git_repo({"a.py": "x = 1\n", ".acr.yml": "ai: openai\n"})
+        for env, flags, asked in (({}, [], True), ({"ACR_AI": "none"}, [], False), ({}, ["--ai", "none"], False),
+                                  ({"ACR_AI": "none"}, ["--ai", "openai"], True)):
+            with mock.patch.dict(os.environ, {"ACR_AI": "", "ACR_MODEL": "", **env}), redirect_stdout(io.StringIO()) as out, \
+                    redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(["review", "--root", str(root), "--no-scanners", *flags]), 0)
+            self.assertEqual("AI review skipped: Set ACR_MODEL" in out.getvalue(), asked, (env, flags))
+            self.assertEqual("AI review skipped" in err.getvalue(), asked, (env, flags))
+
+
 class InitCommandTests(unittest.TestCase):
     def test_init_writes_a_valid_starter_and_refuses_to_overwrite(self):
         import io
