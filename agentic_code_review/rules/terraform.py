@@ -130,19 +130,27 @@ def _port_items(spec: str) -> list[tuple[str, str]]:
 ALL_PORTS = re.compile(r'\b(ip_)?protocol\s*=\s*("(-1|all)"|-1\b)', re.I)  # AWS -1 / GCP "all": every port, every protocol
 
 
-def _nested(lines: list[str], start: int, end: int, name: str):
-    """(start, end) of each `name { ... }` block nested inside lines start..end."""
-    i = start
-    while i <= end:
-        if re.match(rf"^\s*{name}\s*\{{", lines[i - 1]):
-            depth = 0
-            for j in range(i, end + 1):
-                depth += lines[j - 1].count("{") - lines[j - 1].count("}")
-                if depth <= 0:
-                    yield i, j
-                    i = j
-                    break
-        i += 1
+def _closes(blank: str, start: int) -> int | None:
+    """Where the bracket that opens at `start` closes, just past it. `blank` is the text with its strings blanked."""
+    depth = 0
+    for i in range(start, len(blank)):
+        depth += (blank[i] in "{[") - (blank[i] in "}]")
+        if depth == 0:
+            return i + 1
+    return None
+
+
+def _nested(text: str, name: str) -> list[tuple[int, int]]:
+    """(start, end) in `text` of each `name { ... }` block, and of each `dynamic "name" { ... }` block that writes them."""
+    blank = STRING.sub(lambda m: "x" * len(m.group(0)), text)
+    out, pos = [], 0
+    header = re.compile(rf'^[ \t]*(?:{name}|dynamic\s+"{name}")\s*(?=\{{)', re.M)
+    while (m := header.search(text, pos)):
+        end = _closes(blank, m.end())
+        pos = end or m.end()
+        if end:
+            out.append((m.start(), end))
+    return out
 
 
 # Rules that let nothing in: outbound ones, and Azure's access = "Deny".
@@ -160,28 +168,26 @@ def open_ingress(path, text, lines):
             continue
         if "egress_rule" in header:
             continue
-        # Inline ingress blocks, and a network security group's rules, are judged one by one, so an open egress block or
-        # an outbound rule never counts for or against them.
-        units = list(_nested(code, start, end, "ingress")) or list(_nested(code, start, end, "security_rule")) or [(start, end)]
+        # Inline ingress blocks, and a network security group's rules, are judged one by one, and an egress block is left
+        # out, so an open egress block or an outbound rule never counts for or against them.
+        block = "\n".join(code[start - 1:end])
+        for a, b in _nested(block, "egress"):
+            block = block[:a] + re.sub(r"[^\n]", " ", block[a:b]) + block[b:]
+        units = _nested(block, "ingress") or _nested(block, "security_rule") or [(0, len(block))]
         for s, e in units:
-            unit = ports = "\n".join(code[s - 1:e])
+            unit = ports = block[s:e]
             if NOT_LET_IN.search(unit):
                 continue
-            allow = ["\n".join(code[a - 1:b]) for a, b in _nested(code, s, e, "allow")]
-            if "google_compute_firewall" in header and (allow or any(_nested(code, s, e, "deny"))):
+            allow = [unit[a:b] for a, b in _nested(unit, "allow")]
+            if "google_compute_firewall" in header and (allow or _nested(unit, "deny")):
                 ports = "\n".join(allow)               # what the rule denies is closed
             every = ALL_PORTS.search(ports) or any(GCP_TCP.search(a) and not re.search(r"\bports\s*=", a) for a in allow)
             exposed = SENSITIVE_PORTS if every else _ports(ports) & SENSITIVE_PORTS
             if not exposed:
                 continue
             what = "Every port is" if every else f"Ports {sorted(exposed)[:6]} are"
-            for i in (s + n for n in _open_sources(unit)):
-                if not (units == [(start, end)] and _in_egress(code, start, end, i)):
-                    yield make(info, path, i, f"{what} reachable from anywhere.")
-
-
-def _in_egress(lines: list[str], start: int, end: int, line: int) -> bool:
-    return any(s <= line <= e for s, e in _nested(lines, start, end, "egress"))
+            for n in _open_sources(unit):
+                yield make(info, path, start + block.count("\n", 0, s) + n, f"{what} reachable from anywhere.")
 
 
 @rule("ACR-TF-002", "Storage or data service exposed publicly", Severity.HIGH, "iac", TF,

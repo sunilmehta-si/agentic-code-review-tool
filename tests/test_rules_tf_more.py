@@ -206,6 +206,22 @@ class OpenIngress(unittest.TestCase):
         self.assertEqual(found(allow, "ACR-TF-001"), [(9, "Every port is reachable from anywhere.")])
         self.assertEqual(self.lines(allow.replace('"tcp"', '"icmp"')), [])
 
+    def dynamic(self, name, port, cidr, protocol="tcp"):
+        return (f'  dynamic "{name}" {{\n    for_each = var.rules\n    content {{\n      from_port = {port}\n      to_port = {port}\n'
+                f'      protocol = "{protocol}"\n      cidr_blocks = ["{cidr}"]\n    }}\n  }}\n')
+
+    def group(self, *parts):
+        return 'resource "aws_security_group" "x" {\n' + "".join(parts) + "}\n"
+
+    def test_a_dynamic_block_is_judged_like_the_blocks_it_writes(self):
+        egress = '  egress {\n    from_port = 0\n    to_port = 0\n    protocol = "-1"\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n'
+        self.assertEqual(self.lines(self.group(self.dynamic("ingress", 443, "0.0.0.0/0"), egress)), [])
+        self.assertEqual(self.lines(self.group(self.dynamic("egress", 0, "0.0.0.0/0", "-1"))), [])
+        self.assertEqual(self.lines(self.group(egress, self.dynamic("ingress", 22, "0.0.0.0/0"))), [14])
+        web = '  ingress {\n    from_port = 443\n    to_port = 443\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n'
+        self.assertEqual(self.lines(self.group(web, self.dynamic("ingress", 22, "0.0.0.0/0"))), [13])
+        self.assertEqual(self.lines(self.group(web, self.dynamic("ingress", 22, "10.0.0.0/8"))), [])
+
 
 class PolicyStatements(unittest.TestCase):
     def policy(self, *statements):
