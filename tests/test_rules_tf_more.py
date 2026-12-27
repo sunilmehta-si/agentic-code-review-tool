@@ -124,6 +124,15 @@ class ClusterEndpoint(unittest.TestCase):
         legacy = self.eks('["203.0.113.0/24"]').replace("  vpc_config", "  enable_legacy_abac = true\n  vpc_config")
         self.assertEqual(self.lines(legacy), [2])
 
+    def test_an_aks_api_server_open_only_to_listed_ranges(self):
+        def aks(ranges, more=""):
+            return ('resource "azurerm_kubernetes_cluster" "x" {\n  private_cluster_enabled = false\n' + more
+                    + f"  api_server_access_profile {{\n    authorized_ip_ranges = {ranges}\n  }}\n}}\n")
+        self.assertEqual(self.lines(aks('["203.0.113.0/24"]')), [])
+        self.assertEqual(self.lines(aks("var.office_cidrs", "  local_account_disabled = false\n")), [3])
+        for ranges in ("[]", '["0.0.0.0/0"]'):
+            self.assertEqual(self.lines(aks(ranges)), [2], ranges)
+
 
 class ModulePins(unittest.TestCase):
     def module(self, body):

@@ -265,13 +265,16 @@ def cluster_endpoint(path, text, lines):
     pat = re.compile(r'endpoint_public_access\s*=\s*true|private_cluster_enabled\s*=\s*false|enable_legacy_abac\s*=\s*true'
                      r'|local_account_disabled\s*=\s*false')
     code, _heredoc = _code(lines)
-    # An EKS endpoint that is public only to the networks listed in public_access_cidrs is the fix this rule gives. An
-    # empty list is AWS's default, everyone.
-    listed = [(start, end) for start, end, _header in _blocks(lines)
-              if (m := re.search(r"public_access_cidrs\s*=\s*(\[[^\]]*\]|[^\n]+)", "\n".join(code[start - 1:end])))
-              and not ANYWHERE.search(m.group(1)) and not re.fullmatch(r"\[\s*\]\s*", m.group(1))]
+    # A public endpoint that answers only the networks listed for it is the fix this rule gives. EKS names them in
+    # public_access_cidrs, AKS in authorized_ip_ranges. An empty list is the default, everyone.
+    listed = {setting: [(start, end) for start, end, _header in _blocks(lines)
+                        if (m := re.search(networks + r"\s*=\s*(\[[^\]]*\]|[^\n]+)", "\n".join(code[start - 1:end])))
+                        and not ANYWHERE.search(m.group(1)) and not re.fullmatch(r"\[\s*\]\s*", m.group(1))]
+              for setting, networks in (("endpoint_public_access", "public_access_cidrs"),
+                                        ("private_cluster_enabled", "authorized_ip_ranges"))}
     for f in _settings(cluster_endpoint.info, path, lines, pat):
-        if not ("endpoint_public_access" in code[f.line - 1] and any(start <= f.line <= end for start, end in listed)):
+        if not any(setting in code[f.line - 1] and any(start <= f.line <= end for start, end in blocks)
+                   for setting, blocks in listed.items()):
             yield f
 
 
