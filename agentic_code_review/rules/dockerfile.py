@@ -203,6 +203,31 @@ def secret_env(path, text, lines):
                 break
 
 
+# The lists are gone if they are removed (rm -rf, rm -fr, rm -r ... /var/lib/apt/lists), or never in a layer when the
+# directory is a BuildKit cache mount (RUN --mount=type=cache,target=/var/lib/apt).
+LISTS_CLEANED = re.compile(r"\brm\s+(-\w+\s+)*[^\n&|;]*/var/lib/apt/lists\b"
+                           r"|--mount=[^\s]*type=cache[^\s]*(target|dst|destination)=/var/lib/apt\b")
+
+
+def _lists_left(lines: list[str]) -> set[int]:
+    """The lines of the instructions whose apt lists nothing removes. What the final image is made of, the last stage and
+    the stages it starts from, has to clean up for itself; a build stage is thrown away, so any cleanup will do there."""
+    stages: list[dict] = [{"alias": "", "ref": "", "lines": set(), "cleaned": False}]
+    for start, end, text in _instructions(lines):
+        if m := re.match(r"FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", text, re.I):
+            stages.append({"alias": (m.group(2) or "").lower(), "ref": m.group(1).lower(), "lines": set(), "cleaned": False})
+        stages[-1]["lines"].update(range(start, end + 1))
+        stages[-1]["cleaned"] |= bool(LISTS_CLEANED.search(text))
+    image = [stages[-1]]
+    for stage in reversed(stages[:-1]):
+        if stage["alias"] and stage["alias"] == image[-1]["ref"]:
+            image.append(stage)
+    left = set() if any(s["cleaned"] for s in image) else {i for s in image for i in s["lines"]}
+    if not any(s["cleaned"] for s in stages):
+        left = {i for s in stages for i in s["lines"]}
+    return left
+
+
 SUDO_INSTALL = re.compile(r"\b(apt-get|apt|apk|yum|dnf)\s+(-\S+\s+)*(install|add)\b[^&|;]*\ssudo(\s|$|=)")
 
 
@@ -210,14 +235,11 @@ SUDO_INSTALL = re.compile(r"\b(apt-get|apt|apk|yum|dnf)\s+(-\S+\s+)*(install|add
       fix="Use apt-get install --no-install-recommends ... && rm -rf /var/lib/apt/lists/*, and don't install sudo.")
 def apt_hygiene(path, text, lines):
     info = apt_hygiene.info
-    # The lists are gone if they are removed (rm -rf, rm -fr, rm -r ... /var/lib/apt/lists), or never in a layer when the
-    # directory is a BuildKit cache mount (RUN --mount=type=cache,target=/var/lib/apt).
-    cleaned = re.search(r"\brm\s+(-\w+\s+)*[^\n&|;]*/var/lib/apt/lists\b"
-                        r"|--mount=[^\s]*type=cache[^\s]*(target|dst|destination)=/var/lib/apt\b", text)
+    left = _lists_left(lines)
     for i, line in enumerate(lines, start=1):
         if line.lstrip().startswith("#"):
             continue
-        if re.search(r"\bapt(-get)?\s+(-\S+\s+)*install\b", line) and not cleaned:
+        if re.search(r"\bapt(-get)?\s+(-\S+\s+)*install\b", line) and i in left:
             yield make(info, path, i, "apt lists are never cleaned, which bloats the image and widens the attack surface.")
         elif SUDO_INSTALL.search(line):
             yield make(info, path, i, "sudo inside a container is almost never needed.")

@@ -183,6 +183,27 @@ class AptLists(unittest.TestCase):
             self.assertTrue(self.found(run), run)
 
 
+class AptListsOfTheFinalImage(unittest.TestCase):
+    INSTALL = "RUN apt-get update && apt-get install -y curl\n"
+    CLEAN = "RUN apt-get update && apt-get install -y gcc && rm -rf /var/lib/apt/lists/*\n"
+
+    def lines(self, dockerfile):
+        from agentic_code_review.rules.base import run_rules
+        return [f.line for f in run_rules("Dockerfile", dockerfile, DF) if f.rule_id == "ACR-DOCKER-006"]
+
+    def test_a_cleanup_that_is_commented_out_cleans_nothing(self):
+        self.assertEqual(self.lines(f"FROM debian:13\n{self.INSTALL}# RUN rm -rf /var/lib/apt/lists/*\n"), [2])
+        self.assertEqual(self.lines("FROM debian:13\nRUN apt-get install -y curl \\\n  # && rm -rf /var/lib/apt/lists/*\n  && true\n"), [2])
+
+    def test_a_cleanup_in_a_build_stage_is_not_the_final_images(self):
+        self.assertEqual(self.lines(f"FROM debian:13 AS build\n{self.CLEAN}FROM debian:13\n{self.INSTALL}"), [4])
+
+    def test_a_cleanup_in_the_final_stage_or_the_stage_it_starts_from(self):
+        self.assertEqual(self.lines(f"FROM debian:13 AS base\n{self.INSTALL}FROM base\nRUN rm -rf /var/lib/apt/lists/*\n"), [])
+        self.assertEqual(self.lines(f"FROM debian:13 AS Base\n{self.CLEAN}FROM golang:1.27 AS b\nFROM base\nRUN apt-get install -y curl\n"), [])
+        self.assertEqual(self.lines(f"FROM debian:13 AS build\n{self.INSTALL}FROM debian:13\n{self.CLEAN}"), [])      # thrown away
+
+
 class WorldWritable(unittest.TestCase):
     def found(self, line):
         return "ACR-DOCKER-007" in ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF)
