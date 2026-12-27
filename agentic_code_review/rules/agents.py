@@ -95,18 +95,69 @@ def mcp_unpinned(path, text, lines):
         if re.search(r"(?i)\bcmd(\.exe)?$", cmd) and len(args) > 1 and args[0].lower() == "/c":
             cmd, args = args[1], args[2:]
         cmd = re.sub(r"(?i)\.(exe|cmd)$", "", cmd)
-        pkgs = [a for a in args if not a.startswith("-")]
-        if cmd.endswith("pipx") and pkgs[:1] == ["run"]:
-            pkgs = pkgs[1:]
-        if cmd.endswith(("npx", "bunx", "pnpx")) and pkgs and not re.search(r".@\d", pkgs[0]):
-            yield make(info, path, find_line(lines, f'"{name}"'),
-                       f"Server '{name}' runs '{public_url(pkgs[0])}' at whatever version is latest.")
-        # uvx takes pkg@1.2.3 as well as pkg==1.2.3, and a git source at a commit
-        if cmd.endswith(("uvx", "pipx")) and pkgs and "==" not in " ".join(args) and \
-                not any(re.search(r"^[\w.\[\],-]+@\d|^git\+\S+@[0-9a-f]{40}\b", a) for a in pkgs):
-            yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' runs '{public_url(pkgs[0])}' unpinned.")
-        if cmd == "docker" and any(re.match(r"^[\w./-]+(:latest)?$", a) and "/" in a for a in pkgs) and not any("@sha256:" in a for a in args):
-            yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' runs a container image without a digest.")
+        loose = None
+        if cmd.endswith(("npx", "bunx", "pnpx")):
+            loose = next((p for p in _packages(args, NPX_VALUES, NPX_PACKAGE) if not re.search(r".@\d", p)), None)
+            why = f"runs '{public_url(loose or '')}' at whatever version is latest."
+        elif cmd.endswith(("uvx", "pipx")):
+            args = args[1:] if cmd.endswith("pipx") and args[:1] == ["run"] else args
+            # uvx takes pkg@1.2.3 as well as pkg==1.2.3, and a git source at a commit
+            loose = next((p for p in _packages(args, UVX_VALUES, UVX_PACKAGE)
+                          if "==" not in p and not re.search(r"^[\w.\[\],-]+@\d|\bgit\+\S+@[0-9a-f]{40}\b", p)), None)
+            why = f"runs '{public_url(loose or '')}' unpinned."
+        elif re.search(r"(^|[\\/])docker$", cmd):
+            loose = _docker_image(args)
+            if "/" not in loose or not re.fullmatch(r"[\w./-]+(:\d+/[\w./-]+)?(:latest)?", loose):
+                loose = None
+            why = "runs a container image without a digest."
+        if loose is not None:
+            yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' {why}")
+
+
+# Options whose value is the next argument, and those that name the package when the command run from it has another name.
+NPX_VALUES = {"--registry", "-c", "--call", "-w", "--workspace", "--cache", "--prefix", "--userconfig"}
+NPX_PACKAGE = {"-p", "--package"}
+UVX_VALUES = {"-p", "--python", "-i", "--index-url", "--index", "--default-index", "--extra-index-url", "-f", "--find-links", "-w", "--with",
+              "--with-editable", "--with-requirements", "--cache-dir", "--directory", "--project", "--config-file", "--env-file",
+              "--refresh-package", "--pip-args", "--suffix"}
+UVX_PACKAGE = {"--from", "--spec"}
+
+
+def _packages(args: list[str], values: set[str], package: set[str]) -> list[str]:
+    """What npx or uvx installs: the packages its options name, else the first argument that is not an option or its value.
+    What follows that argument is the server's own command line."""
+    named, i = [], 0
+    while i < len(args):
+        option, given, value = args[i].partition("=")
+        if not option.startswith("-"):
+            return named or [args[i]]
+        if option in package | values and not given:
+            i += 1
+            value = args[i] if i < len(args) else ""
+        if option in package and value:
+            named.append(value)
+        i += 1
+    return named
+
+
+# docker run's options that take no value; every other one is followed by its value.
+DOCKER_FLAGS = {"--rm", "--init", "--interactive", "--tty", "--detach", "--privileged", "--publish-all", "--read-only", "--quiet",
+                "--no-healthcheck", "--oom-kill-disable"}
+
+
+def _docker_image(args: list[str]) -> str:
+    """The image `docker run` starts, or "". The arguments after it belong to the server, not to docker."""
+    if "run" not in args or not (args[0] in ("run", "container") or args[0].startswith("-")):
+        return ""                                      # docker exec, docker compose run, docker mcp gateway run
+    rest = iter(args[args.index("run") + 1:])
+    for a in rest:
+        if not a.startswith("-"):
+            return a
+        # -it is two flags; -v and -itv take the next argument, -v/src:/dst and --volume=/src:/dst have theirs
+        takes_next = a not in DOCKER_FLAGS and "=" not in a if a.startswith("--") else re.fullmatch(r"-[itdPq]*[^itdPq]", a)
+        if takes_next:
+            next(rest, None)
+    return ""
 
 
 @rule("ACR-MCP-002", "Credential stored in plain text in an MCP config", Severity.CRITICAL, "secrets", MCP,

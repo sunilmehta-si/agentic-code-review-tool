@@ -49,6 +49,27 @@ class McpPackagePins(unittest.TestCase):
             self.assertEqual(self.details(command, *args), ["Server 's' runs 'docs-mcp' at whatever version is latest."], command)
         self.assertEqual(self.details("cmd", "/c", "npx", "-y", "docs-mcp@1.4.0"), [])
 
+    def test_the_package_is_told_from_the_values_of_options(self):
+        for args in (["--registry", "https://npm.corp", "docs-mcp@1.2.3"], ["-y", "--package=docs-mcp@1.2.3", "docs"],
+                     ["-p", "docs-mcp@1.2.3", "docs", "./src"]):
+            self.assertEqual(self.details("npx", *args), [], args)
+        for args in (["--registry", "https://npm.corp", "docs-mcp"], ["-p", "docs-mcp", "docs"], ["docs-mcp", "--like", "x@1.2.3"]):
+            self.assertEqual(self.details("npx", *args), ["Server 's' runs 'docs-mcp' at whatever version is latest."], args)
+        self.assertEqual(self.details("uvx", "--python", "3.12", "--from", "docs-mcp==1.2.3", "docs"), [])
+        for args in (["--with", "pydantic==2.12.0", "docs-mcp"], ["--index-url", "https://pypi.corp", "docs-mcp", "--pin", "a==1"]):
+            self.assertEqual(self.details("uvx", *args), ["Server 's' runs 'docs-mcp' unpinned."], args)
+
+    def test_a_path_given_to_a_container_is_not_its_image(self):
+        loose = ["Server 's' runs a container image without a digest."]
+        image = "ghcr.io/org/docs-mcp"
+        for tail in (["/data"], ["--root", "/data/docs"]):
+            self.assertEqual(self.details("docker", "run", "-i", "--rm", image + ":1.4.0", *tail), [], tail)
+            self.assertEqual(self.details("docker", "run", "-i", "--rm", image + "@sha256:" + "a" * 64, *tail), [], tail)
+            self.assertEqual(self.details("docker", "run", "-i", "--rm", image, *tail), loose, tail)
+        self.assertEqual(self.details("docker", "run", "-it", "-w", "/work", "-e", "TOKEN", image + ":latest"), loose)
+        self.assertEqual(self.details("docker", "run", "--entrypoint", "/bin/mcp", image + ":1.4.0"), [])
+        self.assertEqual(self.details("docker", "exec", "-i", "docs", "/bin/mcp"), [])
+
 
 class McpStoredCredentials(unittest.TestCase):
     VALUE = "Zx81kQ" + "0pLm77vW"
