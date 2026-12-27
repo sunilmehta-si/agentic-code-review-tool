@@ -628,8 +628,11 @@ def py_http_no_timeout(path, text, lines):
     call = re.compile(r"\brequests\.(get|head|post|put|patch|delete|options|request)\(|\burllib\.request\.urlopen\("
                       r"|(?<![\w.])(?<!def )urlopen\(")
     strings = _python_strings(text)
+    # A dict of the name, such as a container's resource requests, has a get method as well.
+    dict_ = re.search(r"\brequests\s*(?::[^=\n]+)?=(?!=)|\bfor\s[^\n]*\brequests\b[^\n]*\bin\b|\bdef\s+\w+\([^)]*\brequests\b", text) \
+        and not re.search(r"^\s*(?:import\s[^\n]*|from\s[^\n]*\bimport\s[^\n]*)\brequests\b", text, re.M)
     spans = [m.start() for m in call.finditer(text)
-             if not re.search(r"\btimeout\s*=", _bracketed(text, m.start(), "(", ")"))
+             if not (dict_ and m.group(1)) and not re.search(r"\btimeout\s*=", _bracketed(text, m.start(), "(", ")"))
              and not any(a <= m.start() < b for a, b in strings)]
     yield from _report_spans(py_http_no_timeout.info, path, text, lines, spans, "")
 

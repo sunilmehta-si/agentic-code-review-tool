@@ -378,3 +378,20 @@ class CsrfExempt(unittest.TestCase):
                            ('@method_decorator(csrf_protect, name="dispatch")', False), ("# @method_decorator(csrf_exempt)", False)):
             found = ids("views.py", line + "\nclass Hook(View):\n    pass\n", {"app", "lang:python"})
             self.assertEqual("ACR-APP-018" in found, want, line)
+
+
+class RequestsThatAreNotTheLibrary(unittest.TestCase):
+    def found(self, src):
+        return [f.line for f in run_rules("pods.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-021"]
+
+    def test_a_dict_named_requests(self):
+        for src in ('requests = resources.get("requests", {})\ncpu = requests.get("cpu")\n',
+                    'def cpu(requests, limits):\n    return requests.get("cpu")\n',
+                    'for name, requests in rows:\n    print(requests.get("memory"))\n'):
+            self.assertEqual(self.found(src), [], src)
+
+    def test_the_library_is_still_read(self):
+        self.assertEqual(self.found("import requests\nr = requests.get(url)\n"), [2])
+        self.assertEqual(self.found("import json, requests\ndef f(requests=None):\n    return requests.get(url)\n"), [3])
+        self.assertEqual(self.found("r = requests.get(url)\n"), [1])
+        self.assertEqual(self.found("requests = rows()\nurllib.request.urlopen(url)\n"), [2])
