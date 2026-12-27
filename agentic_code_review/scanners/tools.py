@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -73,12 +74,19 @@ def _rel(root: Path, p: str) -> str:
 
 
 def _line_of(root: Path, rel: str, needle: str) -> int:
+    """The line that holds `needle` as a whole name: requests is not the one in requests-oauthlib or @types/requests, and
+    `name: web` not the one in `name: web-api`. Failing that, the first line with the text anywhere in it."""
+    if not needle:
+        return 1
     try:
-        for i, line in enumerate((root / rel).read_text(errors="ignore").splitlines(), start=1):
-            if needle and needle in line:
-                return i
+        lines = (root / rel).read_text(encoding="utf-8", errors="ignore").splitlines()
     except OSError:
-        pass
+        return 1
+    whole = re.compile(rf"(?:(?<![\w@/.-])|(?<=node_modules/)){re.escape(needle)}(?![\w/-]|\.\w)", re.I)
+    for found in (whole.search, lambda line: needle in line):
+        for i, line in enumerate(lines, start=1):
+            if found(line):
+                return i
     return 1
 
 

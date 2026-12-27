@@ -147,6 +147,22 @@ class ScannerParsingTests(unittest.TestCase):
                 tools.run_semgrep(tools.Path("."), ["a.py"])
 
 
+class ScannerLineTests(unittest.TestCase):
+    """trivy and kube-linter name a package or an object, not a line."""
+
+    def test_the_line_is_the_one_with_that_very_name(self):
+        from agentic_code_review.scanners.tools import _line_of
+        root = git_repo({"README.md": "x\n"})
+        for name, text, needle, want in (
+                ("requirements.txt", "requests-oauthlib==2.0.0\nzope.requests==1\nRequests==2.31.0\n", "requests", 3),
+                ("package-lock.json", '{\n"node_modules/@types/lodash": {},\n"node_modules/lodash": {}\n}\n', "lodash", 3),
+                ("go.mod", "require (\n\tgithub.com/org/lib/v2 v2.1.0\n\tgithub.com/org/lib v1.0.0\n)\n", "github.com/org/lib", 3),
+                ("app.yaml", "metadata:\n  name: web-api\n---\nmetadata:\n  name: web\n", "name: web", 5),
+                ("yarn.lock", "x:\n  requests-plus:\n", "requests", 2), ("none.txt", "x\n", "requests", 1)):
+            (root / name).write_text(text)
+            self.assertEqual(_line_of(root, name, needle), want, name)
+
+
 class GitHubAnnotationTests(unittest.TestCase):
     def test_annotations_are_escaped_and_levelled(self):
         from agentic_code_review.engine import ReviewResult
