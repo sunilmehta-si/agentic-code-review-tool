@@ -344,6 +344,23 @@ class ScannerFailureTests(unittest.TestCase):
         self.assertIn("unexpected output", result.scanners_failed["hadolint"])
 
 
+class ScannerSettingsTests(unittest.TestCase):
+    def test_a_number_that_is_not_one_is_refused_and_an_empty_one_is_the_default(self):
+        import os
+        import sys
+        root = git_repo({"README.md": "x\n"})
+
+        def acr(**env):       # a process of its own: the values used to be read on import (and no Dockerfile, so nothing runs)
+            return subprocess.run([sys.executable, "-m", "agentic_code_review", "review", "--root", str(root), "--scanners", "hadolint"],
+                                  capture_output=True, text=True, env={**os.environ, **env})
+        for name in ("ACR_SCANNER_TIMEOUT", "ACR_SCANNER_WORKERS"):
+            for value in ("5m", "0", "-1"):
+                proc = acr(**{name: value})
+                self.assertEqual((proc.returncode, proc.stderr),
+                                 (2, f"acr: error: {name} must be a whole number of 1 or more, not '{value}'.\n"))
+            self.assertEqual(acr(**{name: ""}).returncode, 0)
+
+
 class SarifInvocationTests(unittest.TestCase):
     def test_scanner_problems_become_notifications(self):
         from agentic_code_review.engine import ReviewResult

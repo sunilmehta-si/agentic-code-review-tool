@@ -6,7 +6,6 @@ deterministic part first means every finding is reproducible and placed on an ex
 from __future__ import annotations
 
 import fnmatch
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -194,7 +193,7 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
     ran, missing, failed = [], [], {}
     if use_scanners:
         wanted = only_scanners
-        from .scanners.tools import ALL_SCANNERS, ScannerError
+        from .scanners.tools import ALL_SCANNERS, TIMEOUT, ScannerError, env_count
         installed = {s.name for s in available_scanners(wanted)}
         missing = [s.name for s in ALL_SCANNERS if (wanted is None or s.name in wanted) and s.name not in installed]
         all_kinds = set().union(*file_kinds.values()) if file_kinds else set()
@@ -204,7 +203,8 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
             if targets and ("*" in scanner.kinds or scanner.kinds & all_kinds):
                 jobs.append((scanner, targets))
         # Scanners are separate processes, so threads run them concurrently; results keep a stable order.
-        workers = max(1, min(len(jobs), int(os.environ.get("ACR_SCANNER_WORKERS", "4"))))
+        workers = max(1, min(len(jobs), env_count("ACR_SCANNER_WORKERS", 4)))
+        env_count("ACR_SCANNER_TIMEOUT", TIMEOUT)  # a mistake in it stops the run here, not every scanner in turn
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [(scanner, pool.submit(_timed, scanner.run, root, targets)) for scanner, targets in jobs]
             for scanner, fut in futures:

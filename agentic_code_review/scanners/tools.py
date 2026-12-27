@@ -16,7 +16,15 @@ from typing import Callable
 
 from ..models import Finding, Severity
 
-TIMEOUT = int(os.environ.get("ACR_SCANNER_TIMEOUT", "300"))
+TIMEOUT = 300          # seconds for one scanner, unless ACR_SCANNER_TIMEOUT says otherwise
+
+
+def env_count(name: str, default: int) -> int:
+    """A whole number of 1 or more from the environment; unset and empty (an unset CI variable) mean the default."""
+    value = os.environ.get(name, "").strip()
+    if value and not (value.isascii() and value.isdigit() and int(value) > 0):
+        raise ValueError(f"{name} must be a whole number of 1 or more, not '{value}'.")
+    return int(value or default)
 
 
 @dataclass
@@ -37,11 +45,12 @@ class ScannerError(RuntimeError):
 def _exec(cmd: list[str], cwd: Path) -> str:
     """Run a scanner. Most exit 1 when they find issues, but then they print a report: a non-zero exit with nothing
     printed is an error (trivy exits 1 when it cannot download its database), and so are a timeout and a failure to start."""
+    timeout = env_count("ACR_SCANNER_TIMEOUT", TIMEOUT)
     try:
         proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=TIMEOUT)
+                              timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        raise ScannerError(f"timed out after {TIMEOUT}s (ACR_SCANNER_TIMEOUT)") from exc
+        raise ScannerError(f"timed out after {timeout}s (ACR_SCANNER_TIMEOUT)") from exc
     except OSError as exc:
         raise ScannerError(f"could not start: {exc}") from exc
     if proc.returncode != 0 and not proc.stdout.strip():
