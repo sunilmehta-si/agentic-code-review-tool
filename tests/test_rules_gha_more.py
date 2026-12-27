@@ -82,6 +82,16 @@ class WhereAScriptEnds(unittest.TestCase):
                 "      -   run: |\n            echo {0}\n").format(self.TITLE)
         self.assertEqual(self.lines(step), [11])
 
+    def test_a_script_that_writes_a_file_with_run_in_it_goes_on_to_its_own_end(self):
+        step = ("      - run: |\n          cat > w.yml <<EOF\n          steps:\n            - run: echo hi\n          EOF\n"
+                "          echo {0}\n        env:\n          TITLE: {0}\n").format(self.TITLE)
+        self.assertEqual(self.lines(step), [11])
+
+    def test_a_script_begun_on_the_line_of_run_goes_on_below_it(self):
+        for first in ("echo hi &&", "\"echo hi;"):
+            step = f"      - run: {first}\n          echo {self.TITLE}\n        env:\n          TITLE: {self.TITLE}\n"
+            self.assertEqual(self.lines(step), [7], first)
+
 
 class ActorBotCheck(unittest.TestCase):
     def wf(self, trigger, cond):

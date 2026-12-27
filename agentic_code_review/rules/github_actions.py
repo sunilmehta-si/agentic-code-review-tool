@@ -54,22 +54,21 @@ def _run_block_lines(lines: list[str]) -> set[int]:
     """Line numbers that belong to a `run:` script (inline or block scalar)."""
     out, indent = set(), None
     for i, line in enumerate(lines, start=1):
+        if indent is not None:
+            # Every deeper line belongs to the script, one that says run: too (a workflow the script writes to a file).
+            if line.strip() == "" or _indent(line) > indent:
+                out.add(i)
+                continue
+            indent = None
         m = re.match(r"^(\s*)(-\s*)?run\s*:\s*(.*)$", line)
         if m:
             value = m.group(3).split(" #", 1)[0].strip()
             nxt = next((n for n in lines[i:] if n.strip()), "")
             # `defaults: run:` and a job called `run` are mappings, not scripts: their next line is a `key: value`.
             if value == "" and re.match(r"^\s*[\w-]+\s*:(\s|$)", nxt):
-                indent = None
                 continue
             out.add(i)
-            indent = len(m.group(1)) + len(m.group(2) or "") if re.fullmatch(r"[|>][-+0-9]*|", value) else None
-            continue
-        if indent is not None:
-            if line.strip() == "" or len(line) - len(line.lstrip()) > indent:
-                out.add(i)
-            else:
-                indent = None
+            indent = len(m.group(1)) + len(m.group(2) or "")
     return out
 
 
