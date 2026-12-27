@@ -52,6 +52,25 @@ class ClassifyTests(unittest.TestCase):
             self.assertEqual(kinds(path, "") & {"dockerfile", "shell"}, set(), path)
 
 
+class HelmTemplateTests(unittest.TestCase):
+    ROLE = ("apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: NAME\nrules:\n"
+            "  - apiGroups: ['*']\n    resources: ['*']\n    verbs: ['*']\n")
+
+    def test_a_template_with_nothing_to_fill_in_is_a_manifest_too(self):
+        from agentic_code_review.rules.base import run_rules
+        for path in ("chart/templates/role.yaml", "templates/role.yaml"):
+            found = [f.rule_id for f in run_rules(path, self.ROLE, kinds(path, self.ROLE))]
+            self.assertEqual(found, ["ACR-K8S-010"], path)
+            self.assertEqual(kinds(path, self.ROLE), {"helm-template", "kubernetes"}, path)
+
+    def test_a_template_with_values_to_fill_in_is_not(self):
+        filled = self.ROLE.replace("NAME", "{{ .Release.Name }}")
+        for path in ("chart/templates/role.yaml", "templates/role.yaml"):          # the second with --root at the chart
+            self.assertEqual(kinds(path, filled), {"helm-template"}, path)
+        self.assertEqual(kinds("templates/values.yaml", "a: 1\n"), {"helm-template"})
+        self.assertEqual(kinds("k8s/role.yaml", self.ROLE), {"kubernetes"})
+
+
 class AiImportDetectionTests(unittest.TestCase):
     def test_mentions_in_strings_are_not_imports(self):
         self.assertNotIn("ai-code", kinds("scan.py", 'RULES = [("anthropic-api-key", "sk-ant-")]\n'))

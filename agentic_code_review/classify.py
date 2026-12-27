@@ -30,9 +30,11 @@ def kinds(path: str, text: str) -> set[str]:
     if COMPOSE.fullmatch(name.lower()):
         out.add("compose")
     if p.suffix in (".yml", ".yaml") and "github-actions" not in out and "compose" not in out:
-        if "/templates/" in lower and _in_helm_chart(path):
+        template = _in_helm_chart(path)
+        if template:
             out.add("helm-template")
-        elif "apiVersion:" in text and "kind:" in text:
+        # A template with nothing to fill in is a plain manifest, which the rules that parse one can read.
+        if "apiVersion:" in text and "kind:" in text and not (template and "{{" in text):
             out.add("kubernetes")
     if _is_shell(p, text):
         out.add("shell")
@@ -158,5 +160,4 @@ def _is_agent_instructions(lower: str) -> bool:
 
 
 def _in_helm_chart(path: str) -> bool:
-    parts = Path(path).parts
-    return "templates" in parts
+    return "templates" in Path(path).parts[:-1]
