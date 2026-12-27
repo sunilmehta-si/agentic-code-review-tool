@@ -275,6 +275,10 @@ def cluster_endpoint(path, text, lines):
             yield f
 
 
+# The names a repository's default branch and its development branch go by: each new commit moves them.
+MOVING_REF = re.compile(r"(refs/heads/.+|main|master|HEAD|develop|trunk)")
+
+
 @rule("ACR-TF-006", "Module source not pinned to a version", Severity.LOW, "iac", TF,
       fix="Pin git modules with ?ref=<tag-or-sha> and registry modules with version = \"x.y.z\".")
 def module_pin(path, text, lines):
@@ -290,9 +294,12 @@ def module_pin(path, text, lines):
         if not src or src.group(1).startswith(("./", "../")):
             continue
         s = src.group(1)
-        # ref is one argument of the URL's query and need not be the first: ?depth=1&ref=v1.2.0.
-        pinned = bool(re.search(r"[?&]ref=", s)) if s.startswith(("git::", "github.com", "git@")) else \
-            bool(re.search(r"^\s*version\s*=", block, re.M))
+        # ref is one argument of the URL's query and need not be the first: ?depth=1&ref=v1.2.0. A branch is no pin.
+        ref = re.search(r"[?&]ref=([^&]*)", s)
+        if ref or s.startswith(("git::", "github.com", "git@")):
+            pinned = bool(ref and ref.group(1)) and not MOVING_REF.fullmatch(ref.group(1))
+        else:
+            pinned = bool(re.search(r"^\s*version\s*=", block, re.M))
         if not pinned:
             yield make(info, path, start, f"Module source '{s}' is not pinned.")
 

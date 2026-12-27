@@ -137,6 +137,16 @@ class ModulePins(unittest.TestCase):
         for source in ("git::https://github.com/org/net.git?depth=1", "git::https://github.com/org/pref=x.git"):
             self.assertEqual(self.module(f'  source = "{source}"\n'), [1], source)
 
+    def test_a_branch_is_not_a_pin(self):
+        for ref in ("main", "master&depth=1", "HEAD", "refs/heads/release", ""):
+            self.assertEqual(self.module(f'  source = "git::https://github.com/org/net.git?ref={ref}"\n'), [1], ref)
+        for ref in ("v1.2.0", "4f1e2d3", "main-2026.12", "refs/tags/v1"):
+            self.assertEqual(self.module(f'  source = "git::https://github.com/org/net.git?ref={ref}"\n'), [], ref)
+
+    def test_a_ref_pins_bitbuckets_shorthand_too(self):
+        self.assertEqual(self.module('  source = "bitbucket.org/org/net?ref=v1.2.0"\n'), [])
+        self.assertEqual(self.module('  source = "bitbucket.org/org/net"\n'), [1])
+
     def test_the_source_is_the_one_in_use(self):
         remote = '  source = "terraform-aws-modules/vpc/aws"\n'
         self.assertEqual(self.module('  # source = "../../modules/vpc"\n' + remote), [1])
