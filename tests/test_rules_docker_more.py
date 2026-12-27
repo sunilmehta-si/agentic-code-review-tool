@@ -129,6 +129,26 @@ class InstallOptionValues(unittest.TestCase):
         self.assertIn("ACR-DOCKER-012", f)
 
 
+class PackagesAsTheShellReadsThem(unittest.TestCase):
+    def details(self, cmd):
+        from agentic_code_review.rules.base import run_rules
+        return [f.detail for f in run_rules("Dockerfile", f"FROM node:22.1\nRUN {cmd}\nUSER 10001\n", DF) if f.rule_id == "ACR-DOCKER-012"]
+
+    def test_npms_global_flag_may_follow_the_package(self):
+        for cmd in ("npm install pnpm -g", "npm i pnpm --global", "npm install --loglevel error pnpm -g && node -v"):
+            self.assertEqual(self.details(cmd), ["'pnpm' has no version."], cmd)
+        for cmd in ("npm install pnpm@9.1.0 -g", "npm install pnpm", "npm install && npm ls -g", "npm install -g pnpm@9.1.0"):
+            self.assertEqual(self.details(cmd), [], cmd)
+
+    def test_a_requirement_in_quotes_is_one_package(self):
+        self.assertEqual(self.details("pip install 'pkg @ https://example.com/pkg-1.0-py3-none-any.whl'"), [])
+        self.assertEqual(self.details("pip install \"torch >= 2.0\" flask"), ["'\"torch >= 2.0\"' has a range, not an exact version; 'flask' has no version."])
+        self.assertEqual(self.details("pip install \"tomli==2.2.1 ; python_version < '3.11'\""), [])
+        self.assertEqual(self.details("pip install \"tomli ; python_version < '3.11'\""), ["'\"tomli ; python_version < '3.11'\"' has no version."])
+        self.assertEqual(self.details("bash -c \"pip install flask==3.1.2\" && echo \"done\""), [])
+        self.assertEqual(self.details("pip install \"torch == 2.9.0\" 'numpy==2.3.4' > /dev/null"), [])
+
+
 class SecretInEnv(unittest.TestCase):
     def found(self, line):
         return "ACR-DOCKER-005" in ids("Dockerfile", f"FROM python:3.13-slim\n{line}\nUSER 10001\n", DF)
