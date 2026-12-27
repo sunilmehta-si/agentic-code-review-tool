@@ -90,6 +90,11 @@ class LinesThatHoldACredential(unittest.TestCase):
         self.assertEqual(check_secrets.scan_line(f'maps_js = "{key}"'), ["google-api-key"])
         self.assertEqual(check_secrets.scan_line(f"{key}7"), [])
 
+    def test_a_placeholder_does_not_hide_the_value_after_it(self):
+        line = 'pass' + 'word="changeme-please", api_' + 'key="' + "Zx81kQ0pLm42" + '"'
+        self.assertEqual(check_secrets.scan_line(line), ["hardcoded-credential"])
+        self.assertEqual(check_secrets.scan_line(line.replace("Zx81kQ0pLm42", "your-key-here")), [])
+
 
 class FilesThatMustNotBeCommitted(InARepository):
     """git prints a name with a non-ASCII letter in quotes with escapes ("caf\\303\\251.pem"), which ends in a quote and
