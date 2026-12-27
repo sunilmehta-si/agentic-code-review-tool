@@ -76,6 +76,8 @@ def _request(method: str, url: str, token: str, body: dict | None = None) -> dic
         # OSError: no connection (URLError), or one that timed out or was closed while the answer was read, which urllib
         # passes on as it is; HTTPException: an answer cut short.
         except (OSError, http.client.HTTPException) as exc:
+            if method == "POST" and not isinstance(exc, urllib.error.URLError):       # it was sent: a second one is a second review
+                raise GitHubError(f"GitHub's answer was lost ({exc!r}); the review may have been posted.") from exc
             if attempt == ATTEMPTS - 1:
                 raise GitHubError(f"Could not reach the GitHub API: {getattr(exc, 'reason', None) or exc!r}") from exc
             wait = float(2 ** attempt)

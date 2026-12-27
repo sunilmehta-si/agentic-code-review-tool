@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -172,6 +173,24 @@ class RetryTests(unittest.TestCase):
                 with mock.patch.object(github.urllib.request, "urlopen", side_effect=[error] * 4):
                     with self.assertRaisesRegex(GitHubError, f"Could not reach the GitHub API: {type(error).__name__}"):
                         github._request("GET", "https://api", "t")
+
+    def test_a_review_whose_answer_is_lost_is_not_posted_again(self):
+        import http.client
+        import io
+
+        from agentic_code_review import github
+        ok = mock.MagicMock()
+        ok.__enter__.return_value = io.BytesIO(b'{"html_url": "u"}')
+        with mock.patch.object(github, "_sleep"):
+            for error in (http.client.RemoteDisconnected("closed"), TimeoutError("timed out"), http.client.IncompleteRead(b"{")):
+                with mock.patch.object(github.urllib.request, "urlopen", side_effect=[error, ok]) as sent:
+                    with self.assertRaisesRegex(GitHubError, "may have been posted"):
+                        github._request("POST", "https://api", "t", {})
+                    self.assertEqual(sent.call_count, 1)
+            # no connection, so nothing was sent
+            refused = urllib.error.URLError(ConnectionRefusedError("refused"))
+            with mock.patch.object(github.urllib.request, "urlopen", side_effect=[refused, ok]):
+                self.assertEqual(github._request("POST", "https://api", "t", {}), {"html_url": "u"})
 
     def test_client_errors_fail_immediately(self):
         from agentic_code_review import github
