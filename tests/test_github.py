@@ -1,13 +1,20 @@
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
+
+import yaml
 
 from agentic_code_review.engine import review
 from agentic_code_review.github import GitHubError, build_review, post_review
 from agentic_code_review.models import Severity
 from tests.helpers import git_repo
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class GitHubReviewTests(unittest.TestCase):
@@ -52,6 +59,39 @@ class GitHubReviewTests(unittest.TestCase):
 
         post_review(self.result, Severity.HIGH, request=request)
         self.assertEqual(attempts, [len(self.result.findings), 0])
+
+
+class ActionStepTests(unittest.TestCase):
+    """The steps of action.yml run in the checkout of the pull request, whose files are not to be trusted."""
+
+    def run_step(self, name, files, **env):
+        steps = yaml.safe_load((ROOT / "action.yml").read_text())["runs"]["steps"]
+        script = next(s for s in steps if s.get("name") == name)["run"]
+        with tempfile.TemporaryDirectory() as d:
+            work, tools = Path(d) / "work", Path(d) / "bin"
+            work.mkdir()
+            tools.mkdir()
+            for path, body in files.items():
+                (work / path).write_text(body)
+            for tool, body in (("python", f'exec "{sys.executable}" "$@"'), ("acr", 'echo "$@" > args\n' + env.pop("ACR", "exit 0"))):
+                (tools / tool).write_text(f"#!/bin/sh\n{body}\n")
+                (tools / tool).chmod(0o755)
+            proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=work, capture_output=True,
+                                  text=True, env={"PATH": f"{tools}:/usr/bin:/bin", "GITHUB_OUTPUT": str(work / "out"),
+                                                  "GITHUB_STEP_SUMMARY": str(work / "summary"), **env})
+            read = lambda name: (work / name).read_text() if (work / name).exists() else ""  # noqa: E731
+            return proc, read("out"), read("ran") or read("args")
+
+    REPORT = """{"findings": [{"ai_verdict": null}, {"ai_verdict": "false_positive"}], "gate": {"blocking": 1}}"""
+
+    def test_a_module_in_the_pull_request_is_not_imported(self):
+        planted = 'open("ran", "w").write("planted")\n'
+        _, _, did = self.run_step("Install agentic-code-review-tool", {"pip.py": planted}, AI="none", ACTION_PATH="/nonexistent")
+        self.assertNotIn("planted", did)
+        proc, out, did = self.run_step("Review the pull request", {"json.py": planted, "acr-report.json": self.REPORT, "acr-summary.md": "x\n"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("planted", did)
+        self.assertIn("findings=1\nblocking=1\n", out)
 
 
 class RepeatCommentTests(unittest.TestCase):

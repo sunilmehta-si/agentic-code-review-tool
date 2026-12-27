@@ -71,7 +71,8 @@ runs:
         AI: ${{ inputs.ai }}
       run: |
         if [ "$AI" = "claude" ]; then extra="[claude]"; else extra=""; fi
-        python -m pip install --quiet "${ACTION_PATH}${extra}"
+        # -I: the working directory is the change under review, and python -m would import a pip.py that it adds.
+        python -I -m pip install --quiet "${ACTION_PATH}${extra}"
 
     - name: Review the pull request
       id: review
@@ -115,7 +116,8 @@ runs:
         cat acr-summary.md >> "$GITHUB_STEP_SUMMARY"
         if [ -f acr-report.json ]; then
           echo "report=acr-report.json" >> "$GITHUB_OUTPUT"
-          python - >> "$GITHUB_OUTPUT" <<'PY'
+          # -I here too: a json.py in the pull request would run with this step's API keys and token.
+          python -I - >> "$GITHUB_OUTPUT" <<'PY'
         import json
         data = json.load(open("acr-report.json", encoding="utf-8"))
         print("findings=%d" % sum(1 for f in data["findings"] if f.get("ai_verdict") != "false_positive"))
