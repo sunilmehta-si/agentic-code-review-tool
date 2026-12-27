@@ -509,6 +509,15 @@ class AnswerChecksTests(unittest.TestCase):
         with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 30)):
             self.assertTrue(tools.call("search_repo", {"pattern": "(a+)+b"})[1])
 
+    def test_words_around_the_answer(self):
+        answer = json.dumps({"summary": "s", "verdicts": [{"id": 0, "fix": "```py\nx = {}\n```"}]})
+        for text in (f"Here is the review:\n```json\n{answer}\n```\nLet me know.", f"<think>Is {{x}} safe?</think>\n{answer}",
+                     f"{answer}\n\nThat is all."):
+            self.assertEqual(parse_result(text), {**json.loads(answer), "new_findings": []}, text)
+        for text in ("", "No problems found.", "{oops}", "[1]", "}{"):
+            with self.assertRaises(AgentError, msg=text):
+                parse_result(text)
+
     def test_a_fence_on_one_line(self):
         self.assertEqual(parse_result('```json {"summary": "s"} ```')["summary"], "s")
 
