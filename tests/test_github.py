@@ -157,6 +157,22 @@ class RetryTests(unittest.TestCase):
             self.assertEqual(github._request("POST", "https://api", "t", {}), {"html_url": "u"})
         self.assertEqual(waits, [1.0, 7.0])
 
+    def test_a_connection_dropped_while_the_answer_is_read(self):
+        import http.client
+        import io
+
+        from agentic_code_review import github
+        ok = mock.MagicMock()
+        ok.__enter__.return_value = io.BytesIO(b'{"html_url": "u"}')
+        dropped = [http.client.RemoteDisconnected("closed"), TimeoutError("timed out"), http.client.IncompleteRead(b"{")]
+        with mock.patch.object(github, "_sleep"):
+            with mock.patch.object(github.urllib.request, "urlopen", side_effect=[*dropped, ok]):
+                self.assertEqual(github._request("GET", "https://api", "t"), {"html_url": "u"})
+            for error in dropped:
+                with mock.patch.object(github.urllib.request, "urlopen", side_effect=[error] * 4):
+                    with self.assertRaisesRegex(GitHubError, f"Could not reach the GitHub API: {type(error).__name__}"):
+                        github._request("GET", "https://api", "t")
+
     def test_client_errors_fail_immediately(self):
         from agentic_code_review import github
         waits = []

@@ -6,6 +6,7 @@ ACR_OPENAI_API_KEY or OPENAI_API_KEY (optional for local servers).
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import random
@@ -45,7 +46,7 @@ class OpenAICompatReviewer:
                 if exc.code not in RETRYABLE or attempt == 3:
                     detail = exc.read().decode(errors="replace")[:200]
                     raise AgentError(f"Model endpoint returned HTTP {exc.code}: {detail}") from exc
-            except (urllib.error.URLError, TimeoutError) as exc:
+            except (OSError, http.client.HTTPException) as exc:      # URLError, a timeout, a connection closed mid-answer
                 if attempt == 3:
                     raise AgentError(f"Could not reach {self.base_url}: {exc}") from exc
             time.sleep(min(2 ** attempt + random.random(), 20))

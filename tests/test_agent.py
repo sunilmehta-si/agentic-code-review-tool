@@ -145,6 +145,22 @@ class OpenAICompatTests(unittest.TestCase):
         for name in ("verdicts", "false_positive", "new_findings", "explanation", "summary"):
             self.assertIn(f'"{name}"', prompt)
 
+    def test_a_dropped_connection_is_retried(self):
+        import http.client
+        import io
+        from unittest import mock
+
+        from agentic_code_review.agent import openai_compat
+        ok = mock.MagicMock()
+        ok.__enter__.return_value = io.BytesIO(b'{"choices": []}')
+        reviewer = OpenAICompatReviewer(model="local", base_url="http://localhost:1/v1")
+        with mock.patch.object(openai_compat.time, "sleep"):
+            with mock.patch.object(openai_compat.urllib.request, "urlopen", side_effect=[http.client.RemoteDisconnected("closed"), ok]):
+                self.assertEqual(reviewer._post({}), {"choices": []})
+            with mock.patch.object(openai_compat.urllib.request, "urlopen", side_effect=[ConnectionResetError("reset")] * 4):
+                with self.assertRaisesRegex(AgentError, "Could not reach"):
+                    reviewer._post({})
+
     def test_requires_model(self):
         import os
         old = os.environ.pop("ACR_MODEL", None)
