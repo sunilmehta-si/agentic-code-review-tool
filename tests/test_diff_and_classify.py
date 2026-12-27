@@ -44,6 +44,13 @@ class ClassifyTests(unittest.TestCase):
         for path in ("requirements/README.md", "docs/dev.in", "myrequirements.txt", "docs/dev-requirements.md"):
             self.assertNotIn("lockfile", kinds(path, ""), path)
 
+    def test_the_names_the_tools_look_for_in_lower_case(self):
+        self.assertIn("dockerfile", kinds("svc/dockerfile", "FROM x"))
+        for path in ("makefile", "lib/makefile", "GNUmakefile"):
+            self.assertIn("shell", kinds(path, "all:\n\tgo build\n"), path)
+        for path in ("rules/dockerfile.py", "docs/dockerfile.md", "makefile.md"):
+            self.assertEqual(kinds(path, "") & {"dockerfile", "shell"}, set(), path)
+
 
 class AiImportDetectionTests(unittest.TestCase):
     def test_mentions_in_strings_are_not_imports(self):

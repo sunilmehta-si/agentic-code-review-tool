@@ -105,7 +105,8 @@ def _imports_ai(text: str) -> bool:
     return bool(VERCEL_AI.search(text)) or any(_matches_hint(m, h) for m in _module_refs(text) for h in AI_IMPORT_HINTS)
 
 
-DOCKERFILE = re.compile(r"(Dockerfile|Containerfile)(\..+)?|.+\.[Dd]ockerfile")  # Dockerfile.gpu, api.Dockerfile, ...
+# Dockerfile.gpu, api.Dockerfile, ...; docker build also takes a plain dockerfile (dockerfile.py is something else)
+DOCKERFILE = re.compile(r"(Dockerfile|Containerfile)(\..+)?|dockerfile|.+\.[Dd]ockerfile")
 COMPOSE = re.compile(r"(docker-)?compose(\.[\w.-]+)?\.ya?ml")  # compose.yaml, docker-compose.prod.yml, ...
 # Files that pin exact dependency versions: what a CVE or a compromised release is checked against.
 LOCKFILES = {"uv.lock", "poetry.lock", "pipfile.lock", "pdm.lock", "package-lock.json", "npm-shrinkwrap.json"}
@@ -121,7 +122,7 @@ SHEBANG = re.compile(r"^#!\s*(/usr/bin/env\s+)?(/bin/|/usr/bin/|/usr/local/bin/)
 
 def _is_shell(p: Path, text: str) -> bool:
     """Shell scripts by extension or shebang, plus Makefiles, whose recipes are shell commands."""
-    if p.suffix in (".sh", ".bash", ".zsh") or p.name in ("Makefile", "GNUmakefile") or p.suffix == ".mk":
+    if p.suffix in (".sh", ".bash", ".zsh") or p.name in ("GNUmakefile", "makefile", "Makefile") or p.suffix == ".mk":
         return True
     return not p.suffix and bool(SHEBANG.match(text[:100]))
 
