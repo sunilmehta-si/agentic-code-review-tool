@@ -17,14 +17,37 @@ HARDENING = "https://docs.github.com/en/actions/security-for-github-actions/secu
 # head_commit.message, display_title), and a fork chooses its own default branch's name. GitHub's list of endings:
 # docs/content/actions/concepts/security/script-injections.md (body, default_branch, email, head_ref, label, message,
 # name, page_name, ref, title).
-UNTRUSTED = re.compile(r"\$\{\{\s*(github\.event\.(issue|pull_request|comment|review|review_comment|discussion|head_commit|commits|pages"
-                       r"|workflow_run)[^}]*\.(title|body|message|name|label|ref|email|head_ref|head_branch|display_title"
-                       r"|default_branch|page_name)|github\.head_ref)[^}]*\}\}")
+UNTRUSTED = re.compile(r"\bgithub\.event\.(issue|pull_request|comment|review|review_comment|discussion|head_commit|commits|pages"
+                       r"|workflow_run)[^\s,()|&}]*\.(title|body|message|name|label|ref|email|head_ref|head_branch|display_title"
+                       r"|default_branch|page_name)|\bgithub\.head_ref\b")
 # The base branch of a pull request is one of the repository's own branches, chosen from a list, not typed by the
 # author; KServe's workflows merge it in a run step, and that is not an injection.
-BASE_REF = re.compile(r"\$\{\{\s*github\.event\.pull_request\.base\.(ref|sha)\s*\}\}")
+BASE_REF = re.compile(r"\bgithub\.event\.pull_request\.base\.(ref|sha)\b")
+EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}")
+# What an expression uses without printing it: the arguments of a check, both sides of a comparison, what ! negates, and
+# the condition of `condition && value`.
+CHECK_CALL = re.compile(r"\b(contains|startsWith|endsWith|hashFiles)\s*\([^()]*\)", re.I)
+OTHER_CALL = re.compile(r"\b\w+\s*\(([^()]*)\)")
+OPERAND = r"[\w.*'\[\]-]+"
+NOT_PRINTED = re.compile(rf"{OPERAND}\s*(?:[=!]=|[<>]=?)\s*{OPERAND}|!\s*{OPERAND}|{OPERAND}\s*(?=&&)")
 FIRST_PARTY = ("actions/", "github/")
 ENV_FILE_WRITE = re.compile(r">>?\s*\"?\$\{?(GITHUB_ENV|GITHUB_PATH)\b")
+
+
+def _untrusted(text: str) -> bool:
+    """Whether a ${{ }} in `text` prints something an outsider wrote. ${{ github.event.issue.title == 'x' }} only prints
+    true or false; toJSON() of the title, or the title after a condition, prints the title."""
+    for m in EXPRESSION.finditer(text):
+        expression, before = BASE_REF.sub("''", re.sub(r"'(?:[^']|'')*'", "''", m.group(1))), None
+        while expression != before:                                     # from the innermost brackets outwards
+            before = expression
+            expression = NOT_PRINTED.sub("true", CHECK_CALL.sub("true", expression))
+            expression = OTHER_CALL.sub(lambda call: next((a.strip() for a in call.group(1).split(",") if UNTRUSTED.search(a)), "''"),
+                                        expression)
+            expression = re.sub(r"\(([^()|&]*)\)", r"\1", expression)
+        if UNTRUSTED.search(expression):
+            return True
+    return False
 
 
 def _run_block_lines(lines: list[str]) -> set[int]:
@@ -152,7 +175,7 @@ def script_injection(path, text, lines):
     run_lines = _run_block_lines(lines)
     js_lines = _script_block_lines(lines) if "github-script@" in text else set()
     for i, line in enumerate(lines, start=1):
-        if (i in run_lines or i in js_lines) and UNTRUSTED.search(BASE_REF.sub("", line)):
+        if (i in run_lines or i in js_lines) and _untrusted(line):
             yield make(script_injection.info, path, i,
                        "Interpolated into actions/github-script JavaScript." if i in js_lines else "")
 
@@ -429,7 +452,7 @@ def _untrusted_env_names(lines: list[str]) -> set[str]:
                 in_env = False
                 continue
             kv = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+)$", line)
-            if kv and UNTRUSTED.search(kv.group(2)):
+            if kv and _untrusted(kv.group(2)):
                 names.add(kv.group(1))
     return names
 
@@ -447,7 +470,7 @@ def env_file_injection(path, text, lines):
     for i, line in enumerate(lines, start=1):
         if i not in run_lines or not ENV_FILE_WRITE.search(line) or line.lstrip().startswith("#"):
             continue
-        if UNTRUSTED.search(line):
+        if _untrusted(line):
             yield make(info, path, i, "Event data is written straight into the file.")
         elif any(re.search(rf"\$\{{?{re.escape(n)}\b", line) for n in names):
             yield make(info, path, i, "The variable written here holds untrusted event data.")

@@ -49,6 +49,28 @@ class RunMappingsAreNotScripts(unittest.TestCase):
             self.assertEqual([line for line, *_ in found(src, "ACR-GHA-002")], [7], head)
 
 
+class ExpressionsThatPrintUntrustedText(unittest.TestCase):
+    """What counts is what ${{ }} prints: the text itself, however it is reached, not a true or false about it."""
+
+    def found(self, expression):
+        src = f"on: issues\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${{{{ {expression} }}}}\n"
+        return found(src, "ACR-GHA-002")
+
+    def test_the_text_inside_a_function_or_after_a_condition(self):
+        for expression in ("toJSON(github.event.issue.title)", "format('{0}!', github.event.comment.body)",
+                           "join(github.event.pull_request.labels.*.name, ',')", "github.head_ref || github.ref_name",
+                           "github.event_name == 'pull_request' && github.head_ref || github.ref_name",
+                           "(startsWith(github.ref, 'refs/') && github.head_ref) || 'main'"):
+            self.assertEqual(len(self.found(expression)), 1, expression)
+
+    def test_a_comparison_or_a_check_prints_true_or_false(self):
+        for expression in ("github.event.issue.title == 'x'", "'x' != github.event.issue.title", "github.head_ref == github.ref_name",
+                           "contains(github.event.issue.title, 'x')", "startsWith(toJSON(github.event.comment.body), '/run')",
+                           "github.head_ref == 'main' && 'prod' || 'dev'", "github.head_ref && 'pr' || 'push'", "!github.head_ref",
+                           "github.event.pull_request.base.ref", "'github.event.issue.title'"):
+            self.assertEqual(self.found(expression), [], expression)
+
+
 class ActorBotCheck(unittest.TestCase):
     def wf(self, trigger, cond):
         return (f"on:\n  {trigger}:\n    types: [opened, synchronize]\njobs:\n  automerge:\n    runs-on: ubuntu-latest\n"
