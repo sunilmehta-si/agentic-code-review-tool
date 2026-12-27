@@ -270,6 +270,13 @@ class CommittedSecretValues(unittest.TestCase):
             self.assertEqual(self.found("Secret", "stringData", value), [], value)
             self.assertEqual(self.found("ConfigMap", "data", value), [], value)
 
+    def test_exchange_is_not_change_me(self):
+        for value in ("exchange" + "-9fQ2xK7", "amqp://app:hunter2" + "hunter2@exchange-mq:5672"):
+            self.assertEqual(self.found("Secret", "stringData", value), ["ACR-K8S-011"], value)
+            self.assertEqual(self.found("ConfigMap", "data", value), ["ACR-K8S-018"], value)
+        for value in ("CHANGE_ME", "please-change-this", "changeit"):
+            self.assertEqual(self.found("Secret", "stringData", value), [], value)
+
 
 class ImagePinTests(unittest.TestCase):
     def found(self, src):
