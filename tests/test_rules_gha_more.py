@@ -284,6 +284,27 @@ class PrivilegedCheckoutForms(unittest.TestCase):
         self.assertEqual([line for line, *_ in found(self.wf(with_), "ACR-GHA-001")], [10])
 
 
+class PrivilegedCheckoutOnACondition(unittest.TestCase):
+    """ref: with the PR's code behind a condition or built by format() checks out the same code."""
+
+    def lines(self, ref):
+        return [line for line, *_ in found("on: [push, pull_request_target]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
+                                           f"      - uses: actions/checkout@v4\n        with:\n          ref: {ref}\n", "ACR-GHA-001")]
+
+    def test_the_pull_requests_code_after_a_condition_or_from_format(self):
+        for ref in ("${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.sha }}",
+                    "${{ inputs.ref || github.event.pull_request.head.sha }}", "${{ github.event.pull_request.head.sha || github.sha }}",
+                    "${{ format('refs/pull/{0}/merge', github.event.pull_request.number) }}"):
+            self.assertEqual(self.lines(ref), [8], ref)
+
+    def test_another_ref_or_a_condition_that_leaves_forks_out_is_quiet(self):
+        for ref in ("${{ github.event.pull_request.head.sha != '' && github.event.pull_request.base.sha || github.sha }}",
+                    "${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}",
+                    "${{ github.event.pull_request.head.repo.full_name == github.repository && github.head_ref || github.ref }}",
+                    "${{ format('refs/heads/{0}', github.event.repository.default_branch) }}"):
+            self.assertEqual(self.lines(ref), [], ref)
+
+
 class WorkflowRunInjection(unittest.TestCase):
     def wf(self, expr):
         return ("on:\n  workflow_run:\n    workflows: [ci]\n    types: [completed]\njobs:\n  report:\n    runs-on: ubuntu-24.04\n"

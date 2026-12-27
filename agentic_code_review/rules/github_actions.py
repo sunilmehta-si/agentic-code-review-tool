@@ -34,20 +34,22 @@ FIRST_PARTY = ("actions/", "github/")
 ENV_FILE_WRITE = re.compile(r">>?\s*\"?\$\{?(GITHUB_ENV|GITHUB_PATH)\b")
 
 
+def _printed(expression: str) -> str:
+    """The part of an expression that can end up in its value: github.event.issue.title == 'x' is only true or false;
+    toJSON() of the title, or the title after a condition, is the title."""
+    expression, before = re.sub(r"'(?:[^']|'')*'", "''", expression), None
+    while expression != before:                                         # from the innermost brackets outwards
+        before = expression
+        expression = NOT_PRINTED.sub("true", CHECK_CALL.sub("true", expression))
+        expression = OTHER_CALL.sub(lambda call: next((a.strip() for a in call.group(1).split(",") if UNTRUSTED.search(a)), "''"),
+                                    expression)
+        expression = re.sub(r"\(([^()|&]*)\)", r"\1", expression)
+    return expression
+
+
 def _untrusted(text: str) -> bool:
-    """Whether a ${{ }} in `text` prints something an outsider wrote. ${{ github.event.issue.title == 'x' }} only prints
-    true or false; toJSON() of the title, or the title after a condition, prints the title."""
-    for m in EXPRESSION.finditer(text):
-        expression, before = BASE_REF.sub("''", re.sub(r"'(?:[^']|'')*'", "''", m.group(1))), None
-        while expression != before:                                     # from the innermost brackets outwards
-            before = expression
-            expression = NOT_PRINTED.sub("true", CHECK_CALL.sub("true", expression))
-            expression = OTHER_CALL.sub(lambda call: next((a.strip() for a in call.group(1).split(",") if UNTRUSTED.search(a)), "''"),
-                                        expression)
-            expression = re.sub(r"\(([^()|&]*)\)", r"\1", expression)
-        if UNTRUSTED.search(expression):
-            return True
-    return False
+    """Whether a ${{ }} in `text` prints something an outsider wrote."""
+    return any(UNTRUSTED.search(_printed(BASE_REF.sub("''", m.group(1)))) for m in EXPRESSION.finditer(text))
 
 
 def _run_block_lines(lines: list[str]) -> set[int]:
@@ -116,6 +118,20 @@ def _starts_on(text: str, *events: str) -> bool:
     return bool(re.search(rf"^\s*(-\s*)?({names})\s*(:|$)|^on\s*:[^\n]*\b({names})\b", text, re.M))
 
 
+# A pull request's code, as a ref to check out.
+PR_CODE = r"github\.(event\.pull_request\.(head\.(sha|ref)|merge_commit_sha)|head_ref|event\.workflow_run\.head_(sha|branch))"
+REF_INPUT = re.compile(r"^\s*(?:-\s+)?ref\s*:\s*['\"]?\$\{\{(.*?)\}\}")
+# Conditions that keep a fork's code out: the unprivileged event, or a head in this very repository.
+NO_FORK = re.compile(r"event_name\s*==\s*'pull_request'|full_name\s*==\s*github\.repository\b|github\.repository\s*==\s*[\w.]*full_name")
+
+
+def _checks_out_pr(line: str) -> bool:
+    """Whether a ref: input takes the PR's code from behind a condition (a && head.sha || github.sha) or from format()."""
+    m = REF_INPUT.match(line)
+    return bool(m and not NO_FORK.search(m.group(1))
+                and (re.search(PR_CODE, _printed(m.group(1))) or re.search(r"\bformat\(\s*'refs/pull/", m.group(1))))
+
+
 @rule("ACR-GHA-001", "Privileged workflow checks out untrusted PR code", Severity.CRITICAL, "ci-cd", GHA,
       fix="Use pull_request for builds. pull_request_target, issue_comment and workflow_run run with secrets and a write "
           "token: never check out or run the PR's head there, or split the job and pass only data between them.",
@@ -125,11 +141,12 @@ def prt_checkout(path, text, lines):
         return
     # The PR's code is reachable as its head (sha, ref, head_ref), its test merge commit (merge_commit_sha holds the
     # PR's changes merged into the base), refs/pull/N/head or /merge, or the fork itself through checkout's repository:.
-    pat = re.compile(r"ref\s*:\s*['\"]?(\$\{\{\s*github\.(event\.pull_request\.(head\.(sha|ref)|merge_commit_sha)|head_ref"
-                     r"|event\.workflow_run\.head_(sha|branch))|refs/pull/\$\{\{)"
+    pat = re.compile(r"ref\s*:\s*['\"]?(\$\{\{\s*" + PR_CODE + r"(?!\s*[=!]=)|refs/pull/\$\{\{)"
                      r"|repository\s*:\s*['\"]?\$\{\{\s*github\.event\.(pull_request\.head\.repo\.full_name"
                      r"|workflow_run\.head_repository\.full_name)")
-    found = list(line_matches(prt_checkout.info, path, lines, pat))
+    info = prt_checkout.info
+    found = [make(info, path, i) for i, line in enumerate(lines, start=1)
+             if not line.lstrip().startswith("#") and not ignored(line, info.rule_id) and (pat.search(line) or _checks_out_pr(line))]
     refs = {f.line for f in found if "repository" not in lines[f.line - 1].split(":", 1)[0]}
     # One checkout that names both the fork and its head is one finding, at the ref.
     yield from (f for f in found if f.line in refs or not refs & set(range(f.line - 4, f.line + 5)))
