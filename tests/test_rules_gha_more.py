@@ -1,4 +1,5 @@
 """GitHub Actions rules added in 0.12."""
+import time
 import unittest
 
 from agentic_code_review.rules.base import run_rules
@@ -69,6 +70,12 @@ class ExpressionsThatPrintUntrustedText(unittest.TestCase):
                            "github.head_ref == 'main' && 'prod' || 'dev'", "github.head_ref && 'pr' || 'push'", "!github.head_ref",
                            "github.event.pull_request.base.ref", "'github.event.issue.title'"):
             self.assertEqual(self.found(expression), [], expression)
+
+    def test_an_expression_thousands_of_characters_long(self):
+        start = time.perf_counter()
+        self.assertEqual(len(self.found("(" * 9000 + "github.head_ref" + ")" * 9000)), 1)
+        self.found("github." + "a." * 9000)
+        self.assertLess(time.perf_counter() - start, 1)
 
 
 class WhereAScriptEnds(unittest.TestCase):

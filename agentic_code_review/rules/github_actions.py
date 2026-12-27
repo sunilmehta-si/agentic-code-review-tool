@@ -37,7 +37,9 @@ ENV_FILE_WRITE = re.compile(r"(?:>>?|\btee\s(?:\s*-\S+\s)*)\s*\"?(?:\$\{?(?:GITH
 
 def _printed(expression: str) -> str:
     """The part of an expression that can end up in its value: github.event.issue.title == 'x' is only true or false;
-    toJSON() of the title, or the title after a condition, is the title."""
+    toJSON() of the title, or the title after a condition, is the title. One too long to be written by hand is taken whole."""
+    if len(expression) > 1000 or "github." not in expression:
+        return expression
     expression, before = re.sub(r"'(?:[^']|'')*'", "''", expression), None
     while expression != before:                                         # from the innermost brackets outwards
         before = expression
@@ -297,7 +299,7 @@ def workflow_oidc(path, text, lines):
 def _job_uses(lines: list[str], line: int, indent: int) -> str:
     """What the job that holds `line` calls. Its `uses:` is a sibling key: the same indentation, above or below, before a
     line further left ends the job."""
-    for span in (range(line - 2, -1, -1), range(line, len(lines))):
+    for span in (range(line - 2, max(-1, line - 300), -1), range(line, min(len(lines), line + 300))):
         for j in span:
             if not lines[j].strip() or lines[j].lstrip().startswith("#"):
                 continue
