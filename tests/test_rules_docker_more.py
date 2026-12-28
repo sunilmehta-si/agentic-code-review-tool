@@ -149,6 +149,14 @@ class PackagesAsTheShellReadsThem(unittest.TestCase):
         from agentic_code_review.rules.base import run_rules
         return [f.detail for f in run_rules("Dockerfile", f"FROM node:22.1\nRUN {cmd}\nUSER 10001\n", DF) if f.rule_id == "ACR-DOCKER-012"]
 
+    def test_pips_own_options_before_install(self):
+        for cmd in ("pip --no-cache-dir install flask", "pip3 -q --timeout 100 install --user flask",
+                    "python3 -m pip --cache-dir=/tmp/c --proxy http://p:3128 install flask"):
+            self.assertEqual(self.details(cmd), ["'flask' has no version."], cmd)
+        for cmd in ("pip --no-cache-dir install flask==3.1.2", "pip --no-cache-dir install -r requirements.txt",
+                    "pip --version && npm install", "pip --no-cache-dir download flask", "pip --quiet list | grep install flask"):
+            self.assertEqual(self.details(cmd), [], cmd)
+
     def test_npms_global_flag_may_follow_the_package(self):
         for cmd in ("npm install pnpm -g", "npm i pnpm --global", "npm install --loglevel error pnpm -g && node -v"):
             self.assertEqual(self.details(cmd), ["'pnpm' has no version."], cmd)

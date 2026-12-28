@@ -8,7 +8,7 @@ import yaml
 
 from ..models import Severity
 from .base import ignored, line_matches, make, rule
-from .dockerfile import REMOTE_SCRIPT, VERIFICATION_OFF
+from .dockerfile import PIP_INSTALL, REMOTE_SCRIPT, VERIFICATION_OFF
 from .secrets import public_url
 
 GHA = ["github-actions"]
@@ -502,7 +502,7 @@ def env_file_injection(path, text, lines):
 
 
 MOVING_GIT_INSTALL = re.compile(
-    r"\bpip3?\s+install\b[^\n]*\bgit\+(https?|ssh)://(?![^\s]*@[0-9a-f]{40}\b)[^\s]+"
+    PIP_INSTALL + r"[^\n]*\bgit\+(https?|ssh)://(?![^\s]*@[0-9a-f]{40}\b)[^\s]+"
     r"|\buv\s+pip\s+install\b[^\n]*\bgit\+(https?|ssh)://(?![^\s]*@[0-9a-f]{40}\b)[^\s]+"
     r"|\bnpm\s+(install|i|add)\b[^\n]*\s(github:|git\+https?://|https?://github\.com/)(?![^\s]*#[0-9a-f]{40}\b)[^\s]+"
     r"|\bgo\s+install\s+[^\s]+@(latest|main|master|HEAD)\b"
