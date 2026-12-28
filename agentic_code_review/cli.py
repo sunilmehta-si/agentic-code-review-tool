@@ -304,7 +304,7 @@ def _report_unusable(root: Path, path: str) -> None:
     if places := baseline_mod.unusable(root, path):
         one = len(places) == 1
         print(f"acr: {path}: skipped entr{'y' if one else 'ies'} {', '.join(map(str, places))}, which ha{'s' if one else 've'} "
-              f"no usable fingerprint; {'it suppresses' if one else 'they suppress'} nothing.", file=sys.stderr)
+              f"no usable fingerprint or count; {'it suppresses' if one else 'they suppress'} nothing.", file=sys.stderr)
 
 
 def _cmd_baseline(args: argparse.Namespace) -> int:
@@ -330,11 +330,17 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
         gone = baseline_mod.stale(root, result, path)
         for e in gone:
             print(f"acr: stale baseline entry {e.get('rule', '?')} in {e.get('path', '?')} (no longer found)")
+        fewer = baseline_mod.lowered(root, result, path)
+        for e in fewer:
+            print(f"acr: stale baseline entry {e.get('rule', '?')} in {e.get('path', '?')} (found {e['left']} "
+                  f"time{'' if e['left'] == 1 else 's'}, {e['count']} listed)")
+        gone += fewer
         print(f"acr: {len(gone)} stale of {len(baseline_mod.entries(root, path))} baseline entries in {path}.")
         return 1 if gone else 0
     if args.prune:
-        removed, kept = baseline_mod.prune(root, result, path)
-        print(f"acr: removed {removed} stale entr{'y' if removed == 1 else 'ies'}; {kept} remain in {path}.")
+        removed, fewer, kept = baseline_mod.prune(root, result, path)
+        also = f" and lowered the count of {fewer}" if fewer else ""
+        print(f"acr: removed {removed} stale entr{'y' if removed == 1 else 'ies'}{also}; {kept} remain in {path}.")
         return 0
     n = baseline_mod.write(root, result, path)
     print(f"acr: wrote {n} known finding(s) to {path}. Commit it; future reviews fail only on new findings.")

@@ -1,5 +1,6 @@
 import io
 import json
+import subprocess
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
@@ -50,12 +51,79 @@ class BaselineTests(unittest.TestCase):
                     code, out = run(self.root, "review", "--all")
                     self.assertEqual([f["line"] for f in json.loads(out)["findings"]], [2])       # only what no entry lists
                     self.assertEqual(run(self.root, "baseline", "--check")[0], 0)
-                said = "acr: .acr-baseline.json: skipped entry 1, which has no usable fingerprint; it suppresses nothing.\n"
+                said = "acr: .acr-baseline.json: skipped entry 1, which has no usable fingerprint or count; it suppresses nothing.\n"
                 self.assertEqual(err.getvalue(), said * 2)
         for findings in (None, 5, {"fingerprint": good[0]["fingerprint"]}):                       # not a list of entries
             path.write_text(json.dumps({"version": 1, "findings": findings}))
             self.assertEqual(len(json.loads(run(self.root, "review", "--all")[1])["findings"]), 2)
             self.assertIn("0 stale of 0", run(self.root, "baseline", "--check")[1])
+
+
+class CopiesOfOneLine(unittest.TestCase):
+    """Two lines with the same text in a file have the same fingerprint, so an entry says how many it stands for."""
+    LINE = "os.system(cmd)\n"
+
+    def repo(self, body):
+        root = git_repo({"a.py": body})
+        run(root, "baseline")
+        return root
+
+    def stage(self, root):
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
+
+    def lines(self, root, *args):
+        self.stage(root)
+        return [f["line"] for f in json.loads(run(root, "review", *args)[1])["findings"]]
+
+    def test_a_second_copy_of_an_accepted_line_is_new(self):
+        root = self.repo("x = 1\n" + self.LINE)
+        self.stage(root)
+        subprocess.run(["git", "commit", "-qm", "baseline"], cwd=root, check=True, capture_output=True)
+        (root / "a.py").write_text("x = 1\n" + self.LINE + "y = 2\n" + self.LINE)
+        self.assertEqual(self.lines(root, "--all"), [4])
+        self.assertEqual(self.lines(root, "--staged"), [4])           # a diff shows only the new copy
+        (root / "a.py").write_text(self.LINE + "x = 1\n" + "y = 2\n")
+        self.assertEqual(self.lines(root, "--staged"), [])            # the one copy, moved
+        (root / "a.py").write_text("def f():\n    " + self.LINE + "    y = 2\n    " + self.LINE)
+        self.assertEqual(self.lines(root, "--staged"), [4])           # both on changed lines, one of them listed
+
+    def test_every_copy_that_was_there_is_accepted(self):
+        root = self.repo(self.LINE + "x = 1\n" + self.LINE)
+        self.assertEqual(self.lines(root, "--all"), [])
+        self.assertEqual(run(root, "baseline", "--check")[0], 0)
+
+    def test_a_baseline_written_before_copies_were_counted_covers_them_all(self):
+        root = self.repo(self.LINE + "x = 1\n" + self.LINE)
+        path = root / ".acr-baseline.json"
+        doc = json.loads(path.read_text())
+        for e in doc["findings"]:
+            del e["count"]
+        path.write_text(json.dumps(doc))
+        self.assertEqual(self.lines(root, "--all"), [])
+        self.assertEqual(run(root, "baseline", "--check")[0], 0)
+        run(root, "baseline", "--prune")
+        self.assertEqual(json.loads(path.read_text()), doc)
+
+    def test_a_fixed_copy_is_stale_and_pruned(self):
+        root = self.repo(self.LINE + "x = 1\n" + self.LINE)
+        (root / "a.py").write_text(self.LINE)
+        code, out = run(root, "baseline", "--check")
+        self.assertEqual((code, "1 stale of 1" in out, "found 1 time, 2 listed" in out), (1, True, True), out)
+        self.assertIn("removed 0 stale entries and lowered the count of 1; 1 remain", run(root, "baseline", "--prune")[1])
+        self.assertEqual(run(root, "baseline", "--check")[0], 0)
+        (root / "a.py").write_text(self.LINE + "x = 1\n" + self.LINE)
+        self.assertEqual(self.lines(root, "--all"), [3])
+
+    def test_a_count_that_is_not_a_number_of_copies_suppresses_nothing(self):
+        root = self.repo(self.LINE)
+        path = root / ".acr-baseline.json"
+        for count in (0, -1, "2", 1.5, True, None):
+            doc = json.loads(path.read_text())
+            doc["findings"][0]["count"] = count
+            path.write_text(json.dumps(doc))
+            with self.subTest(count=count), redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(self.lines(root, "--all"), [1])
+                self.assertIn("skipped entry 1", err.getvalue())
 
 
 class FingerprintTests(unittest.TestCase):

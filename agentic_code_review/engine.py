@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import fnmatch
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,6 +40,7 @@ class ReviewResult:
     ai_error: str = ""
     ai_usage: dict = field(default_factory=dict)
     baselined: int = 0
+    occurrences: dict[str, int] = field(default_factory=dict)   # fingerprint -> lines of the whole file it was found on
     skipped: list[str] = field(default_factory=list)   # binary, oversized or unreadable files
     below_floor: int = 0                                # findings dropped by --min-severity
     ai_unverified: int = 0                              # findings over --ai-max-findings, not sent to the model
@@ -230,10 +232,14 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
         if f.rule_id == "ACR-INTERNAL" and f.path in files:
             f.line = min(files[f.path].added_lines, default=1)
 
-    # Keep only findings on lines this change touches (every line counts in full mode).
-    kept = [f for f in findings if f.path in files and files[f.path].touches(f.line, f.end_line)]
-    for f in kept:
+    findings = [f for f in findings if f.path in files]
+    for f in findings:
         lines = file_lines.get(f.path) or []
         f.fingerprint = fingerprint(f.rule_id, f.path, lines[f.line - 1] if 0 < f.line <= len(lines) else "")
+    # Counted before the change is considered: whether a line is one copy more than the baseline lists shows only here.
+    occurrences = Counter(fp for fp, _ in {(f.fingerprint, f.line) for f in findings})
+
+    # Keep only findings on lines this change touches (every line counts in full mode).
+    kept = [f for f in findings if files[f.path].touches(f.line, f.end_line)]
     return ReviewResult(findings=dedupe(kept), files=files, file_kinds=file_kinds, scanners_run=ran, scanners_missing=missing, scanners_failed=failed, timings=timings,
-                        skipped=skipped, file_lines=file_lines)
+                        skipped=skipped, file_lines=file_lines, occurrences=dict(occurrences))
