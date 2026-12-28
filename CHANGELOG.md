@@ -170,6 +170,19 @@ about, and containers that share a name are no longer merged, so a baseline made
   line. `ACR-MCP-002` finds a credential among a server's arguments, `ACR-MCP-003` counts `~/`, `/home/` and `/root`
   as broad, and `ACR-SKILL-004` reads `allowed-tools` written with spaces.
 
+#### Review round of 28 December
+
+- **A baseline counts the copies of a line.** Lines with the same text in one file share a fingerprint, so once one
+  `privileged: true` was accepted, every later copy in that file was hidden. Entries now have a `count`, and one copy
+  more is a new finding. A baseline written before covers every copy until `acr baseline` is run again.
+- `acr baseline --check` and `--prune` refuse a file that is not a baseline with exit 2; `--check` passed on one cut
+  short by a merge. A review names such a file, and skips one bad entry instead of dropping all the others.
+- `Dockerfile-dev`, `Dockerfile_custom` and `Containerfile-gpu` are reviewed as Dockerfiles.
+- `pip --no-cache-dir install` is read like `pip install` (`ACR-DOCKER-012`, `ACR-GHA-016`), and a template's
+  `${{ NAME }}` is a variable, not a package. `ACR-APP-021` counts the timeout `urlopen` takes as its third argument.
+- Masking before text goes to a model, and `ACR-SEC-002`: a long run of `token.token.` took seconds.
+- `scripts/check_secrets.py` finds a credential under a name in quotes (`"password": "..."`).
+
 ## [0.12.0] - 2026-12-15
 
 23 new rules and five widened ones, 128 to 151. The Kubernetes rules now cover every control of the Pod Security
