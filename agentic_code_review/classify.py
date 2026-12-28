@@ -19,7 +19,7 @@ def kinds(path: str, text: str) -> set[str]:
     p = Path(path)
     name, lower = p.name, path.lower()
     out: set[str] = set()
-    if DOCKERFILE.fullmatch(name) and p.suffix != ".dockerignore":
+    if DOCKERFILE.fullmatch(name) and p.suffix != ".dockerignore" or DOCKERFILE_VARIANT.fullmatch(name) and p.suffix not in OTHER_EXT:
         out.add("dockerfile")
     if lower.startswith(".github/workflows/") and p.suffix in (".yml", ".yaml"):
         out.add("github-actions")
@@ -109,6 +109,9 @@ def _imports_ai(text: str) -> bool:
 
 # Dockerfile.gpu, api.Dockerfile, ...; docker build also takes a plain dockerfile (dockerfile.py is something else)
 DOCKERFILE = re.compile(r"(Dockerfile|Containerfile)(\..+)?|dockerfile|.+\.[Dd]ockerfile")
+# Dockerfile-dev, Dockerfile_py3.12: any ending but one that names another format (Dockerfile_lint.py, Dockerfile-notes.md)
+DOCKERFILE_VARIANT = re.compile(r"(Dockerfile|Containerfile)[-_].+")
+OTHER_EXT = {*APP_EXT, ".dockerignore", ".md", ".rst", ".txt", ".html", ".json", ".yml", ".yaml", ".toml", ".sh", ".bash"}
 COMPOSE = re.compile(r"(docker-)?compose(\.[\w.-]+)?\.ya?ml")  # compose.yaml, docker-compose.prod.yml, ...
 # Files that pin exact dependency versions: what a CVE or a compromised release is checked against.
 LOCKFILES = {"uv.lock", "poetry.lock", "pipfile.lock", "pdm.lock", "package-lock.json", "npm-shrinkwrap.json"}
