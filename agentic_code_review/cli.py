@@ -242,8 +242,9 @@ def _cmd_review(args: argparse.Namespace) -> int:
                     includes=tuple(args.include) or tuple(cfg.include), custom_rules=tuple(cfg.custom_rules),
                     diff_text=diff_text)
     from . import baseline as baseline_mod
-    baseline_mod.apply(Path(args.root).resolve(), result,
-                       baseline_mod.load(Path(args.root).resolve(), args.baseline or cfg.baseline or baseline_mod.DEFAULT_PATH))
+    root, baseline = Path(args.root).resolve(), args.baseline or cfg.baseline or baseline_mod.DEFAULT_PATH
+    _report_unusable(root, baseline)
+    baseline_mod.apply(root, result, baseline_mod.load(root, baseline))
     if args.timings:
         for name, secs in sorted(result.timings.items(), key=lambda kv: -kv[1]):
             print(f"acr: {name:<24} {secs * 1000:8.0f} ms", file=sys.stderr)
@@ -298,6 +299,14 @@ def _cmd_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def _report_unusable(root: Path, path: str) -> None:
+    from . import baseline as baseline_mod
+    if places := baseline_mod.unusable(root, path):
+        one = len(places) == 1
+        print(f"acr: {path}: skipped entr{'y' if one else 'ies'} {', '.join(map(str, places))}, which ha{'s' if one else 've'} "
+              f"no usable fingerprint; {'it suppresses' if one else 'they suppress'} nothing.", file=sys.stderr)
+
+
 def _cmd_baseline(args: argparse.Namespace) -> int:
     from . import baseline as baseline_mod
     from .config import ConfigError, load
@@ -312,6 +321,8 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
                     disable=tuple(cfg.disable), severity_overrides=cfg.severity, includes=tuple(cfg.include),
                     custom_rules=tuple(cfg.custom_rules))
     path = args.output or cfg.baseline or baseline_mod.DEFAULT_PATH
+    if args.check or args.prune:
+        _report_unusable(root, path)
     if (args.check or args.prune) and (left := len(baseline_mod.unchecked(root, result, path))):
         print(f"acr: {left} entr{'y' if left == 1 else 'ies'} not checked: the scanner that reported "
               f"{'it' if left == 1 else 'them'} did not run.")

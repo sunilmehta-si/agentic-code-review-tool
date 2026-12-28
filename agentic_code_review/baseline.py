@@ -35,8 +35,8 @@ def write(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> int:
     return len(entries)
 
 
-def entries(root: Path, path: str = DEFAULT_PATH) -> list[dict]:
-    """The baseline's entries as written (fingerprint, rule, path); [] if missing or unreadable."""
+def _listed(root: Path, path: str) -> list:
+    """What stands under "findings" in the file, of whatever type each item is; [] if missing or unreadable."""
     p = root / path
     if not p.is_file():
         return []
@@ -44,7 +44,21 @@ def entries(root: Path, path: str = DEFAULT_PATH) -> list[dict]:
         found = json.loads(p.read_text()).get("findings", [])
     except (ValueError, AttributeError):
         return []
-    return [e for e in found if isinstance(e, dict) and "fingerprint" in e]
+    return found if isinstance(found, list) else []
+
+
+def _usable(entry: object) -> bool:
+    return isinstance(entry, dict) and isinstance(entry.get("fingerprint"), str)
+
+
+def entries(root: Path, path: str = DEFAULT_PATH) -> list[dict]:
+    """The baseline's entries as written (fingerprint, rule, path); [] if missing or unreadable."""
+    return [e for e in _listed(root, path) if _usable(e)]
+
+
+def unusable(root: Path, path: str = DEFAULT_PATH) -> list[int]:
+    """The places, from 1, of entries that name no finding (a merge or an edit by hand went wrong). They are skipped."""
+    return [i for i, e in enumerate(_listed(root, path), start=1) if not _usable(e)]
 
 
 def _unmatched(root: Path, result: ReviewResult, path: str) -> tuple[list[dict], list[dict]]:
@@ -82,13 +96,7 @@ def prune(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> tuple[i
 
 
 def load(root: Path, path: str = DEFAULT_PATH) -> set[str]:
-    p = root / path
-    if not p.is_file():
-        return set()
-    try:
-        return {e["fingerprint"] for e in json.loads(p.read_text()).get("findings", [])}
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return set()
+    return {e["fingerprint"] for e in entries(root, path)}
 
 
 def apply(root: Path, result: ReviewResult, known: set[str]) -> int:

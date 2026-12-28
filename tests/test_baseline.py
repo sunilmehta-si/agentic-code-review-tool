@@ -1,7 +1,7 @@
 import io
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 from agentic_code_review.cli import main
 from tests.helpers import git_repo
@@ -36,6 +36,26 @@ class BaselineTests(unittest.TestCase):
         (self.root / ".acr-baseline.json").write_text("{not json")
         code, out = run(self.root, "review", "--all")
         self.assertEqual(len(json.loads(out)["findings"]), 1)
+
+
+    def test_a_bad_entry_is_named_and_the_others_still_count(self):
+        path = self.root / ".acr-baseline.json"
+        run(self.root, "baseline")
+        good = json.loads(path.read_text())["findings"]
+        for bad in ({"rule": "ACR-APP-002", "path": "app.py"}, "ACR-APP-002", None, {"fingerprint": ["a"]}, {"fingerprint": 7}):
+            with self.subTest(bad=bad):
+                path.write_text(json.dumps({"version": 1, "findings": [bad, *good]}))
+                (self.root / "app.py").write_text("subprocess.run(cmd, shell=True)\nos.system(user_cmd)\n")
+                with redirect_stderr(io.StringIO()) as err:
+                    code, out = run(self.root, "review", "--all")
+                    self.assertEqual([f["line"] for f in json.loads(out)["findings"]], [2])       # only what no entry lists
+                    self.assertEqual(run(self.root, "baseline", "--check")[0], 0)
+                said = "acr: .acr-baseline.json: skipped entry 1, which has no usable fingerprint; it suppresses nothing.\n"
+                self.assertEqual(err.getvalue(), said * 2)
+        for findings in (None, 5, {"fingerprint": good[0]["fingerprint"]}):                       # not a list of entries
+            path.write_text(json.dumps({"version": 1, "findings": findings}))
+            self.assertEqual(len(json.loads(run(self.root, "review", "--all")[1])["findings"]), 2)
+            self.assertIn("0 stale of 0", run(self.root, "baseline", "--check")[1])
 
 
 class FingerprintTests(unittest.TestCase):
