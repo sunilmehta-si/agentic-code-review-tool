@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import codecs
 import fnmatch
+import hashlib
 import re
 import subprocess
 import sys
@@ -39,12 +40,27 @@ RULES: list[tuple[str, re.Pattern[str]]] = [
             # What comes before the word is not needed, and what follows it is bounded: each start would otherwise read
             # to the end of a long line without a space again.
             r"(?i)(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[a-z0-9_.-]{0,80}"
-            r"\s*[:=]\s*['\"]([^'\"\s]{12,})['\"]"
+            # the name may be in quotes: "password": in JSON, config["password"] = in Python
+            r"['\"]?\]?\s*[:=]\s*['\"]([^'\"\s]{12,})['\"]"
         ),
     ),
 ]
 
 PLACEHOLDER = re.compile(r"(?i)(example|changeme|placeholder|dummy|your[_-]|<[^>]+>|\$\{|\$\(|x{4,}|\*{4,}|redacted)")
+
+# Made-up values in tests and in the demo that were committed before quoted names were read, so --history reads them in
+# every run and a marker cannot be added to them. Each is one exact line of one file, named by the line's SHA-256.
+# A new sample does not belong here: build it by concatenation in the test, or mark its line.
+ALLOWED_LINES = {
+    ("examples/insecure-app/.mcp.json", "bc301aa98de3da42ed50cd45a84a6ffb3f0d976febdbc77e4f241c64f661d606"),
+    ("tests/test_rules_core.py", "1c0f7d5ac51a816aa81619cf17843bdb441bc4c0a4d2d56554efb3ca6acef8bb"),
+    ("tests/test_rules_core.py", "25c934584f246304c4543468ee6aa900c7f069be865c7d3105617156c64aa255"),
+    ("tests/test_rules_core.py", "f00d0d001fc79e2a08e8d5ec71428e13566896543324fa8fa834f330ee365b89"),
+    ("tests/test_rules_core.py", "f849113d63337c6d88c847b8e1f5eb240402107d0dfc6a9e230bd45a141efc53"),
+    ("tests/test_rules_k8s_more.py", "fbf90570fcebf45872389ecafc219c482a9c249a50d391d93d3497802c2c2c57"),
+    ("tests/test_rules_mcp_more.py", "338379f6ed1e3f40010ab58e4aa4b2e186db205b81dd7059abdff872ec635b04"),
+    ("tests/test_rules_mcp_more.py", "9dc01eaea0547a5878742250a2bb39040541b99c28f28f0e9a0eb006e33d8ef4"),
+}
 
 FORBIDDEN_FILES = [
     ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "id_rsa*", "id_ed25519*",
@@ -73,6 +89,10 @@ def scan_line(line: str) -> list[str]:
         if any(name != "hardcoded-credential" or not PLACEHOLDER.search(m.group(1)) for m in pattern.finditer(line)):
             hits.append(name)
     return hits
+
+
+def allowed_line(path: str, line: str) -> bool:
+    return (path, hashlib.sha256(line.rstrip("\r\n").encode()).hexdigest()) in ALLOWED_LINES
 
 
 def forbidden_name(path: str) -> bool:
@@ -119,7 +139,8 @@ def scan_added(diff: str, label: str = "") -> list[Finding]:
     findings = []
     for path, line in added_lines(diff):
         for rule in scan_line(line):
-            findings.append(Finding(rule, f"{label}{path}", line))
+            if not allowed_line(path, line):
+                findings.append(Finding(rule, f"{label}{path}", line))
     return findings
 
 
@@ -142,7 +163,7 @@ def run_all() -> list[Finding]:
         try:
             with open(path, encoding="utf-8", errors="replace") as handle:
                 for number, line in enumerate(handle, 1):
-                    findings += [Finding(r, f"{path}:{number}", line) for r in scan_line(line)]
+                    findings += [Finding(r, f"{path}:{number}", line) for r in scan_line(line) if not allowed_line(path, line)]
         except (IsADirectoryError, FileNotFoundError):
             continue
     return findings

@@ -126,7 +126,9 @@ custom_rules:
 or an unknown key stops the review with a message naming the rule.
 
 **Adopting on an existing codebase:** run `acr baseline` once and commit `.acr-baseline.json`. Known findings are suppressed,
-matched by rule and line *content* so they survive code moving around, and only new problems fail pull requests.
+matched by rule and line *content* so they survive code moving around, and only new problems fail pull requests. An entry
+counts the lines it stands for, so one more copy of a known line is new; a baseline written before entries had a `count`
+covers every copy until `acr baseline` is run again.
 `acr baseline --check` fails when baselined findings have since been fixed, and `acr baseline --prune` removes those
 entries without accepting anything new, so the baseline only ever shrinks.
 

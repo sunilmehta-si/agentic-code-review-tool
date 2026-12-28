@@ -120,6 +120,13 @@ class AiImportDetectionTests(unittest.TestCase):
             self.assertIn("dockerfile", kinds(path, ""), path)
         self.assertNotIn("dockerfile", kinds("Dockerfile.dockerignore", ""))
 
+    def test_a_dockerfile_with_a_hyphen_or_an_underscore_in_its_name(self):
+        for path in ("Dockerfile-dev", "docker/Dockerfile_custom", "Dockerfile-py3.12", "Dockerfile-8+", "Containerfile-gpu"):
+            self.assertIn("dockerfile", kinds(path, ""), path)
+        for path in ("Dockerfile-dev.dockerignore", "Dockerfile_lint.py", "Dockerfile-notes.md", "Dockerfile-schema.json",
+                     "Dockerfile-lint.sh", "Dockerfiles", "Dockerfile-", "dockerfile_parser"):
+            self.assertNotIn("dockerfile", kinds(path, ""), path)
+
 
 class StagedModeTests(unittest.TestCase):
     def test_only_staged_content_is_reviewed(self):

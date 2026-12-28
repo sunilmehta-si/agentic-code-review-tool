@@ -242,8 +242,9 @@ def _cmd_review(args: argparse.Namespace) -> int:
                     includes=tuple(args.include) or tuple(cfg.include), custom_rules=tuple(cfg.custom_rules),
                     diff_text=diff_text)
     from . import baseline as baseline_mod
-    baseline_mod.apply(Path(args.root).resolve(), result,
-                       baseline_mod.load(Path(args.root).resolve(), args.baseline or cfg.baseline or baseline_mod.DEFAULT_PATH))
+    root, baseline = Path(args.root).resolve(), args.baseline or cfg.baseline or baseline_mod.DEFAULT_PATH
+    _report_unusable(root, baseline)
+    baseline_mod.apply(root, result, baseline_mod.load(root, baseline))
     if args.timings:
         for name, secs in sorted(result.timings.items(), key=lambda kv: -kv[1]):
             print(f"acr: {name:<24} {secs * 1000:8.0f} ms", file=sys.stderr)
@@ -298,6 +299,16 @@ def _cmd_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def _report_unusable(root: Path, path: str) -> None:
+    from . import baseline as baseline_mod
+    if wrong := baseline_mod.problem(root, path):
+        print(f"acr: {path}: not a baseline, so it suppresses nothing: {wrong}.", file=sys.stderr)
+    if places := baseline_mod.unusable(root, path):
+        one = len(places) == 1
+        print(f"acr: {path}: skipped entr{'y' if one else 'ies'} {', '.join(map(str, places))}, which ha{'s' if one else 've'} "
+              f"no usable fingerprint or count; {'it suppresses' if one else 'they suppress'} nothing.", file=sys.stderr)
+
+
 def _cmd_baseline(args: argparse.Namespace) -> int:
     from . import baseline as baseline_mod
     from .config import ConfigError, load
@@ -312,6 +323,10 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
                     disable=tuple(cfg.disable), severity_overrides=cfg.severity, includes=tuple(cfg.include),
                     custom_rules=tuple(cfg.custom_rules))
     path = args.output or cfg.baseline or baseline_mod.DEFAULT_PATH
+    if args.check or args.prune:
+        _report_unusable(root, path)
+        if baseline_mod.problem(root, path):
+            return 2
     if (args.check or args.prune) and (left := len(baseline_mod.unchecked(root, result, path))):
         print(f"acr: {left} entr{'y' if left == 1 else 'ies'} not checked: the scanner that reported "
               f"{'it' if left == 1 else 'them'} did not run.")
@@ -319,11 +334,17 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
         gone = baseline_mod.stale(root, result, path)
         for e in gone:
             print(f"acr: stale baseline entry {e.get('rule', '?')} in {e.get('path', '?')} (no longer found)")
+        fewer = baseline_mod.lowered(root, result, path)
+        for e in fewer:
+            print(f"acr: stale baseline entry {e.get('rule', '?')} in {e.get('path', '?')} (found {e['left']} "
+                  f"time{'' if e['left'] == 1 else 's'}, {e['count']} listed)")
+        gone += fewer
         print(f"acr: {len(gone)} stale of {len(baseline_mod.entries(root, path))} baseline entries in {path}.")
         return 1 if gone else 0
     if args.prune:
-        removed, kept = baseline_mod.prune(root, result, path)
-        print(f"acr: removed {removed} stale entr{'y' if removed == 1 else 'ies'}; {kept} remain in {path}.")
+        removed, fewer, kept = baseline_mod.prune(root, result, path)
+        also = f" and lowered the count of {fewer}" if fewer else ""
+        print(f"acr: removed {removed} stale entr{'y' if removed == 1 else 'ies'}{also}; {kept} remain in {path}.")
         return 0
     n = baseline_mod.write(root, result, path)
     print(f"acr: wrote {n} known finding(s) to {path}. Commit it; future reviews fail only on new findings.")

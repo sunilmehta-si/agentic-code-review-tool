@@ -1,9 +1,11 @@
+import hashlib
 import os
 import subprocess
 import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.helpers import git_repo
 
@@ -96,11 +98,34 @@ class LinesThatHoldACredential(unittest.TestCase):
         self.assertEqual(check_secrets.scan_line(line), ["hardcoded-credential"])
         self.assertEqual(check_secrets.scan_line(line.replace("Zx81kQ0pLm42", "your-key-here")), [])
 
+    def test_a_name_in_quotes(self):
+        value = "Zx81kQ0p" + "Lm42"
+        for name in ('"password":', "'api_key':", '"db.token" :', 'config["secret"] ='):       # JSON, a dict, a subscript
+            self.assertEqual(check_secrets.scan_line(f'{name} "{value}"'), ["hardcoded-credential"], name)
+            self.assertEqual(check_secrets.scan_line(f'{name} "your-key-here"'), [], name)
+        self.assertEqual(check_secrets.scan_line(f'"password", "{value}"'), [])                # a list of words
+
     def test_a_long_line_takes_no_time_to_speak_of(self):
         for word in ("a", "a.b-", "token"):                 # a minified bundle, an SVG path, a word list
             started = time.monotonic()
             self.assertEqual(check_secrets.scan_line(word * (60000 // len(word))), [])
             self.assertLess(time.monotonic() - started, 3, word)
+
+
+class LinesAlreadyInTheHistory(InARepository):
+    """A test's sample that is already committed cannot be given the marker: it is listed by its file and its hash."""
+
+    def test_only_that_very_line_in_that_very_file_is_let_through(self):
+        line = '"pass' + 'word": "' + "Zx81kQ0p" + 'Lm42",'
+        listed = {("a.json", hashlib.sha256(line.encode()).hexdigest())}
+        self.repo({"a.json": f"{line}\n", "b.json": f"{line}\n"})
+        with mock.patch.object(check_secrets, "ALLOWED_LINES", listed):
+            self.assertEqual([f.where for f in check_secrets.run_all()], ["b.json:1"])
+            self.assertEqual([f.where for f in check_secrets.run_staged()], ["b.json"])
+            Path("a.json").write_text(f"{line}\n{line.replace('42', '43')}\n {line}\n")
+            self.assertEqual([f.where for f in check_secrets.run_all()], ["a.json:2", "a.json:3", "b.json:1"])
+            self.commit()
+            self.assertEqual(self.found(check_secrets.run_history()), [("hardcoded-credential", "b.json")])
 
 
 class FilesThatMustNotBeCommitted(InARepository):

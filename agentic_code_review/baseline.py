@@ -2,6 +2,8 @@
 
 A fingerprint is the rule, the file and the normalised text of the flagged line (not its number),
 so a known finding stays suppressed when code above it moves, and reappears if the line changes.
+Lines with the same text in one file share a fingerprint, so an entry also counts them: one copy more is a new finding.
+An entry without a count comes from a version that did not write one, and covers every copy as it did then.
 """
 from __future__ import annotations
 
@@ -29,22 +31,52 @@ def fingerprint(root: Path, f: Finding) -> str:
 
 def write(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> int:
     entries = sorted({(fingerprint(root, f), f.rule_id, f.path) for f in result.findings})
+    copies = result.occurrences
     doc = {"version": 1, "note": "Findings accepted as existing debt. Regenerate with `acr baseline`.",
-           "findings": [{"fingerprint": fp, "rule": rule, "path": p} for fp, rule, p in entries]}
+           "findings": [{"fingerprint": fp, "rule": rule, "path": p, "count": copies.get(fp, 1)} for fp, rule, p in entries]}
     (root / path).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     return len(entries)
 
 
-def entries(root: Path, path: str = DEFAULT_PATH) -> list[dict]:
-    """The baseline's entries as written (fingerprint, rule, path); [] if missing or unreadable."""
+def _read(root: Path, path: str) -> tuple[list, str]:
+    """What stands under "findings" in the file, of whatever type each item is, and what is wrong with the file, if
+    anything is. A missing file is an empty baseline."""
     p = root / path
     if not p.is_file():
-        return []
+        return [], ""
     try:
-        found = json.loads(p.read_text()).get("findings", [])
-    except (ValueError, AttributeError):
-        return []
-    return [e for e in found if isinstance(e, dict) and "fingerprint" in e]
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except ValueError as exc:                              # text that is not UTF-8, too
+        return [], f"not JSON ({exc})"
+    except RecursionError:
+        return [], "nested too deeply"
+    found = doc.get("findings", []) if isinstance(doc, dict) else None
+    return (found, "") if isinstance(found, list) else ([], 'no list of "findings" in it')
+
+
+def _listed(root: Path, path: str) -> list:
+    return _read(root, path)[0]
+
+
+def problem(root: Path, path: str = DEFAULT_PATH) -> str:
+    """Why the file cannot be read as a baseline, or "". Such a file suppresses nothing."""
+    return _read(root, path)[1]
+
+
+def _usable(entry: object) -> bool:
+    if not isinstance(entry, dict) or not isinstance(entry.get("fingerprint"), str):
+        return False
+    return "count" not in entry or type(entry["count"]) is int and entry["count"] > 0
+
+
+def entries(root: Path, path: str = DEFAULT_PATH) -> list[dict]:
+    """The baseline's entries as written (fingerprint, rule, path, count); [] if missing or unreadable."""
+    return [e for e in _listed(root, path) if _usable(e)]
+
+
+def unusable(root: Path, path: str = DEFAULT_PATH) -> list[int]:
+    """The places, from 1, of entries that cannot be read (a merge or an edit by hand went wrong). They are skipped."""
+    return [i for i, e in enumerate(_listed(root, path), start=1) if not _usable(e)]
 
 
 def _unmatched(root: Path, result: ReviewResult, path: str) -> tuple[list[dict], list[dict]]:
@@ -65,38 +97,61 @@ def stale(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> list[di
     return _unmatched(root, result, path)[0]
 
 
+def lowered(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> list[dict]:
+    """Entries that count more copies of their line than are left, each with the number `left`. One without a count
+    stands for any number."""
+    current = {fingerprint(root, f) for f in result.findings}
+    return [{**e, "left": left} for e in entries(root, path)
+            if e["fingerprint"] in current and (left := result.occurrences.get(e["fingerprint"], 0)) < e.get("count", 0)]
+
+
 def unchecked(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> list[dict]:
     """Entries of a scanner that did not run, so neither confirmed nor stale."""
     return _unmatched(root, result, path)[1]
 
 
-def prune(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> tuple[int, int]:
-    """Drop stale entries and keep the rest exactly; never adds new findings. Returns (removed, kept)."""
+def prune(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> tuple[int, int, int]:
+    """Drop stale entries, lower the count of those with fewer copies left and keep the rest exactly; never adds new
+    findings. Returns (removed, lowered, kept)."""
     gone = {e["fingerprint"] for e in stale(root, result, path)}
-    keep = [e for e in entries(root, path) if e["fingerprint"] not in gone]
+    fewer = {e["fingerprint"]: e["left"] for e in lowered(root, result, path)}
+    keep = [{**e, "count": min(e["count"], fewer[e["fingerprint"]])} if e["fingerprint"] in fewer and "count" in e else e
+            for e in entries(root, path) if e["fingerprint"] not in gone]
     p = root / path
     doc = json.loads(p.read_text()) if p.is_file() else {"version": 1}
     doc["findings"] = keep
     p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    return len(gone), len(keep)
+    return len(gone), len(fewer), len(keep)
 
 
-def load(root: Path, path: str = DEFAULT_PATH) -> set[str]:
-    p = root / path
-    if not p.is_file():
-        return set()
-    try:
-        return {e["fingerprint"] for e in json.loads(p.read_text()).get("findings", [])}
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return set()
+def load(root: Path, path: str = DEFAULT_PATH) -> dict[str, int | None]:
+    """The accepted fingerprints, each with the number of lines it stands for (None: as many as there are)."""
+    known: dict[str, int | None] = {}
+    for e in entries(root, path):                          # the same entry twice, from a merge, is still one
+        fp, count = e["fingerprint"], e.get("count")
+        known[fp] = None if count is None or known.get(fp, 0) is None else max(count, known.get(fp, 0))
+    return known
 
 
-def apply(root: Path, result: ReviewResult, known: set[str]) -> int:
-    """Remove baselined findings from the result; return how many were suppressed."""
+def apply(root: Path, result: ReviewResult, known: dict[str, int | None]) -> int:
+    """Remove baselined findings from the result; return how many were suppressed. When the file has more copies of a
+    line than the baseline lists, that many are reported, from the end of the file: which copy is the older one cannot be
+    told from the text, and a review of a change has only the changed lines among its findings."""
     if not known:
         return 0
-    keep = [f for f in result.findings if fingerprint(root, f) not in known]
-    removed = len(result.findings) - len(keep)
-    result.findings = keep
-    result.baselined = removed
-    return removed
+    new: dict[str, int] = {}
+    for fp, count in known.items():
+        if count is not None:
+            new[fp] = max(0, result.occurrences.get(fp, 0) - count)
+    drop = set()
+    for f in sorted(result.findings, key=lambda f: -f.line):
+        fp = fingerprint(root, f)
+        if fp not in known:
+            continue
+        if new.get(fp, 0) > 0:
+            new[fp] -= 1
+        else:
+            drop.add(id(f))
+    result.findings = [f for f in result.findings if id(f) not in drop]
+    result.baselined = len(drop)
+    return len(drop)

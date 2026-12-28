@@ -398,6 +398,15 @@ class RequestsThatAreNotTheLibrary(unittest.TestCase):
         self.assertEqual(self.found("requests = rows()\nurllib.request.urlopen(url)\n"), [2])
 
 
+    def test_urlopen_takes_the_timeout_as_its_third_argument(self):
+        for call in ("urllib.request.urlopen(req, None, 10)", 'urlopen("http://a/b?c=1,2", data, timeout_s)',
+                     "urlopen(\n    build(url, 'x'),  # a, b\n    None,\n    5.0,\n)"):
+            self.assertEqual(self.found(f"r = {call}\n"), [], call)
+        for call in ("urlopen(req, data)", "urlopen(Request(url, data, headers))", "urlopen(url, None, context=ctx)",
+                     "urlopen(url, None, None)", 'urlopen("http://a/b?c=1,2,3")', "requests.get(url, params, 5)"):
+            self.assertEqual(self.found(f"r = {call}\n"), [1], call)          # requests takes no timeout by position
+
+
 class ExtractAll(unittest.TestCase):
     def test_pandas_extracts_matches_not_files(self):
         found = lambda src: [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-022"]  # noqa: E731

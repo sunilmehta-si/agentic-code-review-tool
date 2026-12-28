@@ -976,6 +976,7 @@ class MovingGitInstallRule(unittest.TestCase):
         head = "permissions: {}\njobs:\n  a:\n    steps:\n      - run: |\n"
         for cmd in ("pip install git+https://github.com/org/tool@main",
                     "pip install git+https://github.com/org/tool",
+                    "pip --no-cache-dir --timeout 60 install git+https://github.com/org/tool@main",
                     "uv pip install git+ssh://git@github.com/org/tool.git@dev",
                     "npm install github:org/tool#main",
                     "npm i https://github.com/org/tool",
@@ -987,6 +988,7 @@ class MovingGitInstallRule(unittest.TestCase):
         gha = {"github-actions"}
         head = "permissions: {}\njobs:\n  a:\n    steps:\n      - run: |\n"
         for cmd in ("pip install git+https://github.com/org/tool@" + "a" * 40,
+                    "pip --no-cache-dir install git+https://github.com/org/tool@" + "a" * 40,
                     "npm install github:org/tool#" + "b" * 40,
                     "go install github.com/org/tool/cmd/tool@v1.4.2",
                     "cargo install --git https://github.com/org/tool --rev 0123abcd",

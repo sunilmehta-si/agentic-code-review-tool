@@ -26,17 +26,29 @@ PROVIDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 # A key written as ghp_xxxxxxxx... in a .env.example or a README shows what one looks like.
 SHOWN_FORM = re.compile(r"x{8,}", re.I)
-# The name's length is bounded: every dot and hyphen starts a new word, so on a long run of them (SVG path data, a list of
-# versions) an unbounded name is scanned to the end of the line again from each one.
-_ASSIGNED = (
-    r"(?i)\b([a-z0-9_.-]{0,80}(password|passwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)[a-z0-9_.-]{0,80})"
-    # the name may be a quoted key ("password": in JSON, os.environ["API_KEY"] =), annotated (password: str = in Python and
-    # TypeScript) or assigned with := (Go) or => (Ruby, PHP)
-    r"['\"]?\]?\s*(?::=|=>|:\s*[a-z][\w.\[\]| ]{0,40}=|[:=])\s*")
-GENERIC = re.compile(_ASSIGNED + r"['\"]([^'\"`\s]{8,})['\"]")
+# The name may be a quoted key ("password": in JSON, os.environ["API_KEY"] =), annotated (password: str = in Python and
+# TypeScript) or assigned with := (Go) or => (Ruby, PHP).
+_ASSIGN = r"['\"]?\]?\s*(?::=|=>|:\s*[a-z][\w.\[\]| ]{0,40}=|[:=])\s*"
+
+
+def _assigned(value: str) -> re.Pattern[str]:
+    """A quoted value of these characters, assigned to a name with a secret's word in it.
+
+    The name's length is bounded: every dot and hyphen starts a new word, so on a long run of them (SVG path data, a list
+    of versions) an unbounded name is scanned to the end of the line again from each one. The word may stand at any place
+    in the name, and each is tried against the rest of the pattern, which is slow where a name repeats it ("token.token."):
+    the two lookaheads first pass over a start whose name is too long (80 characters, the longest word, 80 more) or has no
+    such value after it."""
+    return re.compile(
+        r"(?i)\b(?![a-z0-9_.-]{174})(?=[a-z0-9_.-]+" + _ASSIGN + rf"['\"]{value}{{8,}}['\"])"
+        r"([a-z0-9_.-]{0,80}(password|passwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)[a-z0-9_.-]{0,80})"
+        + _ASSIGN + rf"['\"]({value}{{8,}})['\"]")
+
+
+GENERIC = _assigned(r"[^'\"`\s]")
 # What the AI layer masks: a value with a backtick is most often a code span in prose, not worth a finding, but it can be a
 # password, and then it must not be sent.
-GENERIC_TO_MASK = re.compile(_ASSIGNED + r"['\"]([^'\"\s]{8,})['\"]")
+GENERIC_TO_MASK = _assigned(r"[^'\"\s]")
 # Plural "tokens" names are settings, not credentials: max_tokens, http_tokens = "required", tokens_per_minute. A name
 # that ends in name, ref, key-name, path, flag and the like holds where a secret lives, not the secret: a
 # secret_name set to aws-creds, an initialPasswordSecretName naming a Kubernetes Secret, a TokenKey naming a key in it,
