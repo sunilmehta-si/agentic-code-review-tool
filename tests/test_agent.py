@@ -410,10 +410,10 @@ class RedactedValuesTests(unittest.TestCase):
 
     def test_a_name_that_repeats_its_word_takes_no_time_to_speak_of(self):
         from agentic_code_review.agent.redact import redact
-        line = "token." * 100_000
-        start = time.monotonic()
-        self.assertEqual(redact(line), line)
-        self.assertLess(time.monotonic() - start, 3)                                    # was over 7 seconds
+        for line in ("token." * 100_000, '"' + "token." * 20_000, '"token"' + " " * 60_000):     # were over 7 seconds
+            start = time.monotonic()
+            self.assertEqual(redact(line), line)
+            self.assertLess(time.monotonic() - start, 3)
         value = "Gr3atest" + "#Pass99"                                                  # the longest name that is read
         self.assertNotIn(value, redact("x" * 80 + "client_secret" + "y" * 80 + f' = "{value}"'))
 

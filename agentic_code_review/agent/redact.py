@@ -16,8 +16,11 @@ PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 PEM_BODY = re.compile(r"""[+-]?\s*["']?(?:([A-Za-z0-9+/=]*)|[A-Za-z-]+:.*?)(?:\\n)?["']?[,;+\\]?\s*""")
 
 # GENERIC_TO_MASK reads `password = "..."`; this is the same name as a quoted key, in JSON, a dict or `config["password"] = "..."`.
-QUOTED_NAME = re.compile(r"""(?i)(['"][a-z0-9_.-]*(password|passwd|secret|token|api[_-]?key|access[_-]?key)[a-z0-9_.-]*['"]\s*\]?"""
-                         r"""\s*[:=]\s*)['"]([^'"\s]{8,})['"]""")
+# That a value follows is looked at first: each "token" in a long name would otherwise be tried with all of what follows it.
+_AFTER_NAME = r"""['"]\s*(?:\]\s*)?[:=]\s*"""
+QUOTED_NAME = re.compile(r"""(?i)(['"](?=[a-z0-9_.-]+""" + _AFTER_NAME + r"""['"][^'"\s]{8,}['"])"""
+                         r"""[a-z0-9_.-]*(password|passwd|secret|token|api[_-]?key|access[_-]?key)[a-z0-9_.-]*""" + _AFTER_NAME
+                         + r""")['"]([^'"\s]{8,})['"]""")
 # Values that are plainly not a secret. Stricter than the rules' PLACEHOLDER, which leaves out any value with "test" or
 # "sample" somewhere in it: there a miss is a finding not reported, here it is a password sent to the model provider.
 NOT_A_VALUE = re.compile(r"(?i)\$\{[^}]*\}|\$\([^)]*\)|\$\w+|\{\{.*\}\}|<[^>]*>|%\(?\w+\)?s?|change-?me|placeholder|your[_-][a-z_-]+|x{4,}|\*{4,}")
