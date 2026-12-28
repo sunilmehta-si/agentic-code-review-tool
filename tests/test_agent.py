@@ -1,5 +1,6 @@
 """AI-layer tests. A scripted fake model stands in for Claude/OpenAI, so no network or API key is needed."""
 import json
+import time
 import unittest
 from types import SimpleNamespace as NS
 
@@ -405,6 +406,16 @@ class RedactedValuesTests(unittest.TestCase):
             self.assertNotIn(value, redact(line % value), line)
         for line in ('{"pass' + 'word": "${DB_PASSWORD}"}', 'tok' + 'en = "<your-token>"', '"sec' + 'ret": "changeme"'):
             self.assertEqual(redact(line), line)  # a reference or a placeholder tells the reviewer there is no secret here
+
+
+    def test_a_name_that_repeats_its_word_takes_no_time_to_speak_of(self):
+        from agentic_code_review.agent.redact import redact
+        line = "token." * 100_000
+        start = time.monotonic()
+        self.assertEqual(redact(line), line)
+        self.assertLess(time.monotonic() - start, 3)                                    # was over 7 seconds
+        value = "Gr3atest" + "#Pass99"                                                  # the longest name that is read
+        self.assertNotIn(value, redact("x" * 80 + "client_secret" + "y" * 80 + f' = "{value}"'))
 
 
 class UnquotedValuesTests(unittest.TestCase):
