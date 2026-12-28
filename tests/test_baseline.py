@@ -35,9 +35,26 @@ class BaselineTests(unittest.TestCase):
 
     def test_corrupt_baseline_is_ignored_safely(self):
         (self.root / ".acr-baseline.json").write_text("{not json")
-        code, out = run(self.root, "review", "--all")
+        with redirect_stderr(io.StringIO()):
+            code, out = run(self.root, "review", "--all")
         self.assertEqual(len(json.loads(out)["findings"]), 1)
 
+
+    def test_a_file_that_is_no_baseline_is_said_to_be_none(self):
+        # --check found "0 stale of 0" in it and passed, and a review reported everything again without a word of why
+        path = self.root / ".acr-baseline.json"
+        for text in ('{"findings": [', "[]", '{"findings": "x"}', "\xff"):
+            path.write_bytes(text.encode("latin-1"))
+            with self.subTest(text=text), redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(len(json.loads(run(self.root, "review", "--all")[1])["findings"]), 1)
+                self.assertIn("acr: .acr-baseline.json: not a baseline", err.getvalue())
+                self.assertEqual([run(self.root, "baseline", mode)[0] for mode in ("--check", "--prune")], [2, 2])
+                self.assertEqual(path.read_bytes(), text.encode("latin-1"))
+        path.unlink()
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(run(self.root, "baseline", "--check")[0], 0)
+            run(self.root, "review", "--all")
+        self.assertEqual(err.getvalue(), "")
 
     def test_a_bad_entry_is_named_and_the_others_still_count(self):
         path = self.root / ".acr-baseline.json"
@@ -55,8 +72,9 @@ class BaselineTests(unittest.TestCase):
                 self.assertEqual(err.getvalue(), said * 2)
         for findings in (None, 5, {"fingerprint": good[0]["fingerprint"]}):                       # not a list of entries
             path.write_text(json.dumps({"version": 1, "findings": findings}))
-            self.assertEqual(len(json.loads(run(self.root, "review", "--all")[1])["findings"]), 2)
-            self.assertIn("0 stale of 0", run(self.root, "baseline", "--check")[1])
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(len(json.loads(run(self.root, "review", "--all")[1])["findings"]), 2)
+                self.assertEqual(run(self.root, "baseline", "--check")[0], 2)
 
 
 class CopiesOfOneLine(unittest.TestCase):

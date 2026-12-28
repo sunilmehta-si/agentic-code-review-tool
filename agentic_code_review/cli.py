@@ -301,6 +301,8 @@ def _cmd_review(args: argparse.Namespace) -> int:
 
 def _report_unusable(root: Path, path: str) -> None:
     from . import baseline as baseline_mod
+    if wrong := baseline_mod.problem(root, path):
+        print(f"acr: {path}: not a baseline, so it suppresses nothing: {wrong}.", file=sys.stderr)
     if places := baseline_mod.unusable(root, path):
         one = len(places) == 1
         print(f"acr: {path}: skipped entr{'y' if one else 'ies'} {', '.join(map(str, places))}, which ha{'s' if one else 've'} "
@@ -323,6 +325,8 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
     path = args.output or cfg.baseline or baseline_mod.DEFAULT_PATH
     if args.check or args.prune:
         _report_unusable(root, path)
+        if baseline_mod.problem(root, path):
+            return 2
     if (args.check or args.prune) and (left := len(baseline_mod.unchecked(root, result, path))):
         print(f"acr: {left} entr{'y' if left == 1 else 'ies'} not checked: the scanner that reported "
               f"{'it' if left == 1 else 'them'} did not run.")

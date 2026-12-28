@@ -38,16 +38,29 @@ def write(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> int:
     return len(entries)
 
 
-def _listed(root: Path, path: str) -> list:
-    """What stands under "findings" in the file, of whatever type each item is; [] if missing or unreadable."""
+def _read(root: Path, path: str) -> tuple[list, str]:
+    """What stands under "findings" in the file, of whatever type each item is, and what is wrong with the file, if
+    anything is. A missing file is an empty baseline."""
     p = root / path
     if not p.is_file():
-        return []
+        return [], ""
     try:
-        found = json.loads(p.read_text()).get("findings", [])
-    except (ValueError, AttributeError):
-        return []
-    return found if isinstance(found, list) else []
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except ValueError as exc:                              # text that is not UTF-8, too
+        return [], f"not JSON ({exc})"
+    except RecursionError:
+        return [], "nested too deeply"
+    found = doc.get("findings", []) if isinstance(doc, dict) else None
+    return (found, "") if isinstance(found, list) else ([], 'no list of "findings" in it')
+
+
+def _listed(root: Path, path: str) -> list:
+    return _read(root, path)[0]
+
+
+def problem(root: Path, path: str = DEFAULT_PATH) -> str:
+    """Why the file cannot be read as a baseline, or "". Such a file suppresses nothing."""
+    return _read(root, path)[1]
 
 
 def _usable(entry: object) -> bool:
