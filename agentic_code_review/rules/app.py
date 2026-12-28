@@ -697,8 +697,15 @@ def py_http_no_timeout(path, text, lines):
         and not re.search(r"^\s*(?:import\s[^\n]*|from\s[^\n]*\bimport\s[^\n]*)\brequests\b", text, re.M)
     spans = [m.start() for m in call.finditer(text)
              if not (dict_ and m.group(1)) and not re.search(r"\btimeout\s*=", _bracketed(text, m.start(), "("))
+             and not (m.group().endswith("urlopen(") and _third_is_timeout(_own_arguments(text, m.start())))
              and not _within(strings, m.start())]
     yield from _report_spans(py_http_no_timeout.info, path, text, lines, spans, "")
+
+
+def _third_is_timeout(call: str) -> bool:
+    """urlopen(url, data, timeout) takes it by position too; None there waits forever, as does leaving it out."""
+    args = call.partition("(")[2].rstrip().removesuffix(")").split(",")
+    return len(args) > 2 and not re.match(r"\s*(?:$|\*|None\s*$|\w+\s*=(?!=))", args[2])
 
 
 @rule("ACR-APP-022", "Archive extracted without a path filter (zip slip)", Severity.MEDIUM, "app-security", PY,
