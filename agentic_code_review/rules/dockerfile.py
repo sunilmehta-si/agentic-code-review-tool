@@ -345,6 +345,9 @@ PIP_INSTALL = r"\bpip3?(?:\s+-[^\s&|;]+(?:\s+(?!install\b)[^\s&|;-][^\s&|;]*)?){
 UNPINNED_INSTALL = re.compile(
     rf"{PIP_INSTALL}(?P<pip>{ARGUMENTS})|\bnpm\s+(install|i|add)\b(?P<npm>{ARGUMENTS})|\bgo\s+install\s+(?P<go>\S+@(latest|main|master))")
 
+# What a template fills in, spaces and all: ${{ MLFLOW_INSTALL }}, {{ version }}. A variable, as "$PKGS" is.
+TEMPLATE_FIELD = re.compile(r"\$?\{\{[^{}]*\}\}")
+
 
 def _words(arguments: str) -> list[str]:
     """The words of a command as the shell splits them, "torch >= 2.0" being one, without redirections (> /dev/null 2>&1)."""
@@ -366,7 +369,7 @@ def unpinned_install(path, text, lines):
     info = unpinned_install.info
     for line_no, end, cmd in _run_blocks(lines):
         loose_all = []
-        for m in UNPINNED_INSTALL.finditer(cmd):
+        for m in UNPINNED_INSTALL.finditer(TEMPLATE_FIELD.sub("${...}", cmd)):
             if m.group("go"):
                 loose_all.append(f"'{m.group('go')}' moves with the branch")
                 continue

@@ -157,6 +157,12 @@ class PackagesAsTheShellReadsThem(unittest.TestCase):
                     "pip --version && npm install", "pip --no-cache-dir download flask", "pip --quiet list | grep install flask"):
             self.assertEqual(self.details(cmd), [], cmd)
 
+    def test_a_template_placeholder_is_a_variable(self):
+        for cmd in ("pip install ${{ MLFLOW_INSTALL }}", "pip install {{ packages | join(' ') }}", "pip install flask=={{ version }}",
+                    "npm install -g pnpm@{{ pnpm_version }}"):
+            self.assertEqual(self.details(cmd), [], cmd)
+        self.assertEqual(self.details("pip install ${{ EXTRA }} flask"), ["'flask' has no version."])
+
     def test_npms_global_flag_may_follow_the_package(self):
         for cmd in ("npm install pnpm -g", "npm i pnpm --global", "npm install --loglevel error pnpm -g && node -v"):
             self.assertEqual(self.details(cmd), ["'pnpm' has no version."], cmd)
