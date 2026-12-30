@@ -288,13 +288,18 @@ MOVING_REF = re.compile(r"(refs/heads/.+|main|master|HEAD|develop|trunk)")
       fix="Pin git modules with ?ref=<tag-or-sha> and registry modules with version = \"x.y.z\".")
 def module_pin(path, text, lines):
     info = module_pin.info
-    code, _heredoc = _code(lines)
+    code, heredoc = _code(lines)
     for start, end, header in _blocks(lines):
         if not header.startswith("module"):
             continue
-        # Without comments, where an earlier source or a version is often left behind; and the argument named source,
-        # not an input of the module whose name ends in it (event_source).
-        block = "\n".join(code[start - 1:end])
+        # Without comments, where an earlier source or a version is often left behind; and the module's own arguments: not an
+        # input whose name ends in source (event_source), nor a version inside a map given to it (an EKS add-on's).
+        own, depth = [], 0
+        for n in range(start, end + 1):
+            if n not in heredoc:
+                own += [code[n - 1]] if depth <= 1 else []
+                depth += _balance(code[n - 1])
+        block = "\n".join(own)
         src = re.search(r'(?<![\w-])source\s*=\s*"([^"]+)"', block)
         if not src or src.group(1).startswith(("./", "../")):
             continue

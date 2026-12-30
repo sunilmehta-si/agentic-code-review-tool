@@ -185,6 +185,23 @@ class ModulePins(unittest.TestCase):
         self.assertEqual(self.module('  # source = "terraform-aws-modules/vpc/aws"\n  source = "../modules/vpc"\n'), [])
 
 
+class ModuleArguments(unittest.TestCase):
+    HEAD = 'module "eks" {\n  source = "terraform-aws-modules/eks/aws"\n'
+
+    def found(self, body):
+        return [f.line for f in run_rules("m.tf", self.HEAD + body + "}\n", {"terraform"}) if f.rule_id == "ACR-TF-006"]
+
+    def test_a_version_inside_an_input_does_not_pin_the_module(self):
+        addons = '  cluster_addons = {\n    vpc-cni = {\n      version = "v1.18.1"\n    }\n  }\n'
+        self.assertEqual(self.found(addons), [1])
+        self.assertEqual(self.found("  user_data = <<EOT\nversion = 3\nEOT\n"), [1])
+
+    def test_the_modules_own_version_does(self):
+        addons = '  cluster_addons = {\n    vpc-cni = { version = "v1.18.1" }\n  }\n'
+        self.assertEqual(self.found(addons + '  version = "20.8.5"\n'), [])
+        self.assertEqual(self.found('  version = "20.8.5"\n' + addons), [])
+
+
 class OpenIngress(unittest.TestCase):
     def rule(self, cidr, ports="    from_port = 22\n    to_port   = 22\n", protocol='"tcp"'):
         return ('resource "aws_security_group" "x" {\n  ingress {\n' + ports + f"    protocol = {protocol}\n    {cidr}\n" + "  }\n}\n")
