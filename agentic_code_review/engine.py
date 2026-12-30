@@ -155,8 +155,9 @@ def dedupe(findings: list[Finding]) -> list[Finding]:
         seen_exact.add(exact)
         twin = next((g for g in out if g.path == f.path and g.line == f.line and g.category == f.category and g.tool != f.tool), None)
         if twin is not None:
-            if f.tool not in twin.detail:
-                twin.detail = (twin.detail + f" Also reported by {f.tool} ({f.rule_id}).").strip()
+            credit = f"Also reported by {f.tool} ({f.rule_id})."
+            if credit not in twin.detail:            # each rule: trivy names several CVEs on the one line of a package
+                twin.detail = f"{twin.detail} {credit}".strip()
             continue
         out.append(f)
     return sorted(out, key=order)

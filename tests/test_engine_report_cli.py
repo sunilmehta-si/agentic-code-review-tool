@@ -34,6 +34,13 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(sorted(f.rule_id for f in merged), ["ACR-SEC-001", "ACR-SEC-002"])
         self.assertIn("gitleaks", merged[0].detail)
 
+    def test_dedupe_names_every_rule_it_merged(self):
+        ours = Finding("ACR-DEP-005", "a git ref", Severity.CRITICAL, "requirements.txt", 3, "acr", "dependency", detail="trivy cannot tell.")
+        cves = [Finding(f"trivy:CVE-2026-{n}", "a hole", Severity.HIGH, "requirements.txt", 3, "trivy", "dependency") for n in (1, 12)]
+        merged = dedupe([*cves, ours])
+        self.assertEqual([f.rule_id for f in merged], ["ACR-DEP-005"])
+        self.assertEqual(merged[0].detail, "trivy cannot tell. Also reported by trivy (trivy:CVE-2026-1). Also reported by trivy (trivy:CVE-2026-12).")
+
 
 class ParallelScannerTests(unittest.TestCase):
     def test_scanners_run_concurrently_and_merge_in_order(self):
