@@ -537,6 +537,48 @@ class RangeContentTests(unittest.TestCase):
         self.assertEqual(self.found()[0], [("svc/app.py", 2), ("svc/old.py", 2)])
 
 
+class SymbolicLinkTests(unittest.TestCase):
+    """git keeps a link as the path it leads to, so what it leads to is not the link's text."""
+
+    def setUp(self):
+        import subprocess
+
+        from tests.helpers import git_repo
+        self.root = git_repo({"app.py": "import os\nos.system(cmd)\n"})
+        self.stage = lambda: subprocess.run(["git", "-C", str(self.root), "add", "."], check=True)
+
+    def found(self, **mode):
+        from agentic_code_review.engine import review
+        return [(f.path, f.line) for f in review(self.root, use_scanners=False, **mode).findings]
+
+    def test_a_linked_file_is_reported_once(self):
+        (self.root / "link.py").symlink_to("app.py")
+        self.assertEqual(self.found(), [])
+        self.stage()
+        self.assertEqual(self.found(full=True), [("app.py", 2)])
+
+    def test_the_first_line_of_the_target_is_not_the_links_change(self):
+        (self.root / "app.py").write_text("os.system(other)\n")
+        (self.root / "link.py").symlink_to("app.py")
+        self.stage()
+        for mode in ({}, {"staged": True}):
+            self.assertEqual(self.found(**mode), [("app.py", 1)], mode)
+
+    def test_a_new_link_does_not_hand_the_ai_reviewer_a_file_outside_the_repository(self):
+        import tempfile
+        from pathlib import Path
+
+        from agentic_code_review.agent.run import build_request
+        from agentic_code_review.engine import review
+        outside = Path(tempfile.mkdtemp(prefix="acr-outside-")) / "letter.txt"
+        outside.write_text("nobody else should read this\n")
+        (self.root / "notes.txt").symlink_to(outside)
+        (self.root / "new.py").write_text("x = 1\n")
+        request = build_request(review(self.root, use_scanners=False), self.root)
+        self.assertIn("+x = 1", request)
+        self.assertNotIn("nobody else", request)
+
+
 class OtherLineBreakTests(unittest.TestCase):
     """A line ends at a newline only: git, the diff parser and the rules must agree on every line's number."""
 

@@ -69,6 +69,12 @@ def _names(root: Path, *options: str) -> list[str]:
     return [unquote(name) for name in _git(root, "ls-files", *options).split("\n") if name]
 
 
+def _untracked(root: Path) -> list[str]:
+    """New files git does not know yet. Links are left out: git keeps a link's target path, not the text of what it points
+    to, which can be a file outside the repository."""
+    return [name for name in _names(root, "--others", "--exclude-standard") if not (root / name).is_symlink()]
+
+
 def in_work_tree(root: Path) -> bool:
     """Whether `root` is inside a git work tree. Asked of git itself, by exit status: its messages are translated and
     `git diff` outside a repository does not fail the way `git ls-files` does."""
@@ -154,7 +160,7 @@ def _changed_files(root: Path, base: str | None, head: str | None, staged: bool)
         return parse_unified_diff(_range_diff(root, base, head, LINES))
     files = parse_unified_diff(_git(root, *LINES, "HEAD"))
     # Untracked files count as fully added in workspace mode.
-    for path in _names(root, "--others", "--exclude-standard"):
+    for path in _untracked(root):
         p = root / path
         if p.is_file():
             files[path] = ChangedFile(path, set(range(1, _line_count(p) + 1)))
@@ -192,10 +198,11 @@ def _walk(root: Path) -> list[str]:
 
 
 def all_files(root: Path) -> dict[str, ChangedFile]:
-    """Full-repository mode: every tracked file, every line counts as changed. A directory that is not a git work
+    """Full-repository mode: every tracked file, every line counts as changed. A link is not a file of its own: what it
+    points to is reviewed under its own name if it is in the repository, and is not ours if it is not. A directory that is not a git work
     tree (an unpacked release, a source export) is walked instead."""
     out: dict[str, ChangedFile] = {}
-    names = _names(root) if in_work_tree(root) else _walk(root)
+    names = [n for n in _names(root) if not (root / n).is_symlink()] if in_work_tree(root) else _walk(root)
     for path in names:
         p = root / path
         if p.is_file():
@@ -218,7 +225,7 @@ def unified_text(root: Path, base: str | None, head: str | None, staged: bool = 
     if base:
         return _range_diff(root, base, head, (*DIFF, "-U3"))
     text = _git(root, *DIFF, "-U3", "HEAD")
-    for path in _names(root, "--others", "--exclude-standard"):
+    for path in _untracked(root):
         p = root / path
         try:
             body = p.read_text(errors="replace")

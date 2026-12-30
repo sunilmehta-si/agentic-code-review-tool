@@ -6,6 +6,7 @@ deterministic part first means every finding is reproducible and placed on an ex
 from __future__ import annotations
 
 import fnmatch
+import os
 import sys
 import time
 from collections import Counter
@@ -104,6 +105,8 @@ def _excluded(path: str, extra: tuple[str, ...]) -> bool:
 def _read(root: Path, path: str) -> str | None:
     p = root / path
     try:
+        if p.is_symlink():                       # as git shows it: a file of one line, the path it leads to
+            return os.readlink(p)
         if not p.is_file() or p.stat().st_size > MAX_BYTES:
             return None
         data = p.read_bytes()
