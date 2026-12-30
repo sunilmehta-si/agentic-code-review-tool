@@ -258,6 +258,34 @@ class DiffFileTests(unittest.TestCase):
         self.assertEqual(paths("--diff-file", str(root / "change.patch")), [("a.py", 2)])  # b.py is not in the patch
         self.assertEqual(paths("--diff-file", "-", stdin=patch), [("a.py", 2)])
 
+    def test_a_patch_with_nothing_to_review_in_it_is_refused(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+
+        from agentic_code_review.cli import main
+        from tests.helpers import git_repo
+        root = git_repo({"a.py": "x = 1\nos.system(cmd)\n"})
+
+        def run(data):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as said, \
+                    mock.patch("sys.stdin", io.TextIOWrapper(io.BytesIO(data))):
+                return main(["review", "--root", str(root), "--no-scanners", "--diff-file", "-"]), said.getvalue()
+        patch = "--- a/a.py\n+++ b/a.py\n@@ -1,0 +2 @@\n+os.system(cmd)\n"
+        self.assertEqual(run(patch.encode()), (1, ""))
+        for data in (b"<html>404 Not Found</html>\n", patch.encode("utf-16")):
+            code, said = run(data)
+            self.assertEqual(code, 2, data)
+            self.assertIn("not a unified diff", said)
+        code, said = run(patch.replace("b/a.py", "new/a.py").encode())       # diff -ru old new
+        self.assertEqual(code, 2)
+        self.assertIn("none of its files is under --root", said)
+        # Nothing changed, a change of mode, a file that is gone, and one missing file among others are still reviewed.
+        for data in ("", "\n", "diff --git a/a.py b/a.py\nold mode 100644\nnew mode 100755\n",
+                     "--- a/b.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"):
+            self.assertEqual(run(data.encode()), (0, ""), data)
+        self.assertEqual(run((patch.replace("a.py", "gone.py") + patch).encode()), (1, ""))
+
     def test_diff_file_conflicts_with_other_modes(self):
         import io
         from contextlib import redirect_stderr

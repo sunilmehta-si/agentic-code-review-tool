@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -201,6 +202,22 @@ def _drop_below(result: ReviewResult, floor: str | None) -> None:
         result.findings = kept
 
 
+# How a file's part of a diff begins, also one without changed lines (a new mode, a binary file).
+DIFF_HEADER = re.compile(r"^(diff |\+\+\+ |Index: |Binary files |Only in )", re.M)
+
+
+def _wrong_diff(text: str, root: Path) -> str:
+    """Why a patch gives nothing to review although it is not empty, or "". It would pass as a change without findings."""
+    from .diff import parse_unified_diff
+    if text.strip() and not DIFF_HEADER.search(text):
+        return "not a unified diff in UTF-8 (an error page, or a file PowerShell's > wrote as UTF-16?)."
+    changed = [path for path, file in parse_unified_diff(text).items() if file.added_lines]
+    if changed and not any(os.path.lexists(root / path) for path in changed):
+        return (f"none of its files is under --root {root}, e.g. {changed[0]}. Its paths must start at --root, and the "
+                "change must be applied there.")
+    return ""
+
+
 def _cmd_review(args: argparse.Namespace) -> int:
     from .config import ConfigError, check_scanners, load
     try:
@@ -226,6 +243,9 @@ def _cmd_review(args: argparse.Namespace) -> int:
             return 2
         data = sys.stdin.buffer.read() if args.diff_file == "-" else Path(args.diff_file).read_bytes()
         diff_text = data.decode("utf-8", errors="replace")  # not text mode: it turns a lone "\r" into a line end
+        if wrong := _wrong_diff(diff_text, Path(args.root)):
+            print(f"acr: --diff-file {args.diff_file}: {wrong}", file=sys.stderr)
+            return 2
     args.fail_on = args.fail_on or cfg.fail_on or "high"
     args.ai = None if args.ai == "none" else args.ai or cfg.ai
     only = set(cfg.scanners) if cfg.scanners is not None else None
