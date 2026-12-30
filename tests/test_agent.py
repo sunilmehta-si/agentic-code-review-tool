@@ -249,6 +249,13 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(sent[0]["category"], "app-security")
         self.assertIn("argument list", sent[0]["rule_fix"])
 
+    def test_a_byte_that_is_not_utf_8_does_not_keep_the_request_from_being_sent(self):
+        from agentic_code_review.agent.run import build_request
+        root = git_repo({"app.py": "x = 1\n"})
+        (root / "app.py").write_bytes(b"x = 1\nname = 'caf\xe9'\n")
+        request = build_request(review(root, use_scanners=False), root)
+        self.assertIn("+name = 'caf\ufffd'", request.encode("utf-8").decode())
+
 
 class MaxFindingsTests(unittest.TestCase):
     def test_only_the_most_severe_findings_are_sent(self):

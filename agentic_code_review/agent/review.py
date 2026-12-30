@@ -83,7 +83,8 @@ class AgentError(RuntimeError):
 
 
 def build_user_message(findings: list[dict], diff_text: str) -> str:
-    diff_text = redact(diff_text)
+    # git's output keeps a byte that is not UTF-8 as a lone surrogate, which no request to a model can carry.
+    diff_text = redact(diff_text.encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
     diff_text = diff_text if len(diff_text) <= MAX_DIFF_CHARS else diff_text[:MAX_DIFF_CHARS] + "\n... diff truncated ..."
     return ("Findings to verify (JSON):\n" + json.dumps(findings, indent=1) +
             "\n\nUnified diff of the pull request:\n<diff>\n" + diff_text + "\n</diff>")
