@@ -161,14 +161,21 @@ def _changed_files(root: Path, base: str | None, head: str | None, staged: bool)
     return files
 
 
-def staged_text(root: Path, path: str, max_bytes: int) -> str | None:
-    """A file's content as it will be committed (the index), which can differ from the working tree."""
+def staged_text(root: Path, path: str, max_bytes: int, commit: str = "") -> str | None:
+    """A file's content as it will be committed (the index), which can differ from the working tree; with `commit`, as it
+    is in that commit."""
     # ":./path" is relative to --root; a bare ":path" is relative to the top of the repository.
-    proc = subprocess.run(["git", "-C", str(root), "show", f":./{path}"], capture_output=True)
+    proc = subprocess.run(["git", "-C", str(root), "show", f"{commit}:./{path}"], capture_output=True)
     data = proc.stdout
     if proc.returncode != 0 or len(data) > max_bytes or b"\x00" in data[:4096]:
         return None
     return source_text(data)
+
+
+def differing(root: Path, commit: str) -> set[str]:
+    """The files whose content on disk is not the one in `commit`: another branch is checked out, or an edit is not
+    committed yet."""
+    return {name for name in _git(root, *DIFF[:-1], "--no-renames", "--name-only", "-z", commit, "--").split("\0") if name}
 
 
 def _walk(root: Path) -> list[str]:

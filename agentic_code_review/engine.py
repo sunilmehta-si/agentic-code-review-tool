@@ -6,6 +6,7 @@ deterministic part first means every finding is reproducible and placed on an ex
 from __future__ import annotations
 
 import fnmatch
+import sys
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -178,9 +179,18 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
     skipped: list[str] = []
     timings: dict[str, float] = {}
     started = time.perf_counter()
+    # A range's line numbers are those of its last commit, which need not be what is on disk.
+    commit = (head or "HEAD") if base and not (staged or full or diff_text is not None) else None
+    elsewhere = diff.differing(root, commit) & files.keys() if commit else set()
+    if elsewhere:
+        print(f"acr: {len(elsewhere)} changed file(s) are not on disk as they are in {commit}. The rules read {commit}; "
+              "scanners and the AI reviewer's tools read the disk.", file=sys.stderr)
     for path in sorted(files):
         # In staged mode rules read what will be committed, not unstaged edits in the working tree.
-        text = _unless_minified(diff.staged_text(root, path, MAX_BYTES)) if staged else _read(root, path)
+        if staged or path in elsewhere:
+            text = _unless_minified(diff.staged_text(root, path, MAX_BYTES, commit or ""))
+        else:
+            text = _read(root, path)
         if text is None:
             skipped.append(path)
             continue

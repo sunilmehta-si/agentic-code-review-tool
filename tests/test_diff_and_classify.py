@@ -497,6 +497,46 @@ class GitAttributesTests(unittest.TestCase):
         self.assertEqual([(f.path, f.line) for f in review(root, use_scanners=False).findings], [("app.py", 1)])
 
 
+class RangeContentTests(unittest.TestCase):
+    """--base reviews a range of commits: the text the rules read is the last commit's, as the line numbers are."""
+
+    def setUp(self):
+        import subprocess
+
+        from tests.helpers import git_repo
+        self.root = git_repo({"svc/README.md": "x\n", "svc/old.py": "x = 1\n"})
+        self.git = lambda *a: subprocess.run(["git", "-C", str(self.root), *a], check=True, capture_output=True)
+        self.git("branch", "-M", "main")
+        self.git("checkout", "-qb", "feature")
+        (self.root / "svc/app.py").write_text("import os\nos.system(cmd)\n")
+        (self.root / "svc/old.py").write_text("x = 1\nos.popen(cmd)\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "feature")
+
+    def found(self, root="", **mode):
+        import io
+        from contextlib import redirect_stderr
+
+        from agentic_code_review.engine import review
+        with redirect_stderr(io.StringIO()) as said:
+            result = review(self.root / root, base="main", use_scanners=False, **mode)
+        self.assertEqual(result.skipped, [])
+        return sorted((f.path, f.line) for f in result.findings), said.getvalue()
+
+    def test_a_branch_that_is_not_checked_out_is_reviewed(self):
+        self.git("checkout", "-q", "main")
+        self.assertEqual(self.found(head="feature")[0], [("svc/app.py", 2), ("svc/old.py", 2)])
+        found, said = self.found("svc", head="feature")
+        self.assertEqual(found, [("app.py", 2), ("old.py", 2)])
+        self.assertIn("2 changed file(s) are not on disk as they are in feature", said)
+
+    def test_an_edit_that_is_not_committed_does_not_move_the_lines(self):
+        self.assertEqual(self.found(), ([("svc/app.py", 2), ("svc/old.py", 2)], ""))
+        (self.root / "svc/app.py").write_text("import os\n\n\nos.system(cmd)\n")
+        (self.root / "svc/old.py").unlink()
+        self.assertEqual(self.found()[0], [("svc/app.py", 2), ("svc/old.py", 2)])
+
+
 class OtherLineBreakTests(unittest.TestCase):
     """A line ends at a newline only: git, the diff parser and the rules must agree on every line's number."""
 
