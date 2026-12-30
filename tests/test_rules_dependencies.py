@@ -94,6 +94,14 @@ class InsecurePackageSourceRule(unittest.TestCase):
         both = "--index-url http://localhost:3141/simple --extra-index-url http://pypi.corp/simple"
         self.assertEqual(self.details(both), ["//pypi.corp/simple"])
 
+    def test_a_requirement_that_is_a_plain_http_url(self):
+        for line in ("tools @ http://pkgs.corp/tools-1.0-py3-none-any.whl", "tools[cli, web]@http://pkgs.corp/tools-1.0.tar.gz --hash=sha256:ab",
+                     "http://pkgs.corp/tools-1.0.tar.gz", "-e git+http://pkgs.corp/tools.git@" + "a" * 40 + "#egg=tools"):
+            self.assertEqual(self.details(line)[0][:11], "//pkgs.corp", line)
+        for line in ("tools @ https://pkgs.corp/tools-1.0-py3-none-any.whl", "tools @ http://localhost:8080/tools-1.0.tar.gz",
+                     "flask==3.1.2  # docs at http://flask.corp/", "# tools @ http://pkgs.corp/tools-1.0.tar.gz"):
+            self.assertEqual(self.details(line), [], line)
+
     def test_trusting_this_machine_is_not_an_exemption(self):
         for host in ("localhost", "localhost:3141", "127.0.0.1", "[::1]:3141"):
             self.assertNotIn("ACR-DEP-002", ids("requirements.txt", f"--index-url http://localhost:3141/simple\n--trusted-host {host}\n", LOCK), host)
