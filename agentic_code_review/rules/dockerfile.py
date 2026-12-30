@@ -333,7 +333,11 @@ OPTIONS_WITH_VALUES = {"-r", "--requirement", "-e", "--editable", "-t", "--targe
                        "-i", "--index-url", "--extra-index-url", "-f", "--find-links", "--upgrade-strategy", "--python",
                        "--root-user-action", "--report", "--config-settings", "-C", "--global-option", "--timeout",
                        "--retries", "--proxy", "--cert", "--client-cert", "--exists-action", "--use-feature",
-                       "--registry", "--cache", "--loglevel", "--omit", "--include"}
+                       "--registry", "--cache", "--loglevel", "--omit", "--include",
+                       # uv pip install --help
+                       "--index-strategy", "--torch-backend", "--index", "--default-index", "--keyring-provider", "--resolution",
+                       "--prerelease", "--link-mode", "--exclude-newer", "--python-platform", "-p", "--override", "--overrides",
+                       "--build-constraint", "--build-constraints", "-b", "--extra", "--refresh-package"}
 
 
 NPM_SCOPED = re.compile(r"@[\w.-]+/[\w.-]+(@\S+)?")      # @scope/package, not a path
