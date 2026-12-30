@@ -39,6 +39,15 @@ class ServerRemoteCode(unittest.TestCase):
         self.assertEqual(self.lines('args: ["--trust-remote-code=true"]'), [5])
 
 
+    def test_compose_files_and_the_underscore_spelling(self):
+        for path, src, kinds in (("compose.yaml", "services:\n  llm:\n    image: vllm/vllm-openai:v0.12.0\n    command: --model org/m --trust-remote-code\n", {"compose"}),
+                                 ("compose.yaml", "services:\n  llm:\n    environment:\n      TRUST_REMOTE_CODE: \"true\"\n", {"compose"}),
+                                 ("serve.sh", "set -e\n\n\nvllm serve org/m --trust_remote_code\n", {"shell"})):
+            self.assertEqual([f.line for f in run_rules(path, src, kinds) if f.rule_id == "ACR-AI-012"], [4], src)
+        for flag in ("--trust_remote_code=false", "--trust_remote_codes", "--no-trust-remote-code"):
+            self.assertNotIn("ACR-AI-012", [f.rule_id for f in run_rules("serve.sh", f"vllm serve org/m {flag}\n", {"shell"})], flag)
+
+
 class PublicDemoLinks(unittest.TestCase):
     def found(self, src):
         return [(f.line, f.end_line, f.severity.label()) for f in run_rules("demo.py", src, {"app", "lang:python"})

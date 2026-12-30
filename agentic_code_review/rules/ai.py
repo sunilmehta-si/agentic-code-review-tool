@@ -250,13 +250,13 @@ def agent_permissions_off(path, text, lines):
 
 
 @rule("ACR-AI-012", "Model server started with remote code execution enabled (LLM03 Supply Chain)", Severity.HIGH,
-      "ai-security", ["kubernetes", "helm-template", "dockerfile", "shell", "github-actions"],
+      "ai-security", ["kubernetes", "helm-template", "dockerfile", "compose", "shell", "github-actions"],
       fix="Drop --trust-remote-code. If a model really needs custom code, vendor and review it, and pin the model with "
           "--revision <commit> so the code you reviewed is the code that runs.",
       references=[OWASP_LLM, "https://huggingface.co/docs/transformers/models#custom-models"])
 def server_remote_code(path, text, lines):
-    # --trust-remote-code=false is the option turned off
-    pat = re.compile(r"--trust-remote-code\b(?!=['\"]?(false|0)\b)|\bTRUST_REMOTE_CODE\s*[:=]\s*['\"]?(true|1)\b"
+    # --trust-remote-code=false is the option turned off; vLLM and lm_eval take it with underscores as well
+    pat = re.compile(r"--trust[-_]remote[-_]code\b(?!=['\"]?(false|0)\b)|\bTRUST_REMOTE_CODE\s*[:=]\s*['\"]?(true|1)\b"
                      r"|name\s*:\s*['\"]?TRUST_REMOTE_CODE['\"]?\s*,\s*value\s*:\s*['\"]?(true|1)\b", re.I)
     yield from line_matches(server_remote_code.info, path, lines, pat)
     for i, line in enumerate(lines[:-1], start=1):      # Kubernetes env: value on the next line
