@@ -152,6 +152,22 @@ class MarketplaceSources(unittest.TestCase):
         for source in ("./plugins/acme", "./", {"type": "local", "path": "./plugins/acme"}, {"path": "plugins/acme"}):
             self.assertEqual(self.found(source), [], source)
 
+    def test_an_npm_package_is_pinned_by_its_exact_version(self):
+        npm = {"source": "npm", "package": "@acme/plugin"}
+        self.assertEqual(self.found(npm | {"version": "2.1.0"}), [])
+        self.assertEqual(self.found(npm | {"version": "2.1.0-beta.1", "registry": "https://npm.corp"}), [])
+        for loose in (npm, npm | {"version": "^2.0.0"}, npm | {"version": "latest"}, npm | {"version": "2"}):
+            self.assertEqual(self.found(loose), [5], loose)
+
+    def test_a_name_under_the_marketplaces_plugin_root_is_a_directory(self):
+        def found(source, **more):
+            doc = json.dumps({"name": "acme", **more, "plugins": [{"name": "fmt", "source": source}]})
+            return "ACR-AI-016" in ids(".claude-plugin/marketplace.json", doc, {"agent-plugin"})
+        self.assertFalse(found("formatter", metadata={"pluginRoot": "./plugins"}))
+        self.assertTrue(found("acme/formatter", metadata={"pluginRoot": "./plugins"}))
+        self.assertTrue(found("https://github.com/acme/formatter", metadata={"pluginRoot": "./plugins"}))
+        self.assertTrue(found("formatter"))
+
     def test_a_directory_of_another_repository_does(self):
         source = {"source": "git-subdir", "url": "https://github.com/acme/tools.git", "path": "plugins/acme"}
         self.assertEqual(self.found(source), [5])                    # the entry, not the marketplace's own name on line 2

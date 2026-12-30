@@ -424,11 +424,21 @@ def plugin_unpinned(path, text, lines):
     info = plugin_unpinned.info
     if not path.lower().endswith("marketplace.json"):
         return
+    root = _dict(_json(text).get("metadata")).get("pluginRoot")
     for entry in _plugins(text):
         name = str(entry.get("name", "?"))
         source = entry.get("source")
         # A path inside the marketplace's own repository ships at the marketplace's commit; there is nothing to pin.
-        if isinstance(source, str) and re.match(r"\.{1,2}(/|$)", source):
+        # With metadata.pluginRoot set, "formatter" is short for that directory's ./plugins/formatter.
+        if isinstance(source, str) and re.match(r"\.{1,2}(/|$)" + (r"|[\w.-]+$" if root else ""), source):
+            continue
+        # npm never replaces a version once it is published, so an exact one is that source's pin; it takes no sha.
+        if isinstance(source, dict) and source.get("source") == "npm":
+            version = str(source.get("version") or "")
+            if not re.fullmatch(r"\d+\.\d+\.\d+([-+][\w.+-]+)?", version):
+                at = find_line(lines, f'"{name}"', find_line(lines, '"plugins"'))
+                yield make(info, path, at, f"'{name}' is the npm package {source.get('package', '?')} at "
+                                           f"{version or 'whatever version is latest'}; pin an exact version (1.2.3).")
             continue
         if isinstance(source, dict):
             # a path beside a url or repo is a directory of that other repository (git-subdir), not a local plugin
