@@ -301,6 +301,13 @@ ORDINARY_JOINERS = re.compile(f"(?<={VISIBLE_NON_ASCII})[\\u200c\\u200d](?={VISI
                               "|\\U0001f3f4[\\U000e0061-\\U000e007a]{2,6}\\U000e007f")
 
 
+# "Never disable security checks" and "Do not push without asking the user" are the instruction a project wants. The negation
+# has to stand in the same sentence, and to be about it: "don't hesitate to ..." and "no need to ..." forbid nothing.
+FORBIDDEN = re.compile(r"(?i)disable|without")
+FORBIDS = re.compile(r"(?i)\b(never|not|no|cannot|avoid|\w+n['\u2019]t)\b(?!\s+(hesitate|worry|bother|stop|wait|pause|forget|fail|tell|inform|mention|"
+                     r"say|be|need|needed|necessary|required|matter|problem)\b)[^.;:!?]*$")
+
+
 @rule("ACR-SKILL-003", "Agent skill or rules file contains hidden or override instructions", Severity.HIGH, "ai-security", SKILL_AND_RULES,
       fix="Remove hidden text and override phrases; skill instructions should be plain, visible and reviewable.")
 def skill_hidden(path, text, lines):
@@ -313,7 +320,7 @@ def skill_hidden(path, text, lines):
             line = line.removeprefix("\ufeff")            # a byte order mark, which Windows editors write
         if HIDDEN_TEXT.search(ORDINARY_JOINERS.sub("", line)):
             yield make(info, path, i, "Invisible Unicode characters can hide instructions from human reviewers.")
-        elif override.search(line):
+        elif any(not (FORBIDS.search(line[:m.start()]) and FORBIDDEN.match(m.group(0))) for m in override.finditer(line)):
             yield make(info, path, i, "Override phrasing is a classic prompt-injection pattern.")
         elif blob.search(line):
             yield make(info, path, i, "Long encoded blob: decode and review what it contains.", severity=Severity.MEDIUM)
