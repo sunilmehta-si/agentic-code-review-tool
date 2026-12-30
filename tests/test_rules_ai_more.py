@@ -142,6 +142,26 @@ class PromptLogging(unittest.TestCase):
             self.assertFalse(self.found(line, "a.js"), line)
 
 
+class OutputUsedAsCode(unittest.TestCase):
+    def found(self, line):
+        return [f.line for f in run_rules("chat.py", line + "\n", {"app", "ai-code", "lang:python"}) if f.rule_id == "ACR-AI-002"]
+
+    def test_storing_a_response_as_a_parameter_is_the_safe_way(self):
+        for line in ('cur.execute("INSERT INTO chats(prompt, response) VALUES (?, ?)", (prompt, response))', "db.execute(INSERT_SQL, [response.content])",
+                     'await session.execute(text("UPDATE chats SET reply = :r"), {"r": reply})', "cur.executemany(query, [(a, response) for a in b])"):
+            self.assertEqual(self.found(line), [], line)
+
+    def test_a_word_in_a_string_is_not_the_output(self):
+        for line in ('subprocess.run(["ffmpeg", "-i", src, "--output", dst])', 'subprocess.run(["curl", url], check=True, input="response")'):
+            self.assertEqual(self.found(line), [], line)
+
+    def test_output_that_becomes_code_is_still_reported(self):
+        for line in ("cur.execute(response.content)", 'cur.execute(f"SELECT * FROM {response}")', 'cur.execute(f"DELETE FROM {answer}", (uid,))',
+                     'cur.execute("SELECT " + completion, (uid,))', "sandbox.execute(language, response)", 'subprocess.run(["bash", "-c", response.text])',
+                     'os.system(f"run {output}")', "eval(resp.choices[0].message.content)", 'el.innerHTML = f"<p>{reply}</p>"'):
+            self.assertEqual(self.found(line), [1], line)
+
+
 class ModelLoading(unittest.TestCase):
     AI = {"app", "ai-code", "lang:python"}
 

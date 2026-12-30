@@ -78,7 +78,16 @@ def _takes_a_value(text: str, pos: int, template_only: bool = False, bracketed: 
 def output_handling(path, text, lines):
     llm_var = r"(\b(completion|response|resp|output|llm_\w+|answer|generated\w*|reply)\b|choices\[|message\.content|\.content\b)"
     pat = re.compile(rf"(?<![\w.])(eval|exec)\([^)]*{llm_var}|(os\.system|subprocess\.\w+|\.execute|innerHTML\s*=|dangerouslySetInnerHTML)[^\n]*{llm_var}")
-    yield from line_matches(output_handling.info, path, lines, pat)
+    for f in line_matches(output_handling.info, path, lines, pat):
+        # The value has to be used, not the word ("--output" in a command's list), and a value passed beside the statement
+        # as a parameter is what keeps it out of the SQL.
+        if pat.search(SQL_PARAMETERS.sub(r"\1", _without_text(SQL_LITERAL.sub(".execute(sql", lines[f.line - 1])))):
+            yield f
+
+
+# .execute("INSERT INTO chats VALUES (?, ?)", (prompt, response)): the statement as a plain string, or under its usual name.
+SQL_LITERAL = re.compile(r"""\.execute(?:many)?\(\s*(?:\w+\.)?(?:text\(\s*)?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*\)?(?=\s*,)""")
+SQL_PARAMETERS = re.compile(r"(\.execute(?:many)?\(\s*\w*(?:sql|query|stmt|statement)\w*)\s*,.*", re.I)
 
 
 @rule("ACR-AI-003", "Agent given dangerous tools without guardrails (LLM06 Excessive Agency)", Severity.HIGH, "ai-security", AI,
