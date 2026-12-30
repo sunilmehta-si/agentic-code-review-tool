@@ -52,13 +52,28 @@ class OpenAICompatReviewer:
             time.sleep(min(2 ** attempt + random.random(), 20))
         raise AgentError("Model endpoint did not respond.")
 
+    def _ask(self, payload: dict, options: dict) -> dict:
+        """One request. OpenAI's reasoning models refuse max_tokens and any temperature but their own, while most other
+        servers know only max_tokens: what the endpoint refuses is changed in `options`, for the later requests too."""
+        while True:
+            try:
+                return self._transport({**payload, **options})
+            except AgentError as exc:
+                said = str(exc)
+                if "HTTP 400" in said and "max_completion_tokens" in said and "max_tokens" in options:
+                    options["max_completion_tokens"] = options.pop("max_tokens")
+                elif "HTTP 400" in said and "temperature" in said and "temperature" in options:
+                    del options["temperature"]
+                else:
+                    raise
+
     def review(self, user_message: str, tools: RepoTools) -> dict:
         tool_defs = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                        "parameters": t["schema"]}} for t in TOOL_SPECS]
         messages: list = [{"role": "system", "content": SYSTEM_PROMPT_WITH_SCHEMA}, {"role": "user", "content": user_message}]
+        options = {"max_tokens": 16000, "temperature": 0}
         for _ in range(self.max_steps):
-            data = self._transport({"model": self.model, "messages": messages, "tools": tool_defs,
-                                    "max_tokens": 16000, "temperature": 0})
+            data = self._ask({"model": self.model, "messages": messages, "tools": tool_defs}, options)
             usage = data.get("usage") or {}
             self.usage["input_tokens"] += int(usage.get("prompt_tokens", 0) or 0)
             self.usage["output_tokens"] += int(usage.get("completion_tokens", 0) or 0)

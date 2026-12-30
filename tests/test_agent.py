@@ -146,6 +146,30 @@ class OpenAICompatTests(unittest.TestCase):
         for name in ("verdicts", "false_positive", "new_findings", "explanation", "summary"):
             self.assertIn(f'"{name}"', prompt)
 
+    def test_a_model_that_refuses_max_tokens_and_temperature_is_asked_without_them(self):
+        """What OpenAI answers for its reasoning models, one parameter at a time."""
+        sent = []
+
+        def transport(payload):
+            sent.append({k: v for k, v in payload.items() if k not in ("model", "messages", "tools")})
+            if "max_tokens" in payload:
+                raise AgentError("Model endpoint returned HTTP 400: {\"error\": {\"message\": \"Unsupported parameter: 'max_tokens' is not "
+                                 "supported with this model. Use 'max_completion_tokens' instead.\"")
+            if "temperature" in payload:
+                raise AgentError("Model endpoint returned HTTP 400: {\"error\": {\"message\": \"Unsupported value: 'temperature' does not "
+                                 "support 0 with this model. Only the default (1) value is supported.\"")
+            if len(sent) == 3:
+                return {"choices": [{"message": {"tool_calls": [{"id": "c1", "function": {"name": "list_changed_files", "arguments": "{}"}}]}}]}
+            return {"choices": [{"finish_reason": "stop", "message": {"content": '{"summary": "fine"}'}}]}
+        tools = RepoTools(git_repo({"a.py": "x\n"}), {})
+        self.assertEqual(OpenAICompatReviewer(model="m", transport=transport).review("m", tools)["summary"], "fine")
+        self.assertEqual(sent[2:], [{"max_completion_tokens": 16000}] * 2)       # the second step does not ask again
+
+        def refused(payload):
+            raise AgentError("Model endpoint returned HTTP 400: temperature and max_completion_tokens are both wrong")
+        with self.assertRaisesRegex(AgentError, "both wrong"):
+            OpenAICompatReviewer(model="m", transport=refused).review("m", tools)
+
     def test_a_dropped_connection_is_retried(self):
         import http.client
         import io
