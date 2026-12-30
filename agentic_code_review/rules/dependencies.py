@@ -114,6 +114,9 @@ TRUSTED_HOST = re.compile(r"(?<!\S)--trusted-host[=\s]+(\S+)")
 def insecure_package_source(path: str, text: str, lines: list[str]) -> Iterable[Finding]:
     info = insecure_package_source.info
     pip = path.lower().endswith((".txt", ".in"))
+    if path.rsplit("/", 1)[-1].lower() == "pipfile.lock":
+        yield from _insecure_pipfile_sources(info, path, lines)
+        return
     for i, line in enumerate(lines, start=1):
         if line.lstrip().startswith("#") or ignored(line, info.rule_id):
             continue
@@ -122,6 +125,21 @@ def insecure_package_source(path: str, text: str, lines: list[str]) -> Iterable[
             yield make(info, path, i, f"{public_url(url)}: anyone on the network path can serve a different package.")
         elif host := next((h for h in TRUSTED_HOST.findall(COMMENT.sub("", line)) if _host(f"https://{h}") not in THIS_MACHINE), None):
             yield make(info, path, i, f"--trusted-host {host} accepts any certificate, or none, from that host.")
+
+
+PIPFILE_URL = re.compile(r'^\s*"(?:url|file)"\s*:\s*"([^"]+)"')
+
+
+def _insecure_pipfile_sources(info, path: str, lines: list[str]) -> Iterable[Finding]:
+    """A Pipfile.lock names its indexes under _meta.sources, as "url" and "verify_ssl", and a package from a URL as "file"."""
+    url = ""
+    for i, line in enumerate(lines, start=1):
+        if m := PIPFILE_URL.match(line):
+            url = m.group(1)
+            if url.startswith("http://") and _host(url) not in THIS_MACHINE:
+                yield make(info, path, i, f"{public_url(url)}: anyone on the network path can serve a different package.")
+        elif re.match(r'\s*"verify_ssl"\s*:\s*false\b', line) and url.startswith("https://") and _host(url) not in THIS_MACHINE:
+            yield make(info, path, i, f"verify_ssl is off for {public_url(url)}, so any certificate is accepted from that host.")
 
 
 EXTRA_INDEX = re.compile(r"(?<!\S)--extra-index-url[=\s]+(\S+)")

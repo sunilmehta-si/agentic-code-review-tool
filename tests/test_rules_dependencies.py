@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from agentic_code_review.rules import base
@@ -101,6 +102,18 @@ class InsecurePackageSourceRule(unittest.TestCase):
         for line in ("tools @ https://pkgs.corp/tools-1.0-py3-none-any.whl", "tools @ http://localhost:8080/tools-1.0.tar.gz",
                      "flask==3.1.2  # docs at http://flask.corp/", "# tools @ http://pkgs.corp/tools-1.0.tar.gz"):
             self.assertEqual(self.details(line), [], line)
+
+    def test_a_pipfile_locks_indexes(self):
+        def found(url, verify):
+            text = json.dumps({"_meta": {"sources": [{"name": "corp", "url": url, "verify_ssl": verify}]}}, indent=4)
+            return [(f.line, "pw" in f.detail) for f in base.run_rules("Pipfile.lock", text, LOCK) if f.rule_id == "ACR-DEP-002"]
+        self.assertEqual(found("http://ci:pw@pypi.corp/simple", True), [(6, False)])
+        self.assertEqual(found("http://pypi.corp/simple", False), [(6, False)])
+        self.assertEqual(found("https://ci:pw@pypi.corp/simple", False), [(7, False)])
+        self.assertEqual(found("https://pypi.org/simple", True), [])
+        self.assertEqual(found("http://localhost:3141/simple", False), [])
+        package = '    "tools": {\n      "file": "http://pkgs.corp/tools-1.0.tar.gz"\n    }\n'
+        self.assertEqual(ids("Pipfile.lock", package, LOCK), ["ACR-DEP-002"])
 
     def test_trusting_this_machine_is_not_an_exemption(self):
         for host in ("localhost", "localhost:3141", "127.0.0.1", "[::1]:3141"):
