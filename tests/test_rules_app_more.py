@@ -427,6 +427,15 @@ class RequestsThatAreNotTheLibrary(unittest.TestCase):
             self.assertEqual(self.found(f"r = {call}\n"), [1], call)          # requests takes no timeout by position
 
 
+    def test_a_timeout_of_none_waits_forever(self):
+        for call in ("requests.get(url, timeout=None)", "requests.post(url, json={'a': 1}, timeout = None, verify=ca)",
+                     "urlopen(req, timeout=None)", "requests.get(\n    url,\n    # timeout=5,\n)", "requests.get(address(timeout=5))"):
+            self.assertEqual(self.found(f"r = {call}\n"), [1], call)
+        for call in ("requests.get(url, timeout=None or 5)", "requests.get(url, timeout=NONE_SET)", "requests.get(url, timeout=self.timeout)",
+                     "requests.get(\n    url,\n    timeout=(3, None),\n)", "requests.get(url, **options, timeout=t)"):
+            self.assertEqual(self.found(f"r = {call}\n"), [], call)
+
+
 class ExtractAll(unittest.TestCase):
     def test_pandas_extracts_matches_not_files(self):
         found = lambda src: [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-022"]  # noqa: E731

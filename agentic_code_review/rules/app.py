@@ -717,10 +717,14 @@ def py_http_no_timeout(path, text, lines):
     dict_ = re.search(r"\brequests\s*(?::[^=\n]+)?=(?!=)|\bfor\s[^\n]*\brequests\b[^\n]*\bin\b|\bdef\s+\w+\([^)]*\brequests\b", text) \
         and not re.search(r"^\s*(?:import\s[^\n]*|from\s[^\n]*\bimport\s[^\n]*)\brequests\b", text, re.M)
     spans = [m.start() for m in call.finditer(text)
-             if not (dict_ and m.group(1)) and not re.search(r"\btimeout\s*=", _bracketed(text, m.start(), "("))
+             if not (dict_ and m.group(1)) and not TIMEOUT_SET.search(_own_arguments(text, m.start()))
              and not (m.group().endswith("urlopen(") and _third_is_timeout(_own_arguments(text, m.start())))
              and not _within(strings, m.start())]
     yield from _report_spans(py_http_no_timeout.info, path, text, lines, spans, "")
+
+
+# timeout=None is how both libraries spell "wait forever".
+TIMEOUT_SET = re.compile(r"\btimeout\s*=(?!\s*None\s*[,)])")
 
 
 def _third_is_timeout(call: str) -> bool:
