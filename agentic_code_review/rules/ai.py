@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
-from .app import _bracketed, _line, _python_strings, _report_spans, _string_end, _within
+from .app import _bracketed, _code_matches, _line, _python_strings, _report_spans, _string_end, _within
 from .base import is_test, line_matches, make, rule
 
 AI = ["ai-code"]
@@ -95,7 +95,7 @@ SQL_PARAMETERS = re.compile(r"(\.execute(?:many)?\(\s*\w*(?:sql|query|stmt|state
       references=[OWASP_LLM])
 def excessive_agency(path, text, lines):
     pat = re.compile(r"allow_dangerous_(code|requests|deserialization)\s*=\s*True|\b(ShellTool|PythonREPLTool|BashProcess|PythonAstREPLTool|TerminalTool)\(|dangerouslyAllowCommands|auto_approve\s*=\s*True|human_in_the_loop\s*=\s*False")
-    yield from line_matches(excessive_agency.info, path, lines, pat)
+    yield from _code_matches(excessive_agency.info, path, text, lines, pat)
     # load_tools(["terminal", "python_repl", ...]) hands the agent a shell or an interpreter by name.
     by_name = re.compile(r"""load_tools\([^)]*["'](terminal|python_repl|shell|bash|requests_all|requests_post)["']""")
     yield from line_matches(excessive_agency.info, path, lines, by_name)
@@ -108,9 +108,12 @@ def model_supply_chain(path, text, lines):
     if is_test(path):      # tests load small public models and mock the rest; what ships is elsewhere
         return
     info = model_supply_chain.info
-    remote = re.compile(r"trust_remote_code\s*=\s*True")
-    yield from line_matches(info, path, lines, remote)
     strings = _python_strings(text) if path.endswith(".py") else []
+    # The argument, or its key in the options a wrapper passes on: model_kwargs={"trust_remote_code": True}. The key is a
+    # string that ends before the value; an error message or a docstring that names the option holds all of it.
+    remote = re.compile(r"""trust_remote_code(?:\s*=|["']\s*:)\s*True\b""")
+    yield from _report_spans(info, path, text, lines, {_line(text, m.start()): m.start() for m in remote.finditer(text)
+                                                      if not _within(strings, m.end() - 1)}.values(), "")
     for m in re.finditer(r"\b(torch)\.load\(|\.from_pretrained\(", text):
         if _within(strings, m.start()):
             continue                                       # a docstring that mentions the call

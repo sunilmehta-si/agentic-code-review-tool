@@ -183,6 +183,21 @@ class ModelLoading(unittest.TestCase):
             self.assertEqual(self.lines(src), [], src)
 
 
+    def test_remote_code_allowed_in_a_dict_of_options(self):
+        for src in ('e = HuggingFaceEmbeddings(model_name=M, model_kwargs={"trust_remote_code": True})\n', "opts = {'trust_remote_code': True}\n",
+                    "cfg = AutoConfig.from_pretrained(name, revision=SHA, trust_remote_code=True)\n"):
+            self.assertEqual(self.lines(src), [1], src)
+        self.assertEqual(self.lines('opts = {"trust_remote_code": False, "x": True}\n'), [])
+
+    def test_a_message_that_names_an_option_does_not_set_it(self):
+        for src in ('raise ValueError(f"{name} needs trust_remote_code=True")\n', 'def f():\n    """Set trust_remote_code=True only for reviewed models."""\n',
+                    "# trust_remote_code=True\n"):
+            self.assertEqual(self.lines(src), [], src)
+        found = lambda src: [f.line for f in run_rules("a.py", src, self.AI) if f.rule_id == "ACR-AI-003"]  # noqa: E731
+        self.assertEqual(found('"""Never hand an agent ShellTool() or set auto_approve=True."""\n'), [])
+        self.assertEqual(found("tools = [ShellTool()]\nagent = Agent(auto_approve=True)\n"), [1, 2])
+
+
 class SystemPromptBuiltFromValues(unittest.TestCase):
     AI = {"app", "lang:python", "ai-code"}
 
