@@ -1,6 +1,7 @@
 import time
 import unittest
 
+from agentic_code_review.classify import kinds
 from agentic_code_review.rules.base import run_rules
 from tests.helpers import ids
 
@@ -109,6 +110,25 @@ class SqlInAStringWithQuotes(unittest.TestCase):
     def found(self, path, src):
         return [(f.line, f.end_line) for f in run_rules(path, src, {"app", "lang:javascript"} if path.endswith(".js") else self.PY)
                 if f.rule_id == "ACR-APP-001"]
+
+    def test_promql_is_not_sql(self):
+        for name, src in (("a.py", 'prom.query(f"sum by (pod) (rate({metric}[5m]))")\n'),
+                          ("a.py", 'prom.query(f"increase({metric}[{window}])")\n'),
+                          ("a.py", 'prom.query("up{job=\\"%s\\", verb=\\"update\\"}" % job)\n'),
+                          ("a.py", 'prom.query(\n    f"max by (from) (up{{select=\'{x}\'}})"\n)\n'),
+                          ("a.js", "await prom.query(`histogram_quantile(0.9, ${m})`)\n"),
+                          ("a.go", "package a\n\nfunc f() { q.Query(ctx, fmt.Sprintf(`group by (__name__) (%s)`, m), end) }\n"),
+                          ("a.go", 'package a\n\nfunc f() { q.Query(ctx, fmt.Sprintf("rate(%s[%s])", m, w), end) }\n')):
+            self.assertNotIn("ACR-APP-001", ids(name, src, kinds(name, src)), src)
+
+    def test_sql_that_looks_a_little_like_promql_is_reported(self):
+        for name, src in (("a.py", 'db.query(f"SELECT sum(x) FROM t WHERE id={x}")\n'),
+                          ("a.py", 'db.query(f"{base} group by ({col})")\n'),
+                          ("a.py", 'db.query(f"{statement}")\n'),
+                          ("a.py", 'db.execute(f"sum({x})")\n'),
+                          ("a.js", "db.query(`select max(a) from t where id=${id}`)\n"),
+                          ("a.go", 'package a\n\nfunc f() { db.Query(fmt.Sprintf("SELECT count(*) FROM %s", t)) }\n')):
+            self.assertIn("ACR-APP-001", ids(name, src, kinds(name, src)), src)
 
     def test_a_value_joined_to_sql_that_holds_a_quote_is_reported(self):
         # the textbook case: the statement's own ' closed the string for the rule, and nothing after it looked like a join
