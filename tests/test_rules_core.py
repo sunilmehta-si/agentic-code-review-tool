@@ -42,6 +42,17 @@ class SecretCoreRules(unittest.TestCase):
             self.assertEqual(ids("a.json", line + "\n", set()), [], line)
 
 
+    def test_a_secret_key_with_a_keys_value_is_reported(self):
+        value = "k39fJ2mQ8z" + "Lp0vTx7#w"
+        for line in (f'SECRET_KEY = "{value}"', f'app.secret_key = "{value}"', f"  secretKey: '{value}',",
+                     f'"AWS_SECRET_KEY": "{value}"'):
+            self.assertEqual(ids("settings.py", line + "\n", set()), ["ACR-SEC-002"], line)
+        # the name of a key in a Secret, a reference to one, or a variable
+        for quiet in ("tls.crt", "postgresPassword", "db-password-2024", "DJANGO_SECRET_KEY_V2", "changeme-in-production-2024",
+                      "arn:aws:secretsmanager:eu-west-1:123456789012:secret:App-Q2w3"):
+            self.assertEqual(ids("settings.py", f'secretKey: "{quiet}"\n', set()), [], quiet)
+        self.assertEqual(ids("settings.py", f'tokenKey = "{value}"\n', set()), [])
+
     HEADER = "-----BEGIN RSA PRIVATE " + "KEY-----"
     BODY = "MIIEpAIBAAKCAQEAx7Kq2mN9pL4rT8vW1yZ3" * 2
 

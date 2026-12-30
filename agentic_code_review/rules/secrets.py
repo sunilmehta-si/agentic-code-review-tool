@@ -61,6 +61,9 @@ NOT_A_SECRET_NAME = re.compile(r"(?i)tokens(\b|_|Per)|tokeni[sz]|page[_-]?token|
                                r"type|kind|mode|url|uri|env|var|id|interval|ttl|count|length|len|endpoint|audience|annotation|"
                                r"format|version|subject|claims|keykey|param|pattern|mtime|address)$|"
                                r"(secret|token|password|passwd)[_-]?key$|(secret|token|password)key$")
+# But SECRET_KEY = "..." is also what Django, Flask and S3 clients call the secret itself: for that name the value decides.
+SECRET_KEY = re.compile(r"(?i)secret[_-]?key$")
+KEY_VALUE = re.compile(r"(?!arn:)(?=.*[0-9])(?=.*[A-Za-z]).{12,}")
 # A value made of lower-case words joined by separators is a setting, a reference or a fixture label, not a credential
 # (a dotted settings key, a snake_case constant, a hyphenated label, a model's token_id:9707). Credentials mix cases and
 # digits.
@@ -106,7 +109,8 @@ def generic_secret(path, text, lines):
     info = generic_secret.info
     for i, line in enumerate(lines, start=1):
         for m in GENERIC.finditer(line):               # a setting named like one can come first on the line
-            if (not PLACEHOLDER.search(m.group(3)) and not NOT_A_SECRET_NAME.search(m.group(1))
+            named = not NOT_A_SECRET_NAME.search(m.group(1)) or SECRET_KEY.search(m.group(1)) and KEY_VALUE.fullmatch(m.group(3))
+            if (named and not PLACEHOLDER.search(m.group(3))
                     and not SLUG_VALUE.match(m.group(3)) and not NAME_OR_URL_VALUE.match(m.group(3))
                     and not CAMEL_WORD_VALUE.match(m.group(3)) and m.group(3).isascii()       # translated text is not
                     and re.sub(r"[_-]", "", m.group(3).lower()) != re.sub(r"[_-]", "", m.group(2).lower())):
