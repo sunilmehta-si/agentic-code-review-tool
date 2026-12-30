@@ -283,6 +283,9 @@ def cluster_endpoint(path, text, lines):
 # The names a repository's default branch and its development branch go by: each new commit moves them.
 MOVING_REF = re.compile(r"(refs/heads/.+|main|master|HEAD|develop|trunk)")
 
+# A constraint with no upper bound. The lock file records providers, not modules, so each init takes the newest release.
+OPEN_RANGE = re.compile(r"\s*(>=?|!=)[^,<~=]*(,\s*(>=?|!=)[^,<~=]*)*")
+
 
 @rule("ACR-TF-006", "Module source not pinned to a version", Severity.LOW, "iac", TF,
       fix="Pin git modules with ?ref=<tag-or-sha> and registry modules with version = \"x.y.z\".")
@@ -309,7 +312,11 @@ def module_pin(path, text, lines):
         if ref or s.startswith(("git::", "github.com", "git@")):
             pinned = bool(ref and ref.group(1)) and not MOVING_REF.fullmatch(ref.group(1))
         else:
-            pinned = bool(re.search(r"^\s*version\s*=", block, re.M))
+            version = re.search(r'^\s*version\s*=\s*("(?P<range>[^"]*)")?', block, re.M)
+            pinned = bool(version) and not OPEN_RANGE.fullmatch(version.group("range") or "=")
+            if version and not pinned:
+                yield make(info, path, start, f"Module '{s}' takes the newest version there is: '{version.group('range')}' has no upper bound.")
+                continue
         if not pinned:
             yield make(info, path, start, f"Module source '{s}' is not pinned.")
 

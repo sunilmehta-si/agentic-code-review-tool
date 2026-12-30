@@ -201,6 +201,13 @@ class ModuleArguments(unittest.TestCase):
         self.assertEqual(self.found(addons + '  version = "20.8.5"\n'), [])
         self.assertEqual(self.found('  version = "20.8.5"\n' + addons), [])
 
+    def test_a_range_without_an_upper_bound_is_no_pin(self):
+        for version in (">= 20.0", "> 20", ">= 20.0, != 20.4.1"):
+            self.assertEqual(self.found(f'  version = "{version}"\n'), [1], version)
+        for version in ("20.8.5", "= 20.8.5", "~> 20.8", ">= 20.0, < 21.0", ">= 20.0, ~> 20.8", "< 21"):
+            self.assertEqual(self.found(f'  version = "{version}"\n'), [], version)
+        self.assertEqual(self.found("  version = local.eks_version\n"), [])
+
 
 class OpenIngress(unittest.TestCase):
     def rule(self, cidr, ports="    from_port = 22\n    to_port   = 22\n", protocol='"tcp"'):
