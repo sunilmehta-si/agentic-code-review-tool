@@ -118,7 +118,7 @@ def run_gitleaks(root: Path, files: list[str]) -> list[Finding]:
 
 # --- semgrep --------------------------------------------------------------------------
 def run_semgrep(root: Path, files: list[str]) -> list[Finding]:
-    config = os.environ.get("ACR_SEMGREP_CONFIG", "p/default")
+    config = os.environ.get("ACR_SEMGREP_CONFIG") or "p/default"
     data = _loads(_exec(["semgrep", "scan", "--config", config, "--json", "--quiet", "--metrics=off", *_named(files)], root)) or {}
     if isinstance(data, dict) and not data.get("results"):  # a bad config or an unreachable registry is reported in the JSON
         failed = [e for e in data.get("errors") or [] if isinstance(e, dict) and e.get("level") == "error"]

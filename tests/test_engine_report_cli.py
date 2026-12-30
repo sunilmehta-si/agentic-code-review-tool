@@ -360,6 +360,18 @@ class ScannerSettingsTests(unittest.TestCase):
                                  (2, f"acr: error: {name} must be a whole number of 1 or more, not '{value}'.\n"))
             self.assertEqual(acr(**{name: ""}).returncode, 0)
 
+    def test_an_empty_semgrep_config_or_effort_is_the_default(self):
+        """A workflow sets a variable from an input or a repository variable that is not there."""
+        import os
+
+        from agentic_code_review.agent.claude import ClaudeReviewer
+        for value, config, effort in (("", "p/default", "high"), ("low", "low", "low")):
+            with mock.patch.dict(os.environ, {"ACR_SEMGREP_CONFIG": value, "ACR_EFFORT": value}), \
+                    mock.patch.object(tools, "_exec", return_value="") as run:
+                tools.run_semgrep(tools.Path("."), ["a.py"])
+                self.assertEqual(run.call_args.args[0][2:4], ["--config", config])
+                self.assertEqual(ClaudeReviewer().effort, effort)
+
 
 class SarifInvocationTests(unittest.TestCase):
     def test_scanner_problems_become_notifications(self):
