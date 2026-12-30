@@ -641,6 +641,21 @@ class ReadmeStatusTable(unittest.TestCase):
         self.assertIn(f"{len(base.REGISTRY)} built-in rules, {len(ALL_SCANNERS)} scanner adapters", row)
 
 
+class PinnedVersionTests(unittest.TestCase):
+    def test_what_users_copy_installs_the_current_release(self):
+        """The examples stayed at v0.5.0 for seven releases. A release that raises __version__ raises these with it."""
+        import re
+        from pathlib import Path
+
+        from agentic_code_review import __version__
+        root = Path(__file__).resolve().parents[1]
+        pin = re.compile(r"(?:agentic-code-review-tool[@/]|rev: |ACR_VERSION: )v(\d[\w.]*\w)")
+        for name, least in (("README.md", 2), ("docs/ci-integrations.md", 6), ("templates/gitlab-ci.yml", 2)):
+            found = pin.findall((root / name).read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(found), least, name)
+            self.assertEqual(set(found), {__version__}, name)
+
+
 class CountOptionTests(unittest.TestCase):
     def test_counts_below_one_are_refused_before_anything_runs(self):
         # --ai-max-findings -1 sliced off the last finding and reported one more unverified than there were;
