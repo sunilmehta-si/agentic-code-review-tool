@@ -136,6 +136,40 @@ class GitLabTemplateTests(unittest.TestCase):
                          "review|--base|origin/main|--fail-on|medium|--min-severity|low|" + report)
 
 
+class DocumentedPipelineTests(unittest.TestCase):
+    """The commands of docs/ci-integrations.md, run as the CI runs them, up to the installation of acr."""
+
+    def setUp(self):
+        origin = git_repo({"README.md": "x\n"})
+        for args in (("branch", "-M", "main"), ("checkout", "-qb", "feature")):
+            subprocess.run(["git", "-C", str(origin), *args], check=True)
+        (origin / "app.py").write_text("os.system(cmd)\n")
+        for args in (("add", "."), ("commit", "-qm", "feature")):
+            subprocess.run(["git", "-C", str(origin), *args], check=True)
+        self.origin, self.work = origin, Path(tempfile.mkdtemp(prefix="acr-ci-"))
+
+    def run_documented(self, section, *clone_options, **env):
+        text = (ROOT / "docs/ci-integrations.md").read_text().split(f"## {section}\n")[1]
+        step = yaml.safe_load(text.split("```yaml\n")[1].split("```")[0])[0]
+        lines = step["script"].splitlines() if "script" in step else step["step"]["script"]
+        subprocess.run(["git", "clone", "-q", "--branch", "feature", *clone_options, f"file://{self.origin}", str(self.work / "c")], check=True)
+        (self.work / "acr").write_text(f'#!/bin/sh\nPYTHONPATH="{ROOT}" exec "{sys.executable}" -m agentic_code_review "$@"\n')
+        (self.work / "acr").chmod(0o755)
+        script = "\n".join(line for line in lines if "apt-get" not in line and "pip install" not in line)
+        return subprocess.run(["sh", "-ec", script], cwd=self.work / "c", capture_output=True, text=True,
+                              env={**os.environ, "PATH": f"{self.work}:{os.environ['PATH']}", **env})
+
+    def test_bitbucket_which_clones_one_branch(self):
+        proc = self.run_documented("Bitbucket Pipelines", "--depth", "50", "--single-branch", BITBUCKET_PR_DESTINATION_BRANCH="main")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("ACR-APP-002", (self.work / "c/test-results/acr.xml").read_text())
+
+    def test_azure_devops_which_names_the_branch_by_its_full_ref(self):
+        proc = self.run_documented("Azure DevOps", SYSTEM_PULLREQUEST_TARGETBRANCH="refs/heads/main")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("ACR-APP-002", (self.work / "c/acr.xml").read_text())
+
+
 class RepeatCommentTests(unittest.TestCase):
     def test_findings_commented_earlier_are_not_repeated(self):
         root = git_repo({"README.md": "x\n"})

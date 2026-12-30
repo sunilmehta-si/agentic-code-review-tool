@@ -51,7 +51,7 @@ stage('Code review') {
 ```yaml
 - script: |
     pip install "git+https://github.com/sunilmehta-si/agentic-code-review-tool@v0.12.0"
-    acr review --base "origin/$(System.PullRequest.TargetBranch)" --format junit -o acr.xml
+    acr review --base "origin/${SYSTEM_PULLREQUEST_TARGETBRANCH#refs/heads/}" --format junit -o acr.xml
   displayName: Agentic code review
 - task: PublishTestResults@2
   condition: always()
@@ -60,8 +60,8 @@ stage('Code review') {
     testResultsFiles: acr.xml
 ```
 
-Azure DevOps reports `System.PullRequest.TargetBranch` as `refs/heads/main`. Strip the prefix first, or pass
-`--base origin/main` directly.
+Azure DevOps reports the target branch as `refs/heads/main`; the shell strips the prefix. On a Windows agent, whose
+`script` step is not a POSIX shell, use a `bash` step.
 
 ## CircleCI
 
@@ -84,11 +84,12 @@ Azure DevOps reports `System.PullRequest.TargetBranch` as `refs/heads/main`. Str
     script:
       - apt-get update && apt-get install -y --no-install-recommends git
       - pip install "git+https://github.com/sunilmehta-si/agentic-code-review-tool@v0.12.0"
-      - git fetch origin "$BITBUCKET_PR_DESTINATION_BRANCH"
+      - git fetch origin "+refs/heads/$BITBUCKET_PR_DESTINATION_BRANCH:refs/remotes/origin/$BITBUCKET_PR_DESTINATION_BRANCH"
       - mkdir -p test-results && acr review --base "origin/$BITBUCKET_PR_DESTINATION_BRANCH" --format junit -o test-results/acr.xml
 ```
 
-Bitbucket picks up JUnit files under `test-results/` automatically.
+Bitbucket clones only the pull request's branch, so the fetch names where `origin/<branch>` is
+to go. It picks up JUnit files under `test-results/` automatically.
 
 ## Any other system
 
