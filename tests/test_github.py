@@ -119,6 +119,23 @@ class ActionStepTests(unittest.TestCase):
         self.assertEqual(proc.stderr.strip(), "acr: config error")
 
 
+class GitLabTemplateTests(unittest.TestCase):
+    def test_the_settings_of_the_repositorys_config_are_not_overridden(self):
+        job = yaml.safe_load((ROOT / "templates/gitlab-ci.yml").read_text())["acr-review"]
+
+        def args(**env):
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d) / "acr").write_text("#!/bin/sh\nprintf '%s|' \"$@\"\n")
+                (Path(d) / "acr").chmod(0o755)
+                return subprocess.run(["sh", "-ec", job["script"][-1]], capture_output=True, text=True, check=True,
+                                      env={"PATH": f"{d}:/usr/bin:/bin", "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "main",
+                                           **job["variables"], **env}).stdout
+        report = "--format|gitlab|--output|gl-code-quality-report.json|--markdown|acr-summary.md|"
+        self.assertEqual(args(), "review|--base|origin/main|" + report)
+        self.assertEqual(args(ACR_FAIL_ON="medium", ACR_MIN_SEVERITY="low"),
+                         "review|--base|origin/main|--fail-on|medium|--min-severity|low|" + report)
+
+
 class RepeatCommentTests(unittest.TestCase):
     def test_findings_commented_earlier_are_not_repeated(self):
         root = git_repo({"README.md": "x\n"})

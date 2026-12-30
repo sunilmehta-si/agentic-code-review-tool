@@ -10,8 +10,8 @@ acr-review:
   image: python:3.12-slim
   variables:
     ACR_VERSION: v0.5.0
-    ACR_FAIL_ON: high
-    ACR_MIN_SEVERITY: low
+    ACR_FAIL_ON: ""           # empty: fail_on in .acr.yml, else high
+    ACR_MIN_SEVERITY: ""      # empty: min_severity in .acr.yml, else everything is shown
     GIT_DEPTH: "0"            # full history, so the review covers exactly what the merge request adds
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -22,7 +22,7 @@ acr-review:
     - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - >
       acr review --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
-      --fail-on "$ACR_FAIL_ON" --min-severity "$ACR_MIN_SEVERITY"
+      ${ACR_FAIL_ON:+--fail-on "$ACR_FAIL_ON"} ${ACR_MIN_SEVERITY:+--min-severity "$ACR_MIN_SEVERITY"}
       --format gitlab --output gl-code-quality-report.json --markdown acr-summary.md
   artifacts:
     when: always
