@@ -146,6 +146,30 @@ class OpenAICompatTests(unittest.TestCase):
         for name in ("verdicts", "false_positive", "new_findings", "explanation", "summary"):
             self.assertIn(f'"{name}"', prompt)
 
+    def test_a_model_that_refuses_max_tokens_and_temperature_is_asked_without_them(self):
+        """What OpenAI answers for its reasoning models, one parameter at a time."""
+        sent = []
+
+        def transport(payload):
+            sent.append({k: v for k, v in payload.items() if k not in ("model", "messages", "tools")})
+            if "max_tokens" in payload:
+                raise AgentError("Model endpoint returned HTTP 400: {\"error\": {\"message\": \"Unsupported parameter: 'max_tokens' is not "
+                                 "supported with this model. Use 'max_completion_tokens' instead.\"")
+            if "temperature" in payload:
+                raise AgentError("Model endpoint returned HTTP 400: {\"error\": {\"message\": \"Unsupported value: 'temperature' does not "
+                                 "support 0 with this model. Only the default (1) value is supported.\"")
+            if len(sent) == 3:
+                return {"choices": [{"message": {"tool_calls": [{"id": "c1", "function": {"name": "list_changed_files", "arguments": "{}"}}]}}]}
+            return {"choices": [{"finish_reason": "stop", "message": {"content": '{"summary": "fine"}'}}]}
+        tools = RepoTools(git_repo({"a.py": "x\n"}), {})
+        self.assertEqual(OpenAICompatReviewer(model="m", transport=transport).review("m", tools)["summary"], "fine")
+        self.assertEqual(sent[2:], [{"max_completion_tokens": 16000}] * 2)       # the second step does not ask again
+
+        def refused(payload):
+            raise AgentError("Model endpoint returned HTTP 400: temperature and max_completion_tokens are both wrong")
+        with self.assertRaisesRegex(AgentError, "both wrong"):
+            OpenAICompatReviewer(model="m", transport=refused).review("m", tools)
+
     def test_a_dropped_connection_is_retried(self):
         import http.client
         import io
@@ -195,7 +219,7 @@ class SecretFileToolTests(unittest.TestCase):
         self.assertIn("app.py", hits)
         self.assertIn(".env.example", hits)
         self.assertNotIn(marker, hits)
-        for name in ("id_rsa", "server.key", "terraform.tfstate", "nested/.env.production"):
+        for name in ("kubeconfig", "clusters/prod.kubeconfig", "id_rsa", "server.key", "terraform.tfstate", "nested/.env.production"):
             self.assertTrue(is_secret_file(name), name)
         self.assertFalse(is_secret_file("src/keys.py"))
 
@@ -214,6 +238,21 @@ class RedactionTests(unittest.TestCase):
         self.assertIn('name = "harmless"', out)
         self.assertIn("${TOKEN}", out)  # placeholders are not secrets
         self.assertEqual(redact("plain text"), "plain text")
+
+    def test_a_private_key_in_base64_is_masked(self):
+        """client-key-data in a kubeconfig, and tls.key in a Kubernetes Secret."""
+        import base64
+
+        from agentic_code_review.agent.redact import redact
+        for kind in ("", "RSA ", "EC ", "OPENSSH ", "ENCRYPTED "):
+            pem = f"-----BEGIN {kind}PRIVATE" + " KEY-----\n" + "MIIEowIBAAKC" * 20 + f"\n-----END {kind}PRIVATE" + " KEY-----\n"
+            value = base64.b64encode(pem.encode()).decode()
+            for line in ("    client-key-data: %s", "+  tls.key: %s", '+    "tls.key": "%s"'):
+                self.assertEqual(redact(line % value + "\n+a: 1"), line % "[REDACTED private key]" + "\n+a: 1", kind)
+            wrapped = "\n".join("+    " + value[i:i + 76] for i in range(0, 228, 76))
+            self.assertEqual(redact("+  tls.key: |\n" + wrapped), "+  tls.key: |\n+    [REDACTED private key]\n[REDACTED]\n[REDACTED]", kind)
+        public = base64.b64encode(b"-----BEGIN CERTIFICATE-----\n" + b"MIIDdzCC" * 20).decode()
+        self.assertEqual(redact(f"  tls.crt: {public}"), f"  tls.crt: {public}")
 
     def test_a_password_with_a_backtick_is_masked(self):
         # ACR-SEC-002 passes over a value with a backtick, mostly a code span in prose. Masking must not.
@@ -248,6 +287,13 @@ class PayloadTests(unittest.TestCase):
         sent = json.loads(cap.message.split("\n", 1)[1].split("\n\nUnified diff")[0])
         self.assertEqual(sent[0]["category"], "app-security")
         self.assertIn("argument list", sent[0]["rule_fix"])
+
+    def test_a_byte_that_is_not_utf_8_does_not_keep_the_request_from_being_sent(self):
+        from agentic_code_review.agent.run import build_request
+        root = git_repo({"app.py": "x = 1\n"})
+        (root / "app.py").write_bytes(b"x = 1\nname = 'caf\xe9'\n")
+        request = build_request(review(root, use_scanners=False), root)
+        self.assertIn("+name = 'caf\ufffd'", request.encode("utf-8").decode())
 
 
 class MaxFindingsTests(unittest.TestCase):

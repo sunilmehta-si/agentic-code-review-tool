@@ -18,7 +18,7 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 class ClaudeReviewer:
     def __init__(self, model: str | None = None, effort: str | None = None, max_steps: int = 12, client=None):
         self.model = model or os.environ.get("ACR_MODEL") or DEFAULT_MODEL
-        self.effort = effort or os.environ.get("ACR_EFFORT", "high")
+        self.effort = effort or os.environ.get("ACR_EFFORT") or "high"
         self.max_steps = max_steps
         self.use_fallbacks = os.environ.get("ACR_CLAUDE_FALLBACKS", "1") != "0"
         self._client = client

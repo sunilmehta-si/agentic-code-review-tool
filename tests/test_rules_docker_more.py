@@ -1,5 +1,6 @@
 import unittest
 
+from agentic_code_review.rules.base import run_rules
 from tests.helpers import ids
 
 DF = {"dockerfile"}
@@ -124,6 +125,8 @@ class InstallOptionValues(unittest.TestCase):
                     "pip install --no-cache-dir --target vendor requests==2.32.5",
                     "pip3 install --platform manylinux2014_x86_64 --only-binary=:all: --target deps orjson==3.11.3",
                     "pip install --progress-bar off --root-user-action ignore uv==0.9.5",
+                    "uv pip install --system --torch-backend cpu --index-strategy unsafe-best-match -r requirements.txt",
+                    "uv pip install -p 3.13 --prerelease allow --index https://pypi.corp/simple uvloop==0.22.1",
                     "npm install -g --prefix tools typescript@5.9.3"):
             self.assertNotIn("ACR-DOCKER-012", ids("Dockerfile", f"FROM python:3.13-slim\nRUN {cmd}\nUSER 10001\n", DF), cmd)
 
@@ -155,6 +158,13 @@ class PackagesAsTheShellReadsThem(unittest.TestCase):
             self.assertEqual(self.details(cmd), ["'flask' has no version."], cmd)
         for cmd in ("pip --no-cache-dir install flask==3.1.2", "pip --no-cache-dir install -r requirements.txt",
                     "pip --version && npm install", "pip --no-cache-dir download flask", "pip --quiet list | grep install flask"):
+            self.assertEqual(self.details(cmd), [], cmd)
+
+    def test_a_package_beside_a_requirements_file(self):
+        for cmd in ("pip install -r requirements.txt gunicorn", "pip install gunicorn --requirement requirements/prod.txt", "pip install -e . gunicorn"):
+            self.assertEqual(self.details(cmd), ["'gunicorn' has no version."], cmd)
+        for cmd in ("pip install -r requirements.txt gunicorn==23.0.0", "pip install -r requirements.txt -r dev.txt", "pip install -e src",
+                    "pip install -c constraints.txt gunicorn", "pip install --constraint=constraints.txt gunicorn"):
             self.assertEqual(self.details(cmd), [], cmd)
 
     def test_a_template_placeholder_is_a_variable(self):
@@ -269,6 +279,15 @@ class WorldWritable(unittest.TestCase):
             self.assertFalse(self.found(line), line)
 
 
+class StagesNamedLikeTheirImage(unittest.TestCase):
+    def found(self, text):
+        return [f.line for f in run_rules("Dockerfile", text, {"dockerfile"}) if f.rule_id == "ACR-DOCKER-001"]
+
+    def test_from_golang_as_golang_starts_from_the_image(self):
+        self.assertEqual(self.found("FROM golang AS golang\nRUN go build\nFROM golang\nUSER 1\n"), [1])
+        self.assertEqual(self.found("FROM golang:1.25 AS golang\nFROM golang AS test\nFROM test\nUSER 1\n"), [])
+
+
 class CopiedCredentials(unittest.TestCase):
     def test_the_json_form_of_copy_is_read(self):
         for line in ('COPY [".env", "/app/"]', 'COPY ["config/id_rsa", "/root/.ssh/id_rsa"]', 'ADD ["certs/server.key","/etc/ssl/"]'):
@@ -285,6 +304,12 @@ class CopiedCredentials(unittest.TestCase):
         for line in ("COPY .env .env", "COPY .env /app/", "COPY .ssh/ /root/.ssh/", "ADD .npmrc .", "COPY a.py .env /app/",
                      'COPY [".npmrc", "/root/.npmrc"]', "COPY \\\n    .env \\\n    /app/.env"):
             self.assertIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
+
+    def test_a_pattern_that_takes_the_file_in(self):
+        for line in ("COPY .env* ./", "COPY package.json .npmrc* ./", "COPY certs/*.key /etc/ssl/", "COPY .ssh/* /root/.ssh/", 'COPY ["id_rsa*", "/k/"]'):
+            self.assertIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
+        for line in ("COPY .env.example* ./", "COPY *.keys ./", "COPY *.py ./", "COPY app* /app/.env"):
+            self.assertNotIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
 
 
 class AddRemoteUrl(unittest.TestCase):

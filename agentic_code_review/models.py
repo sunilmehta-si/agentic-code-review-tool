@@ -10,7 +10,7 @@ def fingerprint(rule_id: str, path: str, line_text: str) -> str:
     """Stable identity of a finding: rule, file and the flagged line's normalised text, not its number,
     so it survives code moving above it and changes when the line itself changes."""
     raw = f"{rule_id}|{path}|{' '.join(line_text.split())}"
-    return hashlib.sha256(raw.encode()).hexdigest()[:24]
+    return hashlib.sha256(raw.encode(errors="surrogateescape")).hexdigest()[:24]    # a file name need not be UTF-8
 
 
 class Severity(IntEnum):

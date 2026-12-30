@@ -258,6 +258,34 @@ class DiffFileTests(unittest.TestCase):
         self.assertEqual(paths("--diff-file", str(root / "change.patch")), [("a.py", 2)])  # b.py is not in the patch
         self.assertEqual(paths("--diff-file", "-", stdin=patch), [("a.py", 2)])
 
+    def test_a_patch_with_nothing_to_review_in_it_is_refused(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+
+        from agentic_code_review.cli import main
+        from tests.helpers import git_repo
+        root = git_repo({"a.py": "x = 1\nos.system(cmd)\n"})
+
+        def run(data):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as said, \
+                    mock.patch("sys.stdin", io.TextIOWrapper(io.BytesIO(data))):
+                return main(["review", "--root", str(root), "--no-scanners", "--diff-file", "-"]), said.getvalue()
+        patch = "--- a/a.py\n+++ b/a.py\n@@ -1,0 +2 @@\n+os.system(cmd)\n"
+        self.assertEqual(run(patch.encode()), (1, ""))
+        for data in (b"<html>404 Not Found</html>\n", patch.encode("utf-16")):
+            code, said = run(data)
+            self.assertEqual(code, 2, data)
+            self.assertIn("not a unified diff", said)
+        code, said = run(patch.replace("b/a.py", "new/a.py").encode())       # diff -ru old new
+        self.assertEqual(code, 2)
+        self.assertIn("none of its files is under --root", said)
+        # Nothing changed, a change of mode, a file that is gone, and one missing file among others are still reviewed.
+        for data in ("", "\n", "diff --git a/a.py b/a.py\nold mode 100644\nnew mode 100755\n",
+                     "--- a/b.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"):
+            self.assertEqual(run(data.encode()), (0, ""), data)
+        self.assertEqual(run((patch.replace("a.py", "gone.py") + patch).encode()), (1, ""))
+
     def test_diff_file_conflicts_with_other_modes(self):
         import io
         from contextlib import redirect_stderr
@@ -495,6 +523,88 @@ class GitAttributesTests(unittest.TestCase):
         (root / "app.py").unlink()
         (root / "app.py").write_text("os.system(cmd)\n")
         self.assertEqual([(f.path, f.line) for f in review(root, use_scanners=False).findings], [("app.py", 1)])
+
+
+class RangeContentTests(unittest.TestCase):
+    """--base reviews a range of commits: the text the rules read is the last commit's, as the line numbers are."""
+
+    def setUp(self):
+        import subprocess
+
+        from tests.helpers import git_repo
+        self.root = git_repo({"svc/README.md": "x\n", "svc/old.py": "x = 1\n"})
+        self.git = lambda *a: subprocess.run(["git", "-C", str(self.root), *a], check=True, capture_output=True)
+        self.git("branch", "-M", "main")
+        self.git("checkout", "-qb", "feature")
+        (self.root / "svc/app.py").write_text("import os\nos.system(cmd)\n")
+        (self.root / "svc/old.py").write_text("x = 1\nos.popen(cmd)\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "feature")
+
+    def found(self, root="", **mode):
+        import io
+        from contextlib import redirect_stderr
+
+        from agentic_code_review.engine import review
+        with redirect_stderr(io.StringIO()) as said:
+            result = review(self.root / root, base="main", use_scanners=False, **mode)
+        self.assertEqual(result.skipped, [])
+        return sorted((f.path, f.line) for f in result.findings), said.getvalue()
+
+    def test_a_branch_that_is_not_checked_out_is_reviewed(self):
+        self.git("checkout", "-q", "main")
+        self.assertEqual(self.found(head="feature")[0], [("svc/app.py", 2), ("svc/old.py", 2)])
+        found, said = self.found("svc", head="feature")
+        self.assertEqual(found, [("app.py", 2), ("old.py", 2)])
+        self.assertIn("2 changed file(s) are not on disk as they are in feature", said)
+
+    def test_an_edit_that_is_not_committed_does_not_move_the_lines(self):
+        self.assertEqual(self.found(), ([("svc/app.py", 2), ("svc/old.py", 2)], ""))
+        (self.root / "svc/app.py").write_text("import os\n\n\nos.system(cmd)\n")
+        (self.root / "svc/old.py").unlink()
+        self.assertEqual(self.found()[0], [("svc/app.py", 2), ("svc/old.py", 2)])
+
+
+class SymbolicLinkTests(unittest.TestCase):
+    """git keeps a link as the path it leads to, so what it leads to is not the link's text."""
+
+    def setUp(self):
+        import subprocess
+
+        from tests.helpers import git_repo
+        self.root = git_repo({"app.py": "import os\nos.system(cmd)\n"})
+        self.stage = lambda: subprocess.run(["git", "-C", str(self.root), "add", "."], check=True)
+
+    def found(self, **mode):
+        from agentic_code_review.engine import review
+        return [(f.path, f.line) for f in review(self.root, use_scanners=False, **mode).findings]
+
+    def test_a_linked_file_is_reported_once(self):
+        (self.root / "link.py").symlink_to("app.py")
+        self.assertEqual(self.found(), [])
+        self.stage()
+        self.assertEqual(self.found(full=True), [("app.py", 2)])
+
+    def test_the_first_line_of_the_target_is_not_the_links_change(self):
+        (self.root / "app.py").write_text("os.system(other)\n")
+        (self.root / "link.py").symlink_to("app.py")
+        self.stage()
+        for mode in ({}, {"staged": True}):
+            self.assertEqual(self.found(**mode), [("app.py", 1)], mode)
+
+    def test_a_new_link_does_not_hand_the_ai_reviewer_a_file_outside_the_repository(self):
+        import tempfile
+        from pathlib import Path
+
+        from agentic_code_review.agent.run import build_request
+        from agentic_code_review.engine import review
+        outside = Path(tempfile.mkdtemp(prefix="acr-outside-")) / "letter.txt"
+        outside.write_text("nobody else should read this\n")
+        (self.root / "notes.txt").symlink_to(outside)
+        (self.root / "new.py").write_text("x = 1\n")
+        request = build_request(review(self.root, use_scanners=False), self.root)
+        self.assertIn("+x = 1", request)
+        self.assertNotIn("nobody else", request)
 
 
 class OtherLineBreakTests(unittest.TestCase):

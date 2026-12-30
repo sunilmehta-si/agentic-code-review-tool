@@ -65,7 +65,8 @@ class GitHubReviewTests(unittest.TestCase):
 class ActionStepTests(unittest.TestCase):
     """The steps of action.yml run in the checkout of the pull request, whose files are not to be trusted."""
 
-    def run_step(self, name, files, **env):
+    def run_step(self, name, files, reports=None, **env):
+        """Run one step in a checkout with `files`; `reports` are what acr writes there."""
         steps = yaml.safe_load((ROOT / "action.yml").read_text())["runs"]["steps"]
         script = next(s for s in steps if s.get("name") == name)["run"]
         with tempfile.TemporaryDirectory() as d:
@@ -74,7 +75,11 @@ class ActionStepTests(unittest.TestCase):
             tools.mkdir()
             for path, body in files.items():
                 (work / path).write_text(body)
-            for tool, body in (("python", f'exec "{sys.executable}" "$@"'), ("acr", 'echo "$@" > args\n' + env.pop("ACR", "exit 0"))):
+            (Path(d) / "reports").mkdir()
+            for path, body in (reports or {}).items():
+                (Path(d) / "reports" / path).write_text(body)
+            env["ACR"] = "\n".join([f'cp "{d}/reports/{path}" .' for path in reports or {}] + [env.get("ACR", "exit 0")])
+            for tool, body in (("python", f'exec "{sys.executable}" "$@"'), ("acr", 'echo "$@" > args\n' + env.pop("ACR"))):
                 (tools / tool).write_text(f"#!/bin/sh\n{body}\n")
                 (tools / tool).chmod(0o755)
             proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=work, capture_output=True,
@@ -84,12 +89,13 @@ class ActionStepTests(unittest.TestCase):
             return proc, read("out"), read("ran") or read("args")
 
     REPORT = """{"findings": [{"ai_verdict": null}, {"ai_verdict": "false_positive"}], "gate": {"blocking": 1}}"""
+    REPORTS = {"acr-report.json": REPORT, "acr-summary.md": "x\n"}
 
     def test_a_module_in_the_pull_request_is_not_imported(self):
         planted = 'open("ran", "w").write("planted")\n'
         _, _, did = self.run_step("Install agentic-code-review-tool", {"pip.py": planted}, AI="none", ACTION_PATH="/nonexistent")
         self.assertNotIn("planted", did)
-        proc, out, did = self.run_step("Review the pull request", {"json.py": planted, "acr-report.json": self.REPORT, "acr-summary.md": "x\n"})
+        proc, out, did = self.run_step("Review the pull request", {"json.py": planted}, self.REPORTS)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn("planted", did)
         self.assertIn("findings=1\nblocking=1\n", out)
@@ -98,14 +104,70 @@ class ActionStepTests(unittest.TestCase):
     def test_the_gate_of_the_repositorys_config_is_not_overridden(self):
         action = yaml.safe_load((ROOT / "action.yml").read_text())
         self.assertEqual(action["inputs"]["fail-on"]["default"], "")
-        report = {"acr-report.json": self.REPORT, "acr-summary.md": "x\n"}
-        self.assertNotIn("--fail-on", self.run_step("Review the pull request", report, FAIL_ON="")[2])
-        self.assertIn("--fail-on medium", self.run_step("Review the pull request", report, FAIL_ON="medium")[2])
+        self.assertNotIn("--fail-on", self.run_step("Review the pull request", {}, self.REPORTS, FAIL_ON="")[2])
+        self.assertIn("--fail-on medium", self.run_step("Review the pull request", {}, self.REPORTS, FAIL_ON="medium")[2])
+
+    def test_reports_that_the_pull_request_brings_are_not_taken_for_acrs(self):
+        clean = {"acr-report.json": '{"findings": [], "gate": {"blocking": 0}}', "acr-summary.md": "all clean\n", "acr.sarif": "{}\n"}
+        proc, out, did = self.run_step("Review the pull request", clean, SARIF="acr.sarif", ACR="ls > ran; exit 2")
+        self.assertEqual((proc.returncode, out), (2, "sarif=acr.sarif\n"))
+        self.assertNotIn("acr", did)
 
     def test_a_run_that_stopped_early_keeps_its_exit_code(self):
         proc, out, _ = self.run_step("Review the pull request", {}, ACR="echo 'acr: config error' >&2; exit 2")
         self.assertEqual((proc.returncode, out), (2, ""))
         self.assertEqual(proc.stderr.strip(), "acr: config error")
+
+
+class GitLabTemplateTests(unittest.TestCase):
+    def test_the_settings_of_the_repositorys_config_are_not_overridden(self):
+        job = yaml.safe_load((ROOT / "templates/gitlab-ci.yml").read_text())["acr-review"]
+
+        def args(**env):
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d) / "acr").write_text("#!/bin/sh\nprintf '%s|' \"$@\"\n")
+                (Path(d) / "acr").chmod(0o755)
+                return subprocess.run(["sh", "-ec", job["script"][-1]], capture_output=True, text=True, check=True,
+                                      env={"PATH": f"{d}:/usr/bin:/bin", "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "main",
+                                           **job["variables"], **env}).stdout
+        report = "--format|gitlab|--output|gl-code-quality-report.json|--markdown|acr-summary.md|"
+        self.assertEqual(args(), "review|--base|origin/main|" + report)
+        self.assertEqual(args(ACR_FAIL_ON="medium", ACR_MIN_SEVERITY="low"),
+                         "review|--base|origin/main|--fail-on|medium|--min-severity|low|" + report)
+
+
+class DocumentedPipelineTests(unittest.TestCase):
+    """The commands of docs/ci-integrations.md, run as the CI runs them, up to the installation of acr."""
+
+    def setUp(self):
+        origin = git_repo({"README.md": "x\n"})
+        for args in (("branch", "-M", "main"), ("checkout", "-qb", "feature")):
+            subprocess.run(["git", "-C", str(origin), *args], check=True)
+        (origin / "app.py").write_text("os.system(cmd)\n")
+        for args in (("add", "."), ("commit", "-qm", "feature")):
+            subprocess.run(["git", "-C", str(origin), *args], check=True)
+        self.origin, self.work = origin, Path(tempfile.mkdtemp(prefix="acr-ci-"))
+
+    def run_documented(self, section, *clone_options, **env):
+        text = (ROOT / "docs/ci-integrations.md").read_text().split(f"## {section}\n")[1]
+        step = yaml.safe_load(text.split("```yaml\n")[1].split("```")[0])[0]
+        lines = step["script"].splitlines() if "script" in step else step["step"]["script"]
+        subprocess.run(["git", "clone", "-q", "--branch", "feature", *clone_options, f"file://{self.origin}", str(self.work / "c")], check=True)
+        (self.work / "acr").write_text(f'#!/bin/sh\nPYTHONPATH="{ROOT}" exec "{sys.executable}" -m agentic_code_review "$@"\n')
+        (self.work / "acr").chmod(0o755)
+        script = "\n".join(line for line in lines if "apt-get" not in line and "pip install" not in line)
+        return subprocess.run(["sh", "-ec", script], cwd=self.work / "c", capture_output=True, text=True,
+                              env={**os.environ, "PATH": f"{self.work}:{os.environ['PATH']}", **env})
+
+    def test_bitbucket_which_clones_one_branch(self):
+        proc = self.run_documented("Bitbucket Pipelines", "--depth", "50", "--single-branch", BITBUCKET_PR_DESTINATION_BRANCH="main")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("ACR-APP-002", (self.work / "c/test-results/acr.xml").read_text())
+
+    def test_azure_devops_which_names_the_branch_by_its_full_ref(self):
+        proc = self.run_documented("Azure DevOps", SYSTEM_PULLREQUEST_TARGETBRANCH="refs/heads/main")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("ACR-APP-002", (self.work / "c/acr.xml").read_text())
 
 
 class RepeatCommentTests(unittest.TestCase):
@@ -127,12 +189,34 @@ class RepeatCommentTests(unittest.TestCase):
         self.assertEqual(len(posted["comments"]), 1)
         self.assertIn("already commented on in an earlier run", posted["body"])
 
+    def test_one_more_copy_of_a_commented_line_gets_its_own_comment(self):
+        """Two lines with the same text have one fingerprint, as in the baseline and the GitLab report."""
+        root = git_repo({"README.md": "x\n"})
+        line = "os.system(cmd)\n"
+
+        def comments(text, earlier):
+            (root / "app.py").write_text(text)
+            sent = []
+
+            def request(method, url, token, body):
+                sent.append(body)
+                return earlier if method == "GET" else {}
+            with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_EVENT_PATH": ""}):
+                post_review(review(root, use_scanners=False), Severity.HIGH, pr=7, request=request)
+            return sent[-1]["comments"]
+        first = comments(line, [])
+        self.assertEqual([c["line"] for c in first], [1])
+        for now, text, new in ((1, line + "x = 1\n" + line, [3]), (3, line + "x = 1\n" + line, [1]),      # added below, above
+                               (None, line + "x = 1\n" + line, [3]), (None, "x = 1\n" + line, []),        # GitHub lost the place
+                               (1, line, [])):
+            self.assertEqual([c["line"] for c in comments(text, [{"body": first[0]["body"], "line": now}])], new, (now, text))
+
     def test_listing_failure_does_not_block_the_review(self):
         from agentic_code_review.github import _posted_markers
 
         def failing(method, url, token, body):
             raise GitHubError("GitHub API 403: forbidden")
-        self.assertEqual(_posted_markers("o/r", 7, "t", failing), set())
+        self.assertEqual(_posted_markers("o/r", 7, "t", failing), {})
 
 
 class RetryTests(unittest.TestCase):

@@ -73,7 +73,8 @@ class DemoTests(unittest.TestCase):
 
 class CiTemplateTests(unittest.TestCase):
     def test_gitlab_template_uses_valid_acr_flags(self):
-        import shlex
+        import os
+        import subprocess
 
         import yaml
 
@@ -81,10 +82,9 @@ class CiTemplateTests(unittest.TestCase):
         job = yaml.safe_load((DEMO.parents[1] / "templates" / "gitlab-ci.yml").read_text())["acr-review"]
         commands = [c for c in job["script"] if c.strip().startswith("acr ")]
         self.assertTrue(commands)
-        import re
-        env = {**job["variables"], "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "main"}
-        for cmd in commands:
-            expanded = re.sub(r"\$\{?(\w+)\}?", lambda m: str(env[m.group(1)]), cmd)  # as GitLab would
-            args = _parser().parse_args(shlex.split(expanded)[1:])
+        env = {**os.environ, **job["variables"], "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "main"}
+        for cmd in commands:  # expanded by a shell, as GitLab would
+            words = subprocess.run(["sh", "-uc", f"printf '%s\\n' {cmd}"], env=env, capture_output=True, text=True, check=True).stdout
+            args = _parser().parse_args(words.splitlines()[1:])
             self.assertEqual((args.command, args.format), ("review", "gitlab"))
         self.assertEqual(job["artifacts"]["reports"]["codequality"], "gl-code-quality-report.json")

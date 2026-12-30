@@ -6,6 +6,8 @@ deterministic part first means every finding is reproducible and placed on an ex
 from __future__ import annotations
 
 import fnmatch
+import os
+import sys
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -103,6 +105,8 @@ def _excluded(path: str, extra: tuple[str, ...]) -> bool:
 def _read(root: Path, path: str) -> str | None:
     p = root / path
     try:
+        if p.is_symlink():                       # as git shows it: a file of one line, the path it leads to
+            return os.readlink(p)
         if not p.is_file() or p.stat().st_size > MAX_BYTES:
             return None
         data = p.read_bytes()
@@ -151,8 +155,9 @@ def dedupe(findings: list[Finding]) -> list[Finding]:
         seen_exact.add(exact)
         twin = next((g for g in out if g.path == f.path and g.line == f.line and g.category == f.category and g.tool != f.tool), None)
         if twin is not None:
-            if f.tool not in twin.detail:
-                twin.detail = (twin.detail + f" Also reported by {f.tool} ({f.rule_id}).").strip()
+            credit = f"Also reported by {f.tool} ({f.rule_id})."
+            if credit not in twin.detail:            # each rule: trivy names several CVEs on the one line of a package
+                twin.detail = f"{twin.detail} {credit}".strip()
             continue
         out.append(f)
     return sorted(out, key=order)
@@ -178,9 +183,18 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
     skipped: list[str] = []
     timings: dict[str, float] = {}
     started = time.perf_counter()
+    # A range's line numbers are those of its last commit, which need not be what is on disk.
+    commit = (head or "HEAD") if base and not (staged or full or diff_text is not None) else None
+    elsewhere = diff.differing(root, commit) & files.keys() if commit else set()
+    if elsewhere:
+        print(f"acr: {len(elsewhere)} changed file(s) are not on disk as they are in {commit}. The rules read {commit}; "
+              "scanners and the AI reviewer's tools read the disk.", file=sys.stderr)
     for path in sorted(files):
         # In staged mode rules read what will be committed, not unstaged edits in the working tree.
-        text = _unless_minified(diff.staged_text(root, path, MAX_BYTES)) if staged else _read(root, path)
+        if staged or path in elsewhere:
+            text = _unless_minified(diff.staged_text(root, path, MAX_BYTES, commit or ""))
+        else:
+            text = _read(root, path)
         if text is None:
             skipped.append(path)
             continue

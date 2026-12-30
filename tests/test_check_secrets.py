@@ -52,6 +52,20 @@ class WhatGitIsToldToShow(InARepository):
         self.commit()
         self.assertEqual(self.found(check_secrets.run_history()), [("aws-access-key-id", "deploy.cfg")])
 
+    def test_settings_that_leave_out_the_first_commit_or_other_directories(self):
+        root = self.repo({"first.cfg": f"aws_key = {KEY}\n", "b.pem": "x\n"})
+        subprocess.run(["git", "commit", "-q", "--amend", "-m", "first"], check=True, capture_output=True)
+        (root / "docs").mkdir()
+        (root / "docs/a.txt").write_text("x\n")
+        (root / "second.cfg").write_text(f"aws_key = {KEY}\n")
+        subprocess.run(["git", "add", "-A"], check=True, capture_output=True)
+        os.chdir(root / "docs")
+        for setting, value in (("log.showRoot", "false"), ("diff.relative", "true")):
+            subprocess.run(["git", "config", setting, value], check=True)
+            self.assertEqual(self.found(check_secrets.run_history()), [("aws-access-key-id", "first.cfg"), ("forbidden-file", "b.pem")], setting)
+            self.assertEqual(self.found(check_secrets.run_staged()), [("aws-access-key-id", "second.cfg")], setting)
+            subprocess.run(["git", "config", "--unset", setting], check=True)
+
 
 class EveryAddedLine(InARepository):
     """A line of the diff is an added one by its first +, whatever the line itself holds."""
@@ -92,6 +106,16 @@ class LinesThatHoldACredential(unittest.TestCase):
         key = "AI" + "za" + "Sy4x" * 8 + "Q9-"
         self.assertEqual(check_secrets.scan_line(f'maps_js = "{key}"'), ["google-api-key"])
         self.assertEqual(check_secrets.scan_line(f"{key}7"), [])
+
+    def test_a_token_after_an_escape_or_beside_an_underscore(self):
+        tokens = {"aws-access-key-id": KEY, "github-token": "gh" + "p_" + "Ab1" * 12, "slack-token": "xo" + "xb-" + "1234567890" + "-AbCd",
+                  "google-api-key": "AI" + "za" + "Sy4x" * 8 + "Q9x", "huggingface-token": "h" + "f_" + "Ab1" * 11,
+                  "anthropic-api-key": "sk-" + "ant-" + "Ab1" * 8, "jwt": ".".join(("ey" + "J" + "Ab1" * 5,) * 2 + ("c2lnbmF0dXJl",))}
+        for rule, token in tokens.items():
+            for before, after in (("\\n", '"'), ("\\t", "\\n"), ("\\u003d", '"'), ("?k%3D", "&"), ("_", ".")):
+                self.assertIn(rule, check_secrets.scan_line(f'"text{before}{token}{after}'), before)
+        for line in ("x" + KEY, KEY + "7", "7" + tokens["github-token"], "task-" + "management-and-scheduling-overview-page"):
+            self.assertEqual(check_secrets.scan_line(line), [], line[:6])
 
     def test_a_placeholder_does_not_hide_the_value_after_it(self):
         line = 'pass' + 'word="changeme-please", api_' + 'key="' + "Zx81kQ0pLm42" + '"'

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
-from .app import _bracketed, _line, _python_strings, _report_spans, _string_end, _within
+from .app import _bracketed, _code_matches, _line, _python_strings, _report_spans, _string_end, _within
 from .base import is_test, line_matches, make, rule
 
 AI = ["ai-code"]
@@ -78,7 +78,16 @@ def _takes_a_value(text: str, pos: int, template_only: bool = False, bracketed: 
 def output_handling(path, text, lines):
     llm_var = r"(\b(completion|response|resp|output|llm_\w+|answer|generated\w*|reply)\b|choices\[|message\.content|\.content\b)"
     pat = re.compile(rf"(?<![\w.])(eval|exec)\([^)]*{llm_var}|(os\.system|subprocess\.\w+|\.execute|innerHTML\s*=|dangerouslySetInnerHTML)[^\n]*{llm_var}")
-    yield from line_matches(output_handling.info, path, lines, pat)
+    for f in line_matches(output_handling.info, path, lines, pat):
+        # The value has to be used, not the word ("--output" in a command's list), and a value passed beside the statement
+        # as a parameter is what keeps it out of the SQL.
+        if pat.search(SQL_PARAMETERS.sub(r"\1", _without_text(SQL_LITERAL.sub(".execute(sql", lines[f.line - 1])))):
+            yield f
+
+
+# .execute("INSERT INTO chats VALUES (?, ?)", (prompt, response)): the statement as a plain string, or under its usual name.
+SQL_LITERAL = re.compile(r"""\.execute(?:many)?\(\s*(?:\w+\.)?(?:text\(\s*)?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*\)?(?=\s*,)""")
+SQL_PARAMETERS = re.compile(r"(\.execute(?:many)?\(\s*\w*(?:sql|query|stmt|statement)\w*)\s*,.*", re.I)
 
 
 @rule("ACR-AI-003", "Agent given dangerous tools without guardrails (LLM06 Excessive Agency)", Severity.HIGH, "ai-security", AI,
@@ -86,7 +95,7 @@ def output_handling(path, text, lines):
       references=[OWASP_LLM])
 def excessive_agency(path, text, lines):
     pat = re.compile(r"allow_dangerous_(code|requests|deserialization)\s*=\s*True|\b(ShellTool|PythonREPLTool|BashProcess|PythonAstREPLTool|TerminalTool)\(|dangerouslyAllowCommands|auto_approve\s*=\s*True|human_in_the_loop\s*=\s*False")
-    yield from line_matches(excessive_agency.info, path, lines, pat)
+    yield from _code_matches(excessive_agency.info, path, text, lines, pat)
     # load_tools(["terminal", "python_repl", ...]) hands the agent a shell or an interpreter by name.
     by_name = re.compile(r"""load_tools\([^)]*["'](terminal|python_repl|shell|bash|requests_all|requests_post)["']""")
     yield from line_matches(excessive_agency.info, path, lines, by_name)
@@ -99,9 +108,12 @@ def model_supply_chain(path, text, lines):
     if is_test(path):      # tests load small public models and mock the rest; what ships is elsewhere
         return
     info = model_supply_chain.info
-    remote = re.compile(r"trust_remote_code\s*=\s*True")
-    yield from line_matches(info, path, lines, remote)
     strings = _python_strings(text) if path.endswith(".py") else []
+    # The argument, or its key in the options a wrapper passes on: model_kwargs={"trust_remote_code": True}. The key is a
+    # string that ends before the value; an error message or a docstring that names the option holds all of it.
+    remote = re.compile(r"""trust_remote_code(?:\s*=|["']\s*:)\s*True\b""")
+    yield from _report_spans(info, path, text, lines, {_line(text, m.start()): m.start() for m in remote.finditer(text)
+                                                      if not _within(strings, m.end() - 1)}.values(), "")
     for m in re.finditer(r"\b(torch)\.load\(|\.from_pretrained\(", text):
         if _within(strings, m.start()):
             continue                                       # a docstring that mentions the call
@@ -238,13 +250,13 @@ def agent_permissions_off(path, text, lines):
 
 
 @rule("ACR-AI-012", "Model server started with remote code execution enabled (LLM03 Supply Chain)", Severity.HIGH,
-      "ai-security", ["kubernetes", "helm-template", "dockerfile", "shell", "github-actions"],
+      "ai-security", ["kubernetes", "helm-template", "dockerfile", "compose", "shell", "github-actions"],
       fix="Drop --trust-remote-code. If a model really needs custom code, vendor and review it, and pin the model with "
           "--revision <commit> so the code you reviewed is the code that runs.",
       references=[OWASP_LLM, "https://huggingface.co/docs/transformers/models#custom-models"])
 def server_remote_code(path, text, lines):
-    # --trust-remote-code=false is the option turned off
-    pat = re.compile(r"--trust-remote-code\b(?!=['\"]?(false|0)\b)|\bTRUST_REMOTE_CODE\s*[:=]\s*['\"]?(true|1)\b"
+    # --trust-remote-code=false is the option turned off; vLLM and lm_eval take it with underscores as well
+    pat = re.compile(r"--trust[-_]remote[-_]code\b(?!=['\"]?(false|0)\b)|\bTRUST_REMOTE_CODE\s*[:=]\s*['\"]?(true|1)\b"
                      r"|name\s*:\s*['\"]?TRUST_REMOTE_CODE['\"]?\s*,\s*value\s*:\s*['\"]?(true|1)\b", re.I)
     yield from line_matches(server_remote_code.info, path, lines, pat)
     for i, line in enumerate(lines[:-1], start=1):      # Kubernetes env: value on the next line
@@ -302,15 +314,18 @@ SERVER_FILES = ["dockerfile", "compose", "kubernetes", "helm-template", "shell",
           "and cloud credentials; scanners look for them on the internet.",
       references=["https://jupyter-server.readthedocs.io/en/latest/operators/security.html"])
 def jupyter_no_auth(path, text, lines):
-    """The token or password option of ServerApp, NotebookApp or IdentityProvider set to an empty string, on a command
-    line, in a manifest's args or in a jupyter_server_config.py. Jupyter's security guide gives empty values as the
-    way to turn authentication off."""
+    """The token option of ServerApp, NotebookApp or IdentityProvider set to an empty string, on a command line, in a
+    manifest's args or in a jupyter_server_config.py, with no password set beside it. Jupyter's security guide gives
+    empty values as the way to turn authentication off. An empty password alone is the default, and leaves the token on."""
     # An empty pair of quotes, or nothing at all right after the =. On a command line a space there ends the option; in a
     # config file, c.ServerApp.token = os.environ["TOKEN"], it only comes before the value.
-    pat = re.compile(r"""\b(ServerApp|NotebookApp|IdentityProvider)\.(token|password)"""
+    pat = re.compile(r"""\b(ServerApp|NotebookApp|IdentityProvider)\.token"""
                      r"""(\s*=\s*(''(?!')|""(?!")|\\['"]\\['"])|=['"]?(\s*$|[,\]]|\s+(?=[-&|;'"\\])))""")
+    password = re.compile(r"""^(?!\s*#).*\b(ServerApp|NotebookApp|(Password)?IdentityProvider)\.(hashed_)?password(\s+=\s*|=)\\?['"]?[^\s'"\\,\]]""")
+    protected = [i for i, line in enumerate(lines, start=1) if password.search(line)]
     for f in line_matches(jupyter_no_auth.info, path, lines, pat):
-        if not lines[f.line - 1].lstrip().startswith("#"):
+        # a config file is one server's; elsewhere the options of one command are at most a few lines apart
+        if not any(path.endswith(".py") or abs(i - f.line) <= 5 for i in protected):
             yield f
 
 

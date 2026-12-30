@@ -34,6 +34,13 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(sorted(f.rule_id for f in merged), ["ACR-SEC-001", "ACR-SEC-002"])
         self.assertIn("gitleaks", merged[0].detail)
 
+    def test_dedupe_names_every_rule_it_merged(self):
+        ours = Finding("ACR-DEP-005", "a git ref", Severity.CRITICAL, "requirements.txt", 3, "acr", "dependency", detail="trivy cannot tell.")
+        cves = [Finding(f"trivy:CVE-2026-{n}", "a hole", Severity.HIGH, "requirements.txt", 3, "trivy", "dependency") for n in (1, 12)]
+        merged = dedupe([*cves, ours])
+        self.assertEqual([f.rule_id for f in merged], ["ACR-DEP-005"])
+        self.assertEqual(merged[0].detail, "trivy cannot tell. Also reported by trivy (trivy:CVE-2026-1). Also reported by trivy (trivy:CVE-2026-12).")
+
 
 class ParallelScannerTests(unittest.TestCase):
     def test_scanners_run_concurrently_and_merge_in_order(self):
@@ -360,6 +367,18 @@ class ScannerSettingsTests(unittest.TestCase):
                                  (2, f"acr: error: {name} must be a whole number of 1 or more, not '{value}'.\n"))
             self.assertEqual(acr(**{name: ""}).returncode, 0)
 
+    def test_an_empty_semgrep_config_or_effort_is_the_default(self):
+        """A workflow sets a variable from an input or a repository variable that is not there."""
+        import os
+
+        from agentic_code_review.agent.claude import ClaudeReviewer
+        for value, config, effort in (("", "p/default", "high"), ("low", "low", "low")):
+            with mock.patch.dict(os.environ, {"ACR_SEMGREP_CONFIG": value, "ACR_EFFORT": value}), \
+                    mock.patch.object(tools, "_exec", return_value="") as run:
+                tools.run_semgrep(tools.Path("."), ["a.py"])
+                self.assertEqual(run.call_args.args[0][2:4], ["--config", config])
+                self.assertEqual(ClaudeReviewer().effort, effort)
+
 
 class SarifInvocationTests(unittest.TestCase):
     def test_scanner_problems_become_notifications(self):
@@ -629,6 +648,21 @@ class ReadmeStatusTable(unittest.TestCase):
         self.assertIn(f"{len(base.REGISTRY)} built-in rules, {len(ALL_SCANNERS)} scanner adapters", row)
 
 
+class PinnedVersionTests(unittest.TestCase):
+    def test_what_users_copy_installs_the_current_release(self):
+        """The examples stayed at v0.5.0 for seven releases. A release that raises __version__ raises these with it."""
+        import re
+        from pathlib import Path
+
+        from agentic_code_review import __version__
+        root = Path(__file__).resolve().parents[1]
+        pin = re.compile(r"(?:agentic-code-review-tool[@/]|rev: |ACR_VERSION: )v(\d[\w.]*\w)")
+        for name, least in (("README.md", 2), ("docs/ci-integrations.md", 6), ("templates/gitlab-ci.yml", 2)):
+            found = pin.findall((root / name).read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(found), least, name)
+            self.assertEqual(set(found), {__version__}, name)
+
+
 class CountOptionTests(unittest.TestCase):
     def test_counts_below_one_are_refused_before_anything_runs(self):
         # --ai-max-findings -1 sliced off the last finding and reported one more unverified than there were;
@@ -674,3 +708,41 @@ class BrokenRuleTests(unittest.TestCase):
         with mock.patch.object(base, "REGISTRY", [(info, crash)]):
             found = review(root, use_scanners=False).findings
         self.assertEqual([(f.rule_id, f.title, f.line) for f in found], [("ACR-INTERNAL", "Rule ACR-X-001 failed: TypeError", 3)])
+
+
+class EncodingTests(unittest.TestCase):
+    """A character the output cannot hold costs that character, not the review."""
+
+    def acr(self, root, *args, **env):
+        import os
+        import sys
+        proc = subprocess.run([sys.executable, "-m", "agentic_code_review", "review", "--root", str(root), "--no-scanners", *args],
+                              capture_output=True, env={**os.environ, **env})
+        self.assertEqual((proc.returncode, proc.stderr), (1, b""), args)
+        return proc.stdout
+
+    def test_a_terminal_that_is_not_utf_8_gets_the_report(self):
+        root = git_repo({"app.py": "os.system(cmd)\n"})
+        for encoding in ("latin-1", "ascii"):
+            out = self.acr(root, "--all", PYTHONIOENCODING=encoding).decode(encoding)
+            self.assertIn("\\u274c **Changes requested**", out)
+            self.assertIn("`app.py:1`", out)
+
+    def test_a_file_whose_name_is_not_utf_8_is_reviewed(self):
+        import os
+        import tempfile
+        root = git_repo({"app.py": "os.system(cmd)\n"})
+        git = lambda *a, **k: subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True, **k).stdout  # noqa: E731
+        # Staged only: some file systems refuse the name.
+        blob = git("hash-object", "app.py").decode().strip()
+        git("update-index", "-z", "--index-info", input=f"100644 {blob}\t".encode() + b"caf\xe9.py\0")
+        folder = tempfile.mkdtemp(prefix="acr-out-")
+        extra = [part for kind in ("sarif", "json", "markdown") for part in (f"--{kind}", os.path.join(folder, kind))]
+        env = {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "abc", "GITHUB_EVENT_PATH": ""}
+        for fmt in ("markdown", "github", "gitlab", "junit"):
+            self.assertIn(b"ACR-APP-002", self.acr(root, "--staged", "--format", fmt, *extra, **env), fmt)
+        with open(os.path.join(folder, "sarif"), encoding="utf-8") as fh:
+            result = json.load(fh)["runs"][0]["results"][0]
+        self.assertEqual(result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"], "caf%E9.py")
+        with open(os.path.join(folder, "markdown"), encoding="utf-8") as fh:
+            self.assertIn("/caf%E9.py#L1", fh.read())

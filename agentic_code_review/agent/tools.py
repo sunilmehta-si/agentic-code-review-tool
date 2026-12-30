@@ -24,7 +24,7 @@ MAX_PATTERN = 200
 # Files that usually hold credentials. Their contents would otherwise be sent to the model provider.
 SECRET_FILES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa*", "id_ecdsa*",
                 "id_ed25519*", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "*.tfstate", "*.tfstate.*", "*.kdbx",
-                "credentials", "credentials.json", "service-account*.json", "*.tfvars")
+                "credentials", "credentials.json", "kubeconfig", "*.kubeconfig", "service-account*.json", "*.tfvars")
 SAFE_TEMPLATES = (".env.example", ".env.sample", ".env.template", ".env.dist")
 
 

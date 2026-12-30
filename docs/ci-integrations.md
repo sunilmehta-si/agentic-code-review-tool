@@ -24,11 +24,12 @@ Include the template; it runs on merge request pipelines and publishes a Code Qu
 
 ```yaml
 include:
-  - remote: https://raw.githubusercontent.com/sunilmehta-si/agentic-code-review-tool/v0.5.0/templates/gitlab-ci.yml
+  - remote: https://raw.githubusercontent.com/sunilmehta-si/agentic-code-review-tool/v0.12.0/templates/gitlab-ci.yml
 
 acr-review:
   variables:
-    ACR_FAIL_ON: high        # optional overrides
+    ACR_VERSION: v0.12.0     # the release to install
+    ACR_FAIL_ON: high        # optional override
 ```
 
 ## Jenkins
@@ -36,7 +37,7 @@ acr-review:
 ```groovy
 stage('Code review') {
   steps {
-    sh 'pip install "git+https://github.com/sunilmehta-si/agentic-code-review-tool@v0.5.0"'
+    sh 'pip install "git+https://github.com/sunilmehta-si/agentic-code-review-tool@v0.12.0"'
     sh 'acr review --base origin/main --format junit -o acr.xml --markdown acr.md'
   }
   post {
@@ -49,8 +50,8 @@ stage('Code review') {
 
 ```yaml
 - script: |
-    pip install "git+https://github.com/sunilmehta-si/agentic-code-review-tool@v0.5.0"
-    acr review --base "origin/$(System.PullRequest.TargetBranch)" --format junit -o acr.xml
+    pip install "git+https://github.com/sunilmehta-si/agentic-code-review-tool@v0.12.0"
+    acr review --base "origin/${SYSTEM_PULLREQUEST_TARGETBRANCH#refs/heads/}" --format junit -o acr.xml
   displayName: Agentic code review
 - task: PublishTestResults@2
   condition: always()
@@ -59,8 +60,8 @@ stage('Code review') {
     testResultsFiles: acr.xml
 ```
 
-Azure DevOps reports `System.PullRequest.TargetBranch` as `refs/heads/main`. Strip the prefix first, or pass
-`--base origin/main` directly.
+Azure DevOps reports the target branch as `refs/heads/main`; the shell strips the prefix. On a Windows agent, whose
+`script` step is not a POSIX shell, use a `bash` step.
 
 ## CircleCI
 
@@ -68,7 +69,7 @@ Azure DevOps reports `System.PullRequest.TargetBranch` as `refs/heads/main`. Str
 - run:
     name: Agentic code review
     command: |
-      pip install "git+https://github.com/sunilmehta-si/agentic-code-review-tool@v0.5.0"
+      pip install "git+https://github.com/sunilmehta-si/agentic-code-review-tool@v0.12.0"
       mkdir -p reports && acr review --base origin/main --format junit -o reports/acr.xml
 - store_test_results:
     path: reports
@@ -82,12 +83,13 @@ Azure DevOps reports `System.PullRequest.TargetBranch` as `refs/heads/main`. Str
     image: python:3.12-slim
     script:
       - apt-get update && apt-get install -y --no-install-recommends git
-      - pip install "git+https://github.com/sunilmehta-si/agentic-code-review-tool@v0.5.0"
-      - git fetch origin "$BITBUCKET_PR_DESTINATION_BRANCH"
+      - pip install "git+https://github.com/sunilmehta-si/agentic-code-review-tool@v0.12.0"
+      - git fetch origin "+refs/heads/$BITBUCKET_PR_DESTINATION_BRANCH:refs/remotes/origin/$BITBUCKET_PR_DESTINATION_BRANCH"
       - mkdir -p test-results && acr review --base "origin/$BITBUCKET_PR_DESTINATION_BRANCH" --format junit -o test-results/acr.xml
 ```
 
-Bitbucket picks up JUnit files under `test-results/` automatically.
+Bitbucket clones only the pull request's branch, so the fetch names where `origin/<branch>` is
+to go. It picks up JUnit files under `test-results/` automatically.
 
 ## Any other system
 
