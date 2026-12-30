@@ -80,9 +80,10 @@ def base_pin(path, text, lines):
         if not m or i not in starts:
             continue
         ref, alias = m.group(1), m.group(2)
+        built = ref.lower() in stages                  # by a stage above: in FROM golang AS golang the first is the image
         if alias:
             stages.add(alias.lower())
-        if ref.lower() in stages or ref.lower() == "scratch" or "@sha256:" in ref or "$" in ref:
+        if built or ref.lower() == "scratch" or "@sha256:" in ref or "$" in ref:
             continue
         name = ref.rsplit("/", 1)[-1]
         if ":" not in name or name.endswith(":latest"):

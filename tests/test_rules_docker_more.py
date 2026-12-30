@@ -1,5 +1,6 @@
 import unittest
 
+from agentic_code_review.rules.base import run_rules
 from tests.helpers import ids
 
 DF = {"dockerfile"}
@@ -269,6 +270,15 @@ class WorldWritable(unittest.TestCase):
             self.assertFalse(self.found(line), line)
 
 
+class StagesNamedLikeTheirImage(unittest.TestCase):
+    def found(self, text):
+        return [f.line for f in run_rules("Dockerfile", text, {"dockerfile"}) if f.rule_id == "ACR-DOCKER-001"]
+
+    def test_from_golang_as_golang_starts_from_the_image(self):
+        self.assertEqual(self.found("FROM golang AS golang\nRUN go build\nFROM golang\nUSER 1\n"), [1])
+        self.assertEqual(self.found("FROM golang:1.25 AS golang\nFROM golang AS test\nFROM test\nUSER 1\n"), [])
+
+
 class CopiedCredentials(unittest.TestCase):
     def test_the_json_form_of_copy_is_read(self):
         for line in ('COPY [".env", "/app/"]', 'COPY ["config/id_rsa", "/root/.ssh/id_rsa"]', 'ADD ["certs/server.key","/etc/ssl/"]'):
@@ -285,6 +295,7 @@ class CopiedCredentials(unittest.TestCase):
         for line in ("COPY .env .env", "COPY .env /app/", "COPY .ssh/ /root/.ssh/", "ADD .npmrc .", "COPY a.py .env /app/",
                      'COPY [".npmrc", "/root/.npmrc"]', "COPY \\\n    .env \\\n    /app/.env"):
             self.assertIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
+
 
 
 class AddRemoteUrl(unittest.TestCase):
