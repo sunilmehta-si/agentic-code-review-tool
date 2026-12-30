@@ -63,7 +63,7 @@ def _cell(text: str) -> str:
 
 def _location(f: Finding, base: str | None) -> str:
     text = f"`{_cell(f.path)}:{f.line}`"
-    return f"[{text}]({base}/{quote(f.path)}#L{f.line})" if base else text
+    return f"[{text}]({base}/{quote(f.path, errors='surrogateescape')}#L{f.line})" if base else text
 
 
 def _by_area(findings: list[Finding]) -> list[str]:
@@ -182,7 +182,7 @@ def to_sarif(result: ReviewResult) -> str:
         results.append({
             "ruleId": f.rule_id, "level": SARIF_LEVEL[f.severity],
             "message": {"text": " ".join(x for x in (f.title, f.ai_explanation or f.detail) if x)[:1000]},
-            "locations": [{"physicalLocation": {"artifactLocation": {"uri": quote(f.path)}, "region": region}}],
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": quote(f.path, errors="surrogateescape")}, "region": region}}],
             # Lets code scanning follow the same alert across commits even when line numbers shift.
             **({"partialFingerprints": {"acrFingerprint/v1": f.fingerprint}} if f.fingerprint else {}),
             "properties": {"tool": f.tool, "category": f.category, **({"aiVerdict": f.ai_verdict} if f.ai_verdict else {})},

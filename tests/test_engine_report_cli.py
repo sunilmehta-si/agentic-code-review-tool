@@ -674,3 +674,41 @@ class BrokenRuleTests(unittest.TestCase):
         with mock.patch.object(base, "REGISTRY", [(info, crash)]):
             found = review(root, use_scanners=False).findings
         self.assertEqual([(f.rule_id, f.title, f.line) for f in found], [("ACR-INTERNAL", "Rule ACR-X-001 failed: TypeError", 3)])
+
+
+class EncodingTests(unittest.TestCase):
+    """A character the output cannot hold costs that character, not the review."""
+
+    def acr(self, root, *args, **env):
+        import os
+        import sys
+        proc = subprocess.run([sys.executable, "-m", "agentic_code_review", "review", "--root", str(root), "--no-scanners", *args],
+                              capture_output=True, env={**os.environ, **env})
+        self.assertEqual((proc.returncode, proc.stderr), (1, b""), args)
+        return proc.stdout
+
+    def test_a_terminal_that_is_not_utf_8_gets_the_report(self):
+        root = git_repo({"app.py": "os.system(cmd)\n"})
+        for encoding in ("latin-1", "ascii"):
+            out = self.acr(root, "--all", PYTHONIOENCODING=encoding).decode(encoding)
+            self.assertIn("\\u274c **Changes requested**", out)
+            self.assertIn("`app.py:1`", out)
+
+    def test_a_file_whose_name_is_not_utf_8_is_reviewed(self):
+        import os
+        import tempfile
+        root = git_repo({"app.py": "os.system(cmd)\n"})
+        git = lambda *a, **k: subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True, **k).stdout  # noqa: E731
+        # Staged only: some file systems refuse the name.
+        blob = git("hash-object", "app.py").decode().strip()
+        git("update-index", "-z", "--index-info", input=f"100644 {blob}\t".encode() + b"caf\xe9.py\0")
+        folder = tempfile.mkdtemp(prefix="acr-out-")
+        extra = [part for kind in ("sarif", "json", "markdown") for part in (f"--{kind}", os.path.join(folder, kind))]
+        env = {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "abc", "GITHUB_EVENT_PATH": ""}
+        for fmt in ("markdown", "github", "gitlab", "junit"):
+            self.assertIn(b"ACR-APP-002", self.acr(root, "--staged", "--format", fmt, *extra, **env), fmt)
+        with open(os.path.join(folder, "sarif"), encoding="utf-8") as fh:
+            result = json.load(fh)["runs"][0]["results"][0]
+        self.assertEqual(result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"], "caf%E9.py")
+        with open(os.path.join(folder, "markdown"), encoding="utf-8") as fh:
+            self.assertIn("/caf%E9.py#L1", fh.read())

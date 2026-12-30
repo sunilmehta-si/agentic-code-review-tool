@@ -218,6 +218,10 @@ def _wrong_diff(text: str, root: Path) -> str:
     return ""
 
 
+def _write(path: str, report_text: str) -> None:
+    Path(path).write_text(report_text + "\n", encoding="utf-8", errors="backslashreplace")   # a file name need not be UTF-8
+
+
 def _cmd_review(args: argparse.Namespace) -> int:
     from .config import ConfigError, check_scanners, load
     try:
@@ -299,14 +303,14 @@ def _cmd_review(args: argparse.Namespace) -> int:
                 "github": lambda: report.to_github(result), "gitlab": lambda: report.to_gitlab(result),
                 "junit": lambda: report.to_junit(result, threshold)}[args.format]()
     if args.output:
-        Path(args.output).write_text(rendered + "\n", encoding="utf-8")
+        _write(args.output, rendered)
     else:
         print(rendered)
     # Extra formats come from the same result, so scanners and the AI agent run only once.
     for path, render in ((args.sarif, lambda: report.to_sarif(result)), (args.json_out, lambda: report.to_json(result, threshold)),
                          (args.md_out, lambda: report.to_markdown(result, threshold))):
         if path:
-            Path(path).write_text(render() + "\n", encoding="utf-8")
+            _write(path, render())
     if args.github_review:
         from .github import GitHubError, post_review
         try:
@@ -372,6 +376,9 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        # A terminal or a pipe that is not UTF-8 has no icons: they are printed as \u274c, and the review is not lost.
+        sys.stdout.reconfigure(errors="backslashreplace")
     args = _parser().parse_args(argv)
     if args.command in ("review", "baseline", "init") and not Path(args.root).is_dir():
         # `review --all` found no files under a mistyped root and passed.
