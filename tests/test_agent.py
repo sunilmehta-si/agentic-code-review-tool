@@ -195,7 +195,7 @@ class SecretFileToolTests(unittest.TestCase):
         self.assertIn("app.py", hits)
         self.assertIn(".env.example", hits)
         self.assertNotIn(marker, hits)
-        for name in ("id_rsa", "server.key", "terraform.tfstate", "nested/.env.production"):
+        for name in ("kubeconfig", "clusters/prod.kubeconfig", "id_rsa", "server.key", "terraform.tfstate", "nested/.env.production"):
             self.assertTrue(is_secret_file(name), name)
         self.assertFalse(is_secret_file("src/keys.py"))
 
@@ -214,6 +214,21 @@ class RedactionTests(unittest.TestCase):
         self.assertIn('name = "harmless"', out)
         self.assertIn("${TOKEN}", out)  # placeholders are not secrets
         self.assertEqual(redact("plain text"), "plain text")
+
+    def test_a_private_key_in_base64_is_masked(self):
+        """client-key-data in a kubeconfig, and tls.key in a Kubernetes Secret."""
+        import base64
+
+        from agentic_code_review.agent.redact import redact
+        for kind in ("", "RSA ", "EC ", "OPENSSH ", "ENCRYPTED "):
+            pem = f"-----BEGIN {kind}PRIVATE" + " KEY-----\n" + "MIIEowIBAAKC" * 20 + f"\n-----END {kind}PRIVATE" + " KEY-----\n"
+            value = base64.b64encode(pem.encode()).decode()
+            for line in ("    client-key-data: %s", "+  tls.key: %s", '+    "tls.key": "%s"'):
+                self.assertEqual(redact(line % value + "\n+a: 1"), line % "[REDACTED private key]" + "\n+a: 1", kind)
+            wrapped = "\n".join("+    " + value[i:i + 76] for i in range(0, 228, 76))
+            self.assertEqual(redact("+  tls.key: |\n" + wrapped), "+  tls.key: |\n+    [REDACTED private key]\n[REDACTED]\n[REDACTED]", kind)
+        public = base64.b64encode(b"-----BEGIN CERTIFICATE-----\n" + b"MIIDdzCC" * 20).decode()
+        self.assertEqual(redact(f"  tls.crt: {public}"), f"  tls.crt: {public}")
 
     def test_a_password_with_a_backtick_is_masked(self):
         # ACR-SEC-002 passes over a value with a backtick, mostly a code span in prose. Masking must not.

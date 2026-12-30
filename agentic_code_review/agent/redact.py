@@ -5,6 +5,7 @@ there, never its value.
 """
 from __future__ import annotations
 
+import base64
 import re
 
 from ..rules.dockerfile import _is_secret as env_secret
@@ -12,6 +13,9 @@ from ..rules.secrets import GENERIC_TO_MASK, NAME_OR_URL_VALUE, PROVIDER_PATTERN
 
 PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
+# The same key in base64, as client-key-data in a kubeconfig and tls.key in a Kubernetes Secret hold it. One encoding of
+# "-----BEGIN" fits, a certificate's too, so what follows is decoded.
+PEM_BASE64 = re.compile(r"LS0tLS1CRUdJTi[A-Za-z0-9+/]{40,}={0,2}((?:\n[+ -]?[ \t]*[A-Za-z0-9+/]{40,}={0,2})*)")
 # A line of a key's body: a diff sign, quotes or an escaped line end around base64, or a header (Proc-Type, DEK-Info).
 PEM_BODY = re.compile(r"""[+-]?\s*["']?(?:([A-Za-z0-9+/=]*)|[A-Za-z-]+:.*?)(?:\\n)?["']?[,;+\\]?\s*""")
 
@@ -92,8 +96,13 @@ def _redact_keys(text: str) -> str:
     return "\n".join(lines)
 
 
+def _encoded_key(m: re.Match) -> str:
+    header = base64.b64decode(m.group()[:48]).split(b"\n")[0]
+    return "[REDACTED private key]" + "\n[REDACTED]" * m.group(1).count("\n") if b" PRIVATE" in header else m.group()
+
+
 def redact(text: str) -> str:
-    text = _redact_keys(text)
+    text = PEM_BASE64.sub(_encoded_key, _redact_keys(text))
     for name, pat in PROVIDER_PATTERNS:
         text = pat.sub(f"[REDACTED {name}]", text)
 
