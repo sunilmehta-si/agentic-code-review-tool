@@ -23,7 +23,9 @@ MCP_SEC = "https://modelcontextprotocol.io/specification/draft/basic/security_be
 CRED_NAME = re.compile(r"(?i)(token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|^(proxy-)?authorization$)")
 # Settings about a credential: a limit (MAX_MCP_OUTPUT_TOKENS), or where it is kept or fetched (TOKEN_FILE, TOKEN_URL).
 NOT_CRED_NAME = re.compile(r"(?i)(tokens|file|path|dir|url|uri|endpoint|name|ttl|limit)$")
-PLACEHOLDER = re.compile(r"(?i)\$\{|\{\{|\{env:|^%\w+%$|^\$[A-Z_]|<[^>]+>|example|changeme|your[_-]|x{4,}|^env:")
+# op://vault/item/field is 1Password's reference to a secret, not the secret.
+PLACEHOLDER = re.compile(r"(?i)\$\{|\{\{|\{env:|(^|\s)(%\w+%$|\$[A-Z_])|<[^>]+>|example|change[_-]?me|placeholder|redacted|replace[_-](me|with|this)|"
+                         r"your[_-]|x{4,}|\*{4,}|^env:|^op://")
 
 
 # A string, a comment, or a comma before a closing bracket. Strings come first, so the // of a URL is not a comment.

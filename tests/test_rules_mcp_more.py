@@ -92,6 +92,14 @@ class McpStoredCredentials(unittest.TestCase):
         for value in ("Bearer ${CORP_TOKEN}", "Bearer {env:CORP_TOKEN}", "Bearer ${input:token}", "Bearer <token>"):
             self.assertEqual(self.lines({"r": {"url": "https://mcp.corp", "headers": {"Authorization": value}}}), [], value)
 
+    def test_references_and_placeholders_are_not_the_token(self):
+        for value in ("$CORP_TOKEN", "Bearer $CORP_TOKEN", "Bearer %CORP_TOKEN%", "op://Private/corp/token", "REPLACE_WITH_TOKEN",
+                      "change-me-please", "placeholder-token", "**********"):
+            self.assertEqual(self.lines({"r": {"url": "https://mcp.corp", "headers": {"Authorization": value}}}), [], value)
+            self.assertEqual(self.lines({"r": {"command": "x", "env": {"API_TOKEN": value}}}), [], value)
+        for value in (self.VALUE + "$X", f"Bearer {self.VALUE}%"):
+            self.assertEqual(len(self.lines({"r": {"command": "x", "env": {"API_TOKEN": value}}})), 1, value)
+
     def test_the_line_is_the_servers_own_when_two_take_the_same_variable(self):
         found = self.lines({"a": {"command": "x", "env": {"API_TOKEN": "${API_TOKEN}"}},
                             "b": {"command": "x", "env": {"API_TOKEN": self.VALUE}}})
