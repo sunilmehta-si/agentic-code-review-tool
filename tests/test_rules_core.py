@@ -2,6 +2,7 @@
 import time
 import unittest
 
+from agentic_code_review.agent.redact import redact
 from tests.helpers import ids
 
 PY = {"app", "lang:python"}
@@ -76,6 +77,24 @@ class SecretCoreRules(unittest.TestCase):
         for src in ("xoxb-" + "123456789012-" + "abcDEFghiJKL", "sk-" + "proj-" + "aB3dE5gH7j" * 4, "sk-" + "or-v1-" + "0a1b2c3d" * 8,
                     "sk-ant-" + "api03-" + "k9Qz_-w2Xy" * 4, "xox" + "b-your-bot-token or " + "xoxp-" + "123456789012-" + "abcDEFghiJKL"):
             self.assertIn("ACR-SEC-001", ids("README.md", f"token {src}\n", set()), src)
+
+
+class TokenBoundaries(unittest.TestCase):
+    AWS = "AK" + "IA" + "Q3EGR7ZN2KLM4XYT"
+    TOKENS = (AWS, "gh" + "p_" + "Ab1" * 12, "xo" + "xb-" + "1234567890" + "-AbCd", "AI" + "za" + "Sy4x" * 8 + "Q9x", "h" + "f_" + "Ab1" * 11,
+              "sk-" + "ant-" + "Ab1" * 8, "np" + "m_" + "Ab1" * 12, "gl" + "pat-" + "Ab1" * 7, "s" + "k_live_" + "Ab1" * 6)
+
+    def test_a_token_after_an_escape_or_beside_an_underscore(self):
+        for token in self.TOKENS:
+            for before, after in (("\\n", '"'), ("\\t", "\\n"), ("\\u003d", '"'), ("?k%3D", "&"), ("_", ".")):
+                line = f'"text{before}{token}{after}'
+                self.assertEqual(ids("log.json", line + "\n", set()), ["ACR-SEC-001"], (token[:4], before))
+                self.assertNotIn(token, redact(line), (token[:4], before))       # and no model provider is sent it
+
+    def test_a_hash_or_a_name_that_holds_the_prefix_is_not_a_token(self):
+        for text in ("x" + self.AWS, self.AWS + "7", "7" + self.TOKENS[1], "\\x" + self.AWS, "task-" + "3-management-and-scheduling-overview-page",
+                     "asset_task-" + "9f2-container-id-layout-wrapper-inner", "AK" + "IAIOSFODNN7" + "EXAMPLE_KEY", "load_hf_checkpoint_into_vllm_engine_v2"):
+            self.assertEqual(ids("a.txt", text + "\n", set()), [], text[:8])
 
 
 class AppCoreRules(unittest.TestCase):

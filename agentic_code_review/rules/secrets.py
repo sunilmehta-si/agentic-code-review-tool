@@ -6,22 +6,28 @@ import re
 from ..models import Severity
 from .base import make, rule
 
+# Where a token starts and ends, for the rule and for what is masked before it goes to a model. Not at a \b: _ is a word
+# character, and so is the last one of an escape before the token: \n, \r and \t in a notebook or a JSON log, \u003d there
+# and %3D in a URL. scripts/check_secrets.py has the same two.
+START = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2}))"
+END = r"(?![A-Za-z0-9])"
+
 PROVIDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # AWS's documentation keys end in EXAMPLE (AKIAIOSFODNN7..., the one every tutorial and mock uses)
-    ("AWS access key ID", re.compile(r"\b(AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE\b)[0-9A-Z]{16}\b")),
-    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
-    ("GitHub fine-grained token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{50,}\b")),
-    ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
+    ("AWS access key ID", re.compile(START + r"(AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE(?![A-Za-z0-9]))[0-9A-Z]{16}" + END)),
+    ("GitHub token", re.compile(START + r"gh[pousr]_[A-Za-z0-9]{36,}" + END)),
+    ("GitHub fine-grained token", re.compile(START + r"github_pat_[A-Za-z0-9_]{50,}" + END)),
+    ("Slack token", re.compile(START + r"xox[abprs]-[A-Za-z0-9-]{10,}" + END)),
     # one in 64 ends in a hyphen, which is no word boundary before a quote
-    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}(?!\w)")),
-    ("Anthropic API key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}\b")),
-    ("OpenAI API key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{32,}\b")),
-    ("Hugging Face token", re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")),
+    ("Google API key", re.compile(START + r"AIza[0-9A-Za-z_\-]{35}(?!\w)")),
+    ("Anthropic API key", re.compile(START + r"sk-ant-[A-Za-z0-9_\-]{20,}" + END)),
+    ("OpenAI API key", re.compile(START + r"sk-(?:proj-)?[A-Za-z0-9_\-]{32,}" + END)),
+    ("Hugging Face token", re.compile(START + r"hf_[A-Za-z0-9]{30,}" + END)),
     # Package registry tokens publish code under the owner's name: GitLab, npm and PyPI (formats as in gitleaks).
-    ("GitLab token", re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}")),
-    ("npm token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
-    ("PyPI token", re.compile(r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}")),
-    ("Stripe live key", re.compile(r"\b[sr]k_live_[A-Za-z0-9]{16,}\b")),
+    ("GitLab token", re.compile(START + r"glpat-[A-Za-z0-9_\-]{20,}")),
+    ("npm token", re.compile(START + r"npm_[A-Za-z0-9]{36}" + END)),
+    ("PyPI token", re.compile(START + r"pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}")),
+    ("Stripe live key", re.compile(START + r"[sr]k_live_[A-Za-z0-9]{16,}" + END)),
     ("Private key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY")),
 ]
 # A key written as ghp_xxxxxxxx..., or with your-bot-token after its prefix, in a .env.example or a README shows what one
