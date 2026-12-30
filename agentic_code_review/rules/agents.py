@@ -97,13 +97,13 @@ def mcp_unpinned(path, text, lines):
         cmd = re.sub(r"(?i)\.(exe|cmd)$", "", cmd)
         loose = None
         if cmd.endswith(("npx", "bunx", "pnpx")):
-            loose = next((p for p in _packages(args, NPX_VALUES, NPX_PACKAGE) if not re.search(r".@\d", p)), None)
+            loose = next((p for p in _packages(args, NPX_VALUES, NPX_PACKAGE) if not re.search(r".@\d", p) and not LOCAL.match(p)), None)
             why = f"runs '{public_url(loose or '')}' at whatever version is latest."
         elif cmd.endswith(("uvx", "pipx")):
             args = args[1:] if cmd.endswith("pipx") and args[:1] == ["run"] else args
             # uvx takes pkg@1.2.3 as well as pkg==1.2.3, and a git source at a commit
             loose = next((p for p in _packages(args, UVX_VALUES, UVX_PACKAGE)
-                          if "==" not in p and not re.search(r"^[\w.\[\],-]+@\d|\bgit\+\S+@[0-9a-f]{40}\b", p)), None)
+                          if "==" not in p and not LOCAL.match(p) and not re.search(r"^[\w.\[\],-]+@\d|\bgit\+\S+@[0-9a-f]{40}\b", p)), None)
             why = f"runs '{public_url(loose or '')}' unpinned."
         elif re.search(r"(^|[\\/])docker$", cmd):
             loose = _docker_image(args)
@@ -112,6 +112,10 @@ def mcp_unpinned(path, text, lines):
             why = "runs a container image without a digest."
         if loose is not None:
             yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' {why}")
+
+
+# A directory of this machine, uvx --from . or --from ${workspaceFolder}/server, has no registry version to pin.
+LOCAL = re.compile(r"\.{1,2}($|[\\/\[])|/|~|file:|\$|[A-Za-z]:[\\/]")
 
 
 # Options whose value is the next argument, and those that name the package when the command run from it has another name.

@@ -43,6 +43,14 @@ class McpPackagePins(unittest.TestCase):
             self.assertEqual(len(self.details("uvx", *args)), 1, args)
         self.assertEqual(self.details("pipx", "run", "mcp-server-fetch"), ["Server 's' runs 'mcp-server-fetch' unpinned."])
 
+    def test_a_server_in_a_local_directory_has_no_version(self):
+        for args in (["--from", ".", "docs"], ["--from", "./servers/docs", "docs"], ["--from", "${workspaceFolder}/server", "docs"], ["--from", ".[cli]", "docs"],
+                     ["--from", "/opt/docs-mcp", "docs"], ["--from", "C:\\\\src\\\\docs", "docs"]):
+            self.assertEqual(self.details("uvx", *args), [], args)
+        self.assertEqual(self.details("npx", "-y", "../docs-mcp"), [])
+        for args in (["--from", "docs-mcp", "./docs"], [".docs"]):
+            self.assertEqual(len(self.details("uvx", *args)), 1, args)
+
     def test_npx_started_through_the_windows_shell(self):
         for command, args in (("cmd", ["/c", "npx", "-y", "docs-mcp"]), ("C:\\Windows\\System32\\cmd.exe", ["/C", "npx", "docs-mcp"]),
                               ("npx.cmd", ["-y", "docs-mcp"])):
