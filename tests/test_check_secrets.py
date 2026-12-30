@@ -107,6 +107,16 @@ class LinesThatHoldACredential(unittest.TestCase):
         self.assertEqual(check_secrets.scan_line(f'maps_js = "{key}"'), ["google-api-key"])
         self.assertEqual(check_secrets.scan_line(f"{key}7"), [])
 
+    def test_a_token_after_an_escape_or_beside_an_underscore(self):
+        tokens = {"aws-access-key-id": KEY, "github-token": "gh" + "p_" + "Ab1" * 12, "slack-token": "xo" + "xb-" + "1234567890" + "-AbCd",
+                  "google-api-key": "AI" + "za" + "Sy4x" * 8 + "Q9x", "huggingface-token": "h" + "f_" + "Ab1" * 11,
+                  "anthropic-api-key": "sk-" + "ant-" + "Ab1" * 8, "jwt": ".".join(("ey" + "J" + "Ab1" * 5,) * 2 + ("c2lnbmF0dXJl",))}
+        for rule, token in tokens.items():
+            for before, after in (("\\n", '"'), ("\\t", "\\n"), ("\\u003d", '"'), ("?k%3D", "&"), ("_", ".")):
+                self.assertIn(rule, check_secrets.scan_line(f'"text{before}{token}{after}'), before)
+        for line in ("x" + KEY, KEY + "7", "7" + tokens["github-token"], "task-" + "management-and-scheduling-overview-page"):
+            self.assertEqual(check_secrets.scan_line(line), [], line[:6])
+
     def test_a_placeholder_does_not_hide_the_value_after_it(self):
         line = 'pass' + 'word="changeme-please", api_' + 'key="' + "Zx81kQ0pLm42" + '"'
         self.assertEqual(check_secrets.scan_line(line), ["hardcoded-credential"])

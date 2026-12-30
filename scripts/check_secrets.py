@@ -22,18 +22,23 @@ from dataclasses import dataclass
 
 ALLOW_MARKER = "secret-scan:allow"
 
+# Where a token starts and ends. Not at a \b: _ is a word character, and so is the last one of an escape before the token:
+# \n, \r and \t in a notebook or a JSON log, \u003d there and %3D in a URL.
+START = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2}))"
+END = r"(?![A-Za-z0-9])"
+
 RULES: list[tuple[str, re.Pattern[str]]] = [
-    ("aws-access-key-id", re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
-    ("github-fine-grained-token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{50,}\b")),
-    ("slack-token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
-    ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}(?!\w)")),
-    ("anthropic-api-key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}\b")),
-    ("openai-api-key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{32,}\b")),
-    ("stripe-live-key", re.compile(r"\b[sr]k_live_[A-Za-z0-9]{16,}\b")),
-    ("huggingface-token", re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")),
+    ("aws-access-key-id", re.compile(START + r"(AKIA|ASIA)[0-9A-Z]{16}" + END)),
+    ("github-token", re.compile(START + r"gh[pousr]_[A-Za-z0-9]{36,}" + END)),
+    ("github-fine-grained-token", re.compile(START + r"github_pat_[A-Za-z0-9_]{50,}" + END)),
+    ("slack-token", re.compile(START + r"xox[abprs]-[A-Za-z0-9-]{10,}" + END)),
+    ("google-api-key", re.compile(START + r"AIza[0-9A-Za-z_\-]{35}(?!\w)")),
+    ("anthropic-api-key", re.compile(START + r"sk-ant-[A-Za-z0-9_\-]{20,}" + END)),
+    ("openai-api-key", re.compile(START + r"sk-(?:proj-)?[A-Za-z0-9_\-]{32,}" + END)),
+    ("stripe-live-key", re.compile(START + r"[sr]k_live_[A-Za-z0-9]{16,}" + END)),
+    ("huggingface-token", re.compile(START + r"hf_[A-Za-z0-9]{30,}" + END)),
     ("private-key-block", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY")),
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
+    ("jwt", re.compile(START + r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}" + END)),
     (
         "hardcoded-credential",
         re.compile(
