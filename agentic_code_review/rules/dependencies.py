@@ -90,6 +90,8 @@ def certifi_with_compromised_roots(path: str, text: str, lines: list[str]) -> It
 INSECURE_SOURCE = re.compile(
     r"""(registry\s*=\s*"|url\s*=\s*"|"resolved"\s*:\s*"|--(?:extra-)?index-url[=\s]+|(?:^|\s)-i\s+|--find-links[=\s]+|-f\s+)"""
     r"""(http://[^\s"']+)""")
+# A requirement that is itself a URL: pkg @ http://host/pkg.whl, the URL alone, -e git+http://host/repo.
+INSECURE_REQUIREMENT = re.compile(r"""^(\s*(?:(?:-e|--editable)[=\s]+|[\w.\[\], -]+@\s*)?["']?(?:(?:git|hg|svn|bzr)\+)?)(http://[^\s"']+)""")
 THIS_MACHINE = {"localhost", "127.0.0.1", "[::1]"}
 
 
@@ -111,13 +113,33 @@ TRUSTED_HOST = re.compile(r"(?<!\S)--trusted-host[=\s]+(\S+)")
       references=("https://pip.pypa.io/en/stable/topics/https-certificates/",))
 def insecure_package_source(path: str, text: str, lines: list[str]) -> Iterable[Finding]:
     info = insecure_package_source.info
+    pip = path.lower().endswith((".txt", ".in"))
+    if path.rsplit("/", 1)[-1].lower() == "pipfile.lock":
+        yield from _insecure_pipfile_sources(info, path, lines)
+        return
     for i, line in enumerate(lines, start=1):
         if line.lstrip().startswith("#") or ignored(line, info.rule_id):
             continue
-        if url := next((m.group(2) for m in INSECURE_SOURCE.finditer(line) if _host(m.group(2)) not in THIS_MACHINE), None):
+        urls = [*INSECURE_SOURCE.finditer(line), *(INSECURE_REQUIREMENT.finditer(line) if pip else ())]
+        if url := next((m.group(2) for m in urls if _host(m.group(2)) not in THIS_MACHINE), None):
             yield make(info, path, i, f"{public_url(url)}: anyone on the network path can serve a different package.")
         elif host := next((h for h in TRUSTED_HOST.findall(COMMENT.sub("", line)) if _host(f"https://{h}") not in THIS_MACHINE), None):
             yield make(info, path, i, f"--trusted-host {host} accepts any certificate, or none, from that host.")
+
+
+PIPFILE_URL = re.compile(r'^\s*"(?:url|file)"\s*:\s*"([^"]+)"')
+
+
+def _insecure_pipfile_sources(info, path: str, lines: list[str]) -> Iterable[Finding]:
+    """A Pipfile.lock names its indexes under _meta.sources, as "url" and "verify_ssl", and a package from a URL as "file"."""
+    url = ""
+    for i, line in enumerate(lines, start=1):
+        if m := PIPFILE_URL.match(line):
+            url = m.group(1)
+            if url.startswith("http://") and _host(url) not in THIS_MACHINE:
+                yield make(info, path, i, f"{public_url(url)}: anyone on the network path can serve a different package.")
+        elif re.match(r'\s*"verify_ssl"\s*:\s*false\b', line) and url.startswith("https://") and _host(url) not in THIS_MACHINE:
+            yield make(info, path, i, f"verify_ssl is off for {public_url(url)}, so any certificate is accepted from that host.")
 
 
 EXTRA_INDEX = re.compile(r"(?<!\S)--extra-index-url[=\s]+(\S+)")

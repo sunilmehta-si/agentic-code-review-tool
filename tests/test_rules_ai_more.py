@@ -39,6 +39,15 @@ class ServerRemoteCode(unittest.TestCase):
         self.assertEqual(self.lines('args: ["--trust-remote-code=true"]'), [5])
 
 
+    def test_compose_files_and_the_underscore_spelling(self):
+        for path, src, kinds in (("compose.yaml", "services:\n  llm:\n    image: vllm/vllm-openai:v0.12.0\n    command: --model org/m --trust-remote-code\n", {"compose"}),
+                                 ("compose.yaml", "services:\n  llm:\n    environment:\n      TRUST_REMOTE_CODE: \"true\"\n", {"compose"}),
+                                 ("serve.sh", "set -e\n\n\nvllm serve org/m --trust_remote_code\n", {"shell"})):
+            self.assertEqual([f.line for f in run_rules(path, src, kinds) if f.rule_id == "ACR-AI-012"], [4], src)
+        for flag in ("--trust_remote_code=false", "--trust_remote_codes", "--no-trust-remote-code"):
+            self.assertNotIn("ACR-AI-012", [f.rule_id for f in run_rules("serve.sh", f"vllm serve org/m {flag}\n", {"shell"})], flag)
+
+
 class PublicDemoLinks(unittest.TestCase):
     def found(self, src):
         return [(f.line, f.end_line, f.severity.label()) for f in run_rules("demo.py", src, {"app", "lang:python"})
@@ -103,6 +112,19 @@ class JupyterNoAuth(unittest.TestCase):
             self.assertNotIn("ACR-AI-019", ids("run.sh", src, {"shell"}), src)
 
 
+    def test_the_token_or_the_password_is_enough(self):
+        hashed = "argon2:" + "$argon2id$v=19$abc"
+        for src in ("jupyter lab --ServerApp.token=\"$JUPYTER_TOKEN\" --ServerApp.password=''\n", "jupyter lab --ServerApp.password=''\n",
+                    f"jupyter lab --ServerApp.token='' --ServerApp.password='{hashed}'\n",
+                    f"c.IdentityProvider.token = ''\nc.PasswordIdentityProvider.hashed_password = '{hashed}'\n"):
+            self.assertNotIn("ACR-AI-019", ids("run.sh", src, {"shell"}), src)
+        for src in ("jupyter lab --ServerApp.token='' --ServerApp.password=''\n", "jupyter lab --ServerApp.token= --ServerApp.password= --ip=0.0.0.0\n",
+                    f"# --ServerApp.password='{hashed}'\njupyter lab --ServerApp.token=''\n"):
+            self.assertIn("ACR-AI-019", ids("run.sh", src, {"shell"}), src)
+        two = f"jupyter lab --ServerApp.token='' --ServerApp.password='{hashed}'\n" + "\n" * 6 + "jupyter lab --ServerApp.token=''\n"
+        self.assertEqual([f.line for f in run_rules("run.sh", two, {"shell"}) if f.rule_id == "ACR-AI-019"], [8])
+
+
 class RayAuthDisabled(unittest.TestCase):
     def test_each_way_of_turning_it_off(self):
         cases = [("Dockerfile", "FROM rayproject/ray:2.62.0\nENV RAY_AUTH_MODE=disabled\n", {"dockerfile"}),
@@ -142,6 +164,26 @@ class PromptLogging(unittest.TestCase):
             self.assertFalse(self.found(line, "a.js"), line)
 
 
+class OutputUsedAsCode(unittest.TestCase):
+    def found(self, line):
+        return [f.line for f in run_rules("chat.py", line + "\n", {"app", "ai-code", "lang:python"}) if f.rule_id == "ACR-AI-002"]
+
+    def test_storing_a_response_as_a_parameter_is_the_safe_way(self):
+        for line in ('cur.execute("INSERT INTO chats(prompt, response) VALUES (?, ?)", (prompt, response))', "db.execute(INSERT_SQL, [response.content])",
+                     'await session.execute(text("UPDATE chats SET reply = :r"), {"r": reply})', "cur.executemany(query, [(a, response) for a in b])"):
+            self.assertEqual(self.found(line), [], line)
+
+    def test_a_word_in_a_string_is_not_the_output(self):
+        for line in ('subprocess.run(["ffmpeg", "-i", src, "--output", dst])', 'subprocess.run(["curl", url], check=True, input="response")'):
+            self.assertEqual(self.found(line), [], line)
+
+    def test_output_that_becomes_code_is_still_reported(self):
+        for line in ("cur.execute(response.content)", 'cur.execute(f"SELECT * FROM {response}")', 'cur.execute(f"DELETE FROM {answer}", (uid,))',
+                     'cur.execute("SELECT " + completion, (uid,))', "sandbox.execute(language, response)", 'subprocess.run(["bash", "-c", response.text])',
+                     'os.system(f"run {output}")', "eval(resp.choices[0].message.content)", 'el.innerHTML = f"<p>{reply}</p>"'):
+            self.assertEqual(self.found(line), [1], line)
+
+
 class ModelLoading(unittest.TestCase):
     AI = {"app", "ai-code", "lang:python"}
 
@@ -161,6 +203,21 @@ class ModelLoading(unittest.TestCase):
         for src in ("AutoModel.from_pretrained(**model_args)\n", "def f():\n    \"\"\"Calls AutoTokenizer.from_pretrained(name) lazily.\"\"\"\n",
                     "# model = AutoModel.from_pretrained('org/m')\n"):
             self.assertEqual(self.lines(src), [], src)
+
+
+    def test_remote_code_allowed_in_a_dict_of_options(self):
+        for src in ('e = HuggingFaceEmbeddings(model_name=M, model_kwargs={"trust_remote_code": True})\n', "opts = {'trust_remote_code': True}\n",
+                    "cfg = AutoConfig.from_pretrained(name, revision=SHA, trust_remote_code=True)\n"):
+            self.assertEqual(self.lines(src), [1], src)
+        self.assertEqual(self.lines('opts = {"trust_remote_code": False, "x": True}\n'), [])
+
+    def test_a_message_that_names_an_option_does_not_set_it(self):
+        for src in ('raise ValueError(f"{name} needs trust_remote_code=True")\n', 'def f():\n    """Set trust_remote_code=True only for reviewed models."""\n',
+                    "# trust_remote_code=True\n"):
+            self.assertEqual(self.lines(src), [], src)
+        found = lambda src: [f.line for f in run_rules("a.py", src, self.AI) if f.rule_id == "ACR-AI-003"]  # noqa: E731
+        self.assertEqual(found('"""Never hand an agent ShellTool() or set auto_approve=True."""\n'), [])
+        self.assertEqual(found("tools = [ShellTool()]\nagent = Agent(auto_approve=True)\n"), [1, 2])
 
 
 class SystemPromptBuiltFromValues(unittest.TestCase):

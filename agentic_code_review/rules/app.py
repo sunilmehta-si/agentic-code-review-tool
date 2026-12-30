@@ -45,13 +45,34 @@ def sql_formatting(path, text, lines):
             continue
         if ignored(src, info.rule_id) or src.lstrip().startswith(("#", "//")):
             continue
+        if m.group(1).lower() == "query" and _is_promql(_bracketed(text, m.start(), "(")):
+            continue
         reported.add(line)
         f = make(info, path, line)
         last = _line(text, end)
         f.end_line = last if last > line else None
         yield f
-    yield from (f for f in line_matches(info, path, lines, sql_js) if f.line not in reported)
-    yield from (f for f in line_matches(info, path, lines, sql_go) if f.line not in reported)
+    for pattern in (sql_js, sql_go):
+        for f in line_matches(info, path, lines, pattern):
+            start = pattern.search(lines[f.line - 1]).start()
+            call = _bracketed("\n".join(lines[f.line - 1:f.line + 19]), start, "(")          # a raw string may go on below
+            if f.line not in reported and not (call.lower().startswith(".query(") and _is_promql(call)):
+                yield f
+
+
+# A Prometheus client's method is called query as well, and PromQL has no placeholders to pass a value through. What only
+# PromQL has: a range (x[5m], also with the window filled in), an aggregation that opens an expression, its functions, a
+# label matcher.
+PROMQL = re.compile(r"""\[(?:\d+[smhdwy]|%[sdv]|\$?\{[^{}\n]*\})+(?::[^\]\n]*)?\]"""
+                    r"""|[("'`,*/+<>=-]\s*(?:sum|avg|min|max|count|group|stddev|stdvar|topk|bottomk|quantile|count_values)\s*(?:(?:by|without)\s*)?\("""
+                    r"""|\b(?:i?rate|increase|i?delta|histogram_quantile|label_replace|predict_linear|\w+_over_time)\s*\("""
+                    r"""|\w\{+\s*\w+\s*(?:=~|!~|!=|=)\s*\\?["'%]""")
+# One of SQL's own words followed by what it takes; a label named from, or verb="update", is neither.
+SQL_WORD = re.compile(r"""\b(?:select|insert|update|delete|from|where|into|join|values|having|merge|truncate|drop|alter|create)\s+[\w*"'`({%$\[]""", re.I)
+
+
+def _is_promql(call: str) -> bool:
+    return bool(PROMQL.search(call[:2000])) and not SQL_WORD.search(call[:2000])
 
 
 # SQLAlchemy takes the statement wrapped: session.execute(text(f"SELECT ..."))
@@ -696,10 +717,14 @@ def py_http_no_timeout(path, text, lines):
     dict_ = re.search(r"\brequests\s*(?::[^=\n]+)?=(?!=)|\bfor\s[^\n]*\brequests\b[^\n]*\bin\b|\bdef\s+\w+\([^)]*\brequests\b", text) \
         and not re.search(r"^\s*(?:import\s[^\n]*|from\s[^\n]*\bimport\s[^\n]*)\brequests\b", text, re.M)
     spans = [m.start() for m in call.finditer(text)
-             if not (dict_ and m.group(1)) and not re.search(r"\btimeout\s*=", _bracketed(text, m.start(), "("))
+             if not (dict_ and m.group(1)) and not TIMEOUT_SET.search(_own_arguments(text, m.start()))
              and not (m.group().endswith("urlopen(") and _third_is_timeout(_own_arguments(text, m.start())))
              and not _within(strings, m.start())]
     yield from _report_spans(py_http_no_timeout.info, path, text, lines, spans, "")
+
+
+# timeout=None is how both libraries spell "wait forever".
+TIMEOUT_SET = re.compile(r"\btimeout\s*=(?!\s*None\s*[,)])")
 
 
 def _third_is_timeout(call: str) -> bool:

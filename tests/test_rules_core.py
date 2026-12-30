@@ -2,6 +2,7 @@
 import time
 import unittest
 
+from agentic_code_review.agent.redact import redact
 from tests.helpers import ids
 
 PY = {"app", "lang:python"}
@@ -42,6 +43,17 @@ class SecretCoreRules(unittest.TestCase):
             self.assertEqual(ids("a.json", line + "\n", set()), [], line)
 
 
+    def test_a_secret_key_with_a_keys_value_is_reported(self):
+        value = "k39fJ2mQ8z" + "Lp0vTx7#w"
+        for line in (f'SECRET_KEY = "{value}"', f'app.secret_key = "{value}"', f"  secretKey: '{value}',",
+                     f'"AWS_SECRET_KEY": "{value}"'):
+            self.assertEqual(ids("settings.py", line + "\n", set()), ["ACR-SEC-002"], line)
+        # the name of a key in a Secret, a reference to one, or a variable
+        for quiet in ("tls.crt", "postgresPassword", "db-password-2024", "DJANGO_SECRET_KEY_V2", "changeme-in-production-2024",
+                      "arn:aws:secretsmanager:eu-west-1:123456789012:secret:App-Q2w3"):
+            self.assertEqual(ids("settings.py", f'secretKey: "{quiet}"\n', set()), [], quiet)
+        self.assertEqual(ids("settings.py", f'tokenKey = "{value}"\n', set()), [])
+
     HEADER = "-----BEGIN RSA PRIVATE " + "KEY-----"
     BODY = "MIIEpAIBAAKCAQEAx7Kq2mN9pL4rT8vW1yZ3" * 2
 
@@ -56,6 +68,33 @@ class SecretCoreRules(unittest.TestCase):
                     f'"private_key": "{self.HEADER}\\nREDACTED\\n"\n', f"{self.HEADER}\n...\n",
                     'id: AKIAIOSFODNN7' + 'EXAMPLE\n'):
             self.assertEqual(ids("a.ts", src, set()), [], src)
+
+    def test_a_token_spelled_in_words_is_not_one(self):
+        for src in ("SLACK_BOT_TOKEN=xox" + "b-your-bot-token", "token: xox" + "b-YOUR-TOKEN-HERE", "KEY=sk-ant-" + "your-api-key-goes-right-here",
+                    "KEY=sk-ant-api03-" + "your-key-here-0123456789", '<a href="/s' + 'k-podmienky-pouzivania-sluzby-a-ochrana-udajov">',
+                    ".s" + "k-estimator-doc-link-container-label {"):
+            self.assertNotIn("ACR-SEC-001", ids("README.md", src + "\n", set()), src)
+        for src in ("xoxb-" + "123456789012-" + "abcDEFghiJKL", "sk-" + "proj-" + "aB3dE5gH7j" * 4, "sk-" + "or-v1-" + "0a1b2c3d" * 8,
+                    "sk-ant-" + "api03-" + "k9Qz_-w2Xy" * 4, "xox" + "b-your-bot-token or " + "xoxp-" + "123456789012-" + "abcDEFghiJKL"):
+            self.assertIn("ACR-SEC-001", ids("README.md", f"token {src}\n", set()), src)
+
+
+class TokenBoundaries(unittest.TestCase):
+    AWS = "AK" + "IA" + "Q3EGR7ZN2KLM4XYT"
+    TOKENS = (AWS, "gh" + "p_" + "Ab1" * 12, "xo" + "xb-" + "1234567890" + "-AbCd", "AI" + "za" + "Sy4x" * 8 + "Q9x", "h" + "f_" + "Ab1" * 11,
+              "sk-" + "ant-" + "Ab1" * 8, "np" + "m_" + "Ab1" * 12, "gl" + "pat-" + "Ab1" * 7, "s" + "k_live_" + "Ab1" * 6)
+
+    def test_a_token_after_an_escape_or_beside_an_underscore(self):
+        for token in self.TOKENS:
+            for before, after in (("\\n", '"'), ("\\t", "\\n"), ("\\u003d", '"'), ("?k%3D", "&"), ("_", ".")):
+                line = f'"text{before}{token}{after}'
+                self.assertEqual(ids("log.json", line + "\n", set()), ["ACR-SEC-001"], (token[:4], before))
+                self.assertNotIn(token, redact(line), (token[:4], before))       # and no model provider is sent it
+
+    def test_a_hash_or_a_name_that_holds_the_prefix_is_not_a_token(self):
+        for text in ("x" + self.AWS, self.AWS + "7", "7" + self.TOKENS[1], "\\x" + self.AWS, "task-" + "3-management-and-scheduling-overview-page",
+                     "asset_task-" + "9f2-container-id-layout-wrapper-inner", "AK" + "IAIOSFODNN7" + "EXAMPLE_KEY", "load_hf_checkpoint_into_vllm_engine_v2"):
+            self.assertEqual(ids("a.txt", text + "\n", set()), [], text[:8])
 
 
 class AppCoreRules(unittest.TestCase):

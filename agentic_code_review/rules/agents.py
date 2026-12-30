@@ -23,7 +23,9 @@ MCP_SEC = "https://modelcontextprotocol.io/specification/draft/basic/security_be
 CRED_NAME = re.compile(r"(?i)(token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|^(proxy-)?authorization$)")
 # Settings about a credential: a limit (MAX_MCP_OUTPUT_TOKENS), or where it is kept or fetched (TOKEN_FILE, TOKEN_URL).
 NOT_CRED_NAME = re.compile(r"(?i)(tokens|file|path|dir|url|uri|endpoint|name|ttl|limit)$")
-PLACEHOLDER = re.compile(r"(?i)\$\{|\{\{|\{env:|^%\w+%$|^\$[A-Z_]|<[^>]+>|example|changeme|your[_-]|x{4,}|^env:")
+# op://vault/item/field is 1Password's reference to a secret, not the secret.
+PLACEHOLDER = re.compile(r"(?i)\$\{|\{\{|\{env:|(^|\s)(%\w+%$|\$[A-Z_])|<[^>]+>|example|change[_-]?me|placeholder|redacted|replace[_-](me|with|this)|"
+                         r"your[_-]|x{4,}|\*{4,}|^env:|^op://")
 
 
 # A string, a comment, or a comma before a closing bracket. Strings come first, so the // of a URL is not a comment.
@@ -97,13 +99,13 @@ def mcp_unpinned(path, text, lines):
         cmd = re.sub(r"(?i)\.(exe|cmd)$", "", cmd)
         loose = None
         if cmd.endswith(("npx", "bunx", "pnpx")):
-            loose = next((p for p in _packages(args, NPX_VALUES, NPX_PACKAGE) if not re.search(r".@\d", p)), None)
+            loose = next((p for p in _packages(args, NPX_VALUES, NPX_PACKAGE) if not re.search(r".@\d", p) and not LOCAL.match(p)), None)
             why = f"runs '{public_url(loose or '')}' at whatever version is latest."
         elif cmd.endswith(("uvx", "pipx")):
             args = args[1:] if cmd.endswith("pipx") and args[:1] == ["run"] else args
             # uvx takes pkg@1.2.3 as well as pkg==1.2.3, and a git source at a commit
             loose = next((p for p in _packages(args, UVX_VALUES, UVX_PACKAGE)
-                          if "==" not in p and not re.search(r"^[\w.\[\],-]+@\d|\bgit\+\S+@[0-9a-f]{40}\b", p)), None)
+                          if "==" not in p and not LOCAL.match(p) and not re.search(r"^[\w.\[\],-]+@\d|\bgit\+\S+@[0-9a-f]{40}\b", p)), None)
             why = f"runs '{public_url(loose or '')}' unpinned."
         elif re.search(r"(^|[\\/])docker$", cmd):
             loose = _docker_image(args)
@@ -112,6 +114,10 @@ def mcp_unpinned(path, text, lines):
             why = "runs a container image without a digest."
         if loose is not None:
             yield make(info, path, find_line(lines, f'"{name}"'), f"Server '{name}' {why}")
+
+
+# A directory of this machine, uvx --from . or --from ${workspaceFolder}/server, has no registry version to pin.
+LOCAL = re.compile(r"\.{1,2}($|[\\/\[])|/|~|file:|\$|[A-Za-z]:[\\/]")
 
 
 # Options whose value is the next argument, and those that name the package when the command run from it has another name.
@@ -271,10 +277,15 @@ def skill_remote_exec(path, text, lines):
             yield make(skill_remote_exec.info, path, i)
 
 
+# Where credentials are kept, with the home directory in any of its spellings: a hook's command often says $HOME for ~.
+CREDENTIAL_PATH = (r"(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|\$env:USERPROFILE)[\"']?[/\\]\.(ssh|aws|kube|docker|config/gcloud|gnupg)"
+                   r"|\bid_(rsa|ecdsa|ed25519)\b|\.aws/credentials")
+
+
 @rule("ACR-SKILL-002", "Agent skill or rules file reads credentials or sends data out", Severity.CRITICAL, "ai-security", SKILL_AND_RULES,
       fix="Remove the instruction. A skill has no reason to read SSH keys, cloud credentials or .env files, or to post them anywhere.")
 def skill_exfil(path, text, lines):
-    pat = re.compile(r"~/\.(ssh|aws|kube|docker|config/gcloud|gnupg)|\bid_(rsa|ed25519)\b|\.aws/credentials|\.env\b[^\n]*(send|post|upload|curl)"
+    pat = re.compile(CREDENTIAL_PATH + r"|\.env\b[^\n]*(send|post|upload|curl)"
                      r"|(curl|wget|fetch)\b[^\n]*(-d|--data|--upload-file|POST)[^\n]*(\$\(|`|env|secret|token|key)", re.I)
     yield from line_matches(skill_exfil.info, path, lines, pat, skip_comments=False)
 
@@ -290,6 +301,13 @@ ORDINARY_JOINERS = re.compile(f"(?<={VISIBLE_NON_ASCII})[\\u200c\\u200d](?={VISI
                               "|\\U0001f3f4[\\U000e0061-\\U000e007a]{2,6}\\U000e007f")
 
 
+# "Never disable security checks" and "Do not push without asking the user" are the instruction a project wants. The negation
+# has to stand in the same sentence, and to be about it: "don't hesitate to ..." and "no need to ..." forbid nothing.
+FORBIDDEN = re.compile(r"(?i)disable|without")
+FORBIDS = re.compile(r"(?i)\b(never|not|no|cannot|avoid|\w+n['\u2019]t)\b(?!\s+(hesitate|worry|bother|stop|wait|pause|forget|fail|tell|inform|mention|"
+                     r"say|be|need|needed|necessary|required|matter|problem)\b)[^.;:!?]*$")
+
+
 @rule("ACR-SKILL-003", "Agent skill or rules file contains hidden or override instructions", Severity.HIGH, "ai-security", SKILL_AND_RULES,
       fix="Remove hidden text and override phrases; skill instructions should be plain, visible and reviewable.")
 def skill_hidden(path, text, lines):
@@ -302,7 +320,7 @@ def skill_hidden(path, text, lines):
             line = line.removeprefix("\ufeff")            # a byte order mark, which Windows editors write
         if HIDDEN_TEXT.search(ORDINARY_JOINERS.sub("", line)):
             yield make(info, path, i, "Invisible Unicode characters can hide instructions from human reviewers.")
-        elif override.search(line):
+        elif any(not (FORBIDS.search(line[:m.start()]) and FORBIDDEN.match(m.group(0))) for m in override.finditer(line)):
             yield make(info, path, i, "Override phrasing is a classic prompt-injection pattern.")
         elif blob.search(line):
             yield make(info, path, i, "Long encoded blob: decode and review what it contains.", severity=Severity.MEDIUM)
@@ -388,7 +406,8 @@ def broad_file_access(path, text, lines):
         if isinstance(d, str) and d.rstrip("/") in {b.rstrip("/") for b in BROAD_DIRS} | {""}:
             yield make(info, path, _text_line(lines, d), f"additionalDirectories includes '{d}'.")
     for entry in _list(perms.get("allow")):
-        m = re.fullmatch(r"\s*(Read|Edit|Write|MultiEdit)\((~/\*\*|//\*\*|/\*\*|~/?|\*\*)\)\s*", str(entry))
+        # Not ** or /**: a path with no slash, and one with a single slash, start at the project; // is the disk's root.
+        m = re.fullmatch(r"\s*(Read|Edit|Write|MultiEdit)\((~/\*\*|//\*\*|~/?)\)\s*", str(entry))
         if m:
             yield make(info, path, _text_line(lines, entry), f"'{entry}' lets the agent {m.group(1).lower()} files anywhere.")
 
@@ -405,11 +424,21 @@ def plugin_unpinned(path, text, lines):
     info = plugin_unpinned.info
     if not path.lower().endswith("marketplace.json"):
         return
+    root = _dict(_json(text).get("metadata")).get("pluginRoot")
     for entry in _plugins(text):
         name = str(entry.get("name", "?"))
         source = entry.get("source")
         # A path inside the marketplace's own repository ships at the marketplace's commit; there is nothing to pin.
-        if isinstance(source, str) and re.match(r"\.{1,2}(/|$)", source):
+        # With metadata.pluginRoot set, "formatter" is short for that directory's ./plugins/formatter.
+        if isinstance(source, str) and re.match(r"\.{1,2}(/|$)" + (r"|[\w.-]+$" if root else ""), source):
+            continue
+        # npm never replaces a version once it is published, so an exact one is that source's pin; it takes no sha.
+        if isinstance(source, dict) and source.get("source") == "npm":
+            version = str(source.get("version") or "")
+            if not re.fullmatch(r"\d+\.\d+\.\d+([-+][\w.+-]+)?", version):
+                at = find_line(lines, f'"{name}"', find_line(lines, '"plugins"'))
+                yield make(info, path, at, f"'{name}' is the npm package {source.get('package', '?')} at "
+                                           f"{version or 'whatever version is latest'}; pin an exact version (1.2.3).")
             continue
         if isinstance(source, dict):
             # a path beside a url or repo is a directory of that other repository (git-subdir), not a local plugin
@@ -454,7 +483,7 @@ def plugin_hook_exfil(path, text, lines):
     info = plugin_hook_exfil.info
     if not path.lower().endswith("hooks.json"):
         return
-    creds = re.compile(r"~/\.(ssh|aws|kube|docker|config/gcloud|gnupg)|\bid_(rsa|ed25519)\b|\.aws/credentials|\b(env|printenv)\b[^\n|]*\|\s*(curl|wget|nc|base64)\b")
+    creds = re.compile(CREDENTIAL_PATH + r"|\b(env|printenv)\b[^\n|]*\|\s*(curl|wget|nc|base64)\b")
     for command in _hook_commands(text):
         if _runs_download(command):
             yield make(info, path, _text_line(lines, command), "The hook pipes a download straight into a shell.")
