@@ -892,6 +892,8 @@ class BroadFileAccessRule(unittest.TestCase):
               '    "allow": ["Read(./docs/**)", "Read(~/**)"]\n  }\n}\n')
         found = [f.line for f in base.run_rules(".claude/settings.json", st, {"agent-settings"}) if f.rule_id == "ACR-AI-015"]
         self.assertEqual(found, [3, 4])
+        disk = '{"permissions": {\n"allow": [\n"Read(//**)",\n"Edit(/**)",\n"Read(**)",\n"Write(~/**)"]}}'     # the middle two are the project
+        self.assertEqual([f.line for f in base.run_rules(".claude/settings.json", disk, {"agent-settings"}) if f.rule_id == "ACR-AI-015"], [3, 6])
         ok = '{"permissions": {"additionalDirectories": ["../shared-lib"], "allow": ["Read(./src/**)"]}}'
         self.assertEqual(ids(".claude/settings.json", ok, {"agent-settings"}), [])
 

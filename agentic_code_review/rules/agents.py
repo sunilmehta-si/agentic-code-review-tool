@@ -406,7 +406,8 @@ def broad_file_access(path, text, lines):
         if isinstance(d, str) and d.rstrip("/") in {b.rstrip("/") for b in BROAD_DIRS} | {""}:
             yield make(info, path, _text_line(lines, d), f"additionalDirectories includes '{d}'.")
     for entry in _list(perms.get("allow")):
-        m = re.fullmatch(r"\s*(Read|Edit|Write|MultiEdit)\((~/\*\*|//\*\*|/\*\*|~/?|\*\*)\)\s*", str(entry))
+        # Not ** or /**: a path with no slash, and one with a single slash, start at the project; // is the disk's root.
+        m = re.fullmatch(r"\s*(Read|Edit|Write|MultiEdit)\((~/\*\*|//\*\*|~/?)\)\s*", str(entry))
         if m:
             yield make(info, path, _text_line(lines, entry), f"'{entry}' lets the agent {m.group(1).lower()} files anywhere.")
 
