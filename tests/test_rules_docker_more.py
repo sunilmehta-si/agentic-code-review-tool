@@ -158,6 +158,13 @@ class PackagesAsTheShellReadsThem(unittest.TestCase):
                     "pip --version && npm install", "pip --no-cache-dir download flask", "pip --quiet list | grep install flask"):
             self.assertEqual(self.details(cmd), [], cmd)
 
+    def test_a_package_beside_a_requirements_file(self):
+        for cmd in ("pip install -r requirements.txt gunicorn", "pip install gunicorn --requirement requirements/prod.txt", "pip install -e . gunicorn"):
+            self.assertEqual(self.details(cmd), ["'gunicorn' has no version."], cmd)
+        for cmd in ("pip install -r requirements.txt gunicorn==23.0.0", "pip install -r requirements.txt -r dev.txt", "pip install -e src",
+                    "pip install -c constraints.txt gunicorn", "pip install --constraint=constraints.txt gunicorn"):
+            self.assertEqual(self.details(cmd), [], cmd)
+
     def test_a_template_placeholder_is_a_variable(self):
         for cmd in ("pip install ${{ MLFLOW_INSTALL }}", "pip install {{ packages | join(' ') }}", "pip install flask=={{ version }}",
                     "npm install -g pnpm@{{ pnpm_version }}"):

@@ -328,7 +328,7 @@ def copy_from_pin(path, text, lines):
 
 
 # pip and npm options whose value is the next word (pip install --help, npm help install).
-OPTIONS_WITH_VALUES = {"-t", "--target", "--platform", "--python-version", "--implementation", "--abi", "--root", "--prefix",
+OPTIONS_WITH_VALUES = {"-r", "--requirement", "-e", "--editable", "-t", "--target", "--platform", "--python-version", "--implementation", "--abi", "--root", "--prefix",
                        "--only-binary", "--no-binary", "--progress-bar", "--cache-dir", "--src", "--log", "--trusted-host",
                        "-i", "--index-url", "--extra-index-url", "-f", "--find-links", "--upgrade-strategy", "--python",
                        "--root-user-action", "--report", "--config-settings", "-C", "--global-option", "--timeout",
@@ -385,8 +385,9 @@ def unpinned_install(path, text, lines):
             # and a package or version from a variable ("$PKGS", pnpm@${PNPM_VERSION}) is pinned, or not, where it is set.
             pkgs = [a for i, a in enumerate(args) if i not in values and not a.strip("\"'").startswith(("-", ".", "$"))
                     and a not in ("install",) and ("/" not in a or NPM_SCOPED.fullmatch(a.strip("\"'")))]
-            # -r/-c files, -e ., URLs and local paths are pinned elsewhere or deliberate; a bare name is the problem
-            if any(a in ("-r", "--requirement", "-c", "--constraint", "-e", "--editable") for a in args) or not pkgs:
+            # -r files, -e ., URLs and local paths are pinned elsewhere or deliberate, and a -c file pins the names beside it;
+            # a bare name is the problem, also after -r requirements.txt
+            if any(re.match(r"-c|--constraint\b", a) for a in args if m.group("pip") is not None) or not pkgs:
                 continue
             loose = [p for p in pkgs if not re.search(r"==|@\d|@v\d|@v?\$|@\^|@~|@[0-9a-f]{7,}", p.split(";")[0]) and not p.endswith((".whl", ".tar.gz", ".tgz"))]
             loose_all += [f"'{p}' has a range, not an exact version" if re.search(r"[<>~!]=?", p.split(";")[0]) else f"'{p}' has no version"
