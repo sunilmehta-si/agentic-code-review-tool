@@ -57,6 +57,15 @@ class SecretCoreRules(unittest.TestCase):
                     'id: AKIAIOSFODNN7' + 'EXAMPLE\n'):
             self.assertEqual(ids("a.ts", src, set()), [], src)
 
+    def test_a_token_spelled_in_words_is_not_one(self):
+        for src in ("SLACK_BOT_TOKEN=xox" + "b-your-bot-token", "token: xox" + "b-YOUR-TOKEN-HERE", "KEY=sk-ant-" + "your-api-key-goes-right-here",
+                    "KEY=sk-ant-api03-" + "your-key-here-0123456789", '<a href="/s' + 'k-podmienky-pouzivania-sluzby-a-ochrana-udajov">',
+                    ".s" + "k-estimator-doc-link-container-label {"):
+            self.assertNotIn("ACR-SEC-001", ids("README.md", src + "\n", set()), src)
+        for src in ("xoxb-" + "123456789012-" + "abcDEFghiJKL", "sk-" + "proj-" + "aB3dE5gH7j" * 4, "sk-" + "or-v1-" + "0a1b2c3d" * 8,
+                    "sk-ant-" + "api03-" + "k9Qz_-w2Xy" * 4, "xox" + "b-your-bot-token or " + "xoxp-" + "123456789012-" + "abcDEFghiJKL"):
+            self.assertIn("ACR-SEC-001", ids("README.md", f"token {src}\n", set()), src)
+
 
 class AppCoreRules(unittest.TestCase):
     def test_tls_verification_off(self):

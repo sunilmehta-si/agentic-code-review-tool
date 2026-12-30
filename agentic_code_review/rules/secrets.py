@@ -24,8 +24,10 @@ PROVIDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Stripe live key", re.compile(r"\b[sr]k_live_[A-Za-z0-9]{16,}\b")),
     ("Private key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY")),
 ]
-# A key written as ghp_xxxxxxxx... in a .env.example or a README shows what one looks like.
-SHOWN_FORM = re.compile(r"x{8,}", re.I)
+# A key written as ghp_xxxxxxxx..., or with your-bot-token after its prefix, in a .env.example or a README shows what one
+# looks like. And words joined by hyphens after the prefix are a name, a CSS class or a Slovak page's address
+# (/sk-ochrana-osobnych-...): a generated key mixes digits and cases inside its parts.
+SHOWN_FORM = re.compile(r"(?i:x{8,}|[_-]your[_-])|^[a-z]+(?:[_-]+(?:[a-z]{1,20}|[A-Z]{1,20})){2,}$")
 # The name may be a quoted key ("password": in JSON, os.environ["API_KEY"] =), annotated (password: str = in Python and
 # TypeScript) or assigned with := (Go) or => (Ruby, PHP).
 _ASSIGN = r"['\"]?\]?\s*(?::=|=>|:\s*[a-z][\w.\[\]| ]{0,40}=|[:=])\s*"
