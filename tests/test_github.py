@@ -65,7 +65,8 @@ class GitHubReviewTests(unittest.TestCase):
 class ActionStepTests(unittest.TestCase):
     """The steps of action.yml run in the checkout of the pull request, whose files are not to be trusted."""
 
-    def run_step(self, name, files, **env):
+    def run_step(self, name, files, reports=None, **env):
+        """Run one step in a checkout with `files`; `reports` are what acr writes there."""
         steps = yaml.safe_load((ROOT / "action.yml").read_text())["runs"]["steps"]
         script = next(s for s in steps if s.get("name") == name)["run"]
         with tempfile.TemporaryDirectory() as d:
@@ -74,7 +75,11 @@ class ActionStepTests(unittest.TestCase):
             tools.mkdir()
             for path, body in files.items():
                 (work / path).write_text(body)
-            for tool, body in (("python", f'exec "{sys.executable}" "$@"'), ("acr", 'echo "$@" > args\n' + env.pop("ACR", "exit 0"))):
+            (Path(d) / "reports").mkdir()
+            for path, body in (reports or {}).items():
+                (Path(d) / "reports" / path).write_text(body)
+            env["ACR"] = "\n".join([f'cp "{d}/reports/{path}" .' for path in reports or {}] + [env.get("ACR", "exit 0")])
+            for tool, body in (("python", f'exec "{sys.executable}" "$@"'), ("acr", 'echo "$@" > args\n' + env.pop("ACR"))):
                 (tools / tool).write_text(f"#!/bin/sh\n{body}\n")
                 (tools / tool).chmod(0o755)
             proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=work, capture_output=True,
@@ -84,12 +89,13 @@ class ActionStepTests(unittest.TestCase):
             return proc, read("out"), read("ran") or read("args")
 
     REPORT = """{"findings": [{"ai_verdict": null}, {"ai_verdict": "false_positive"}], "gate": {"blocking": 1}}"""
+    REPORTS = {"acr-report.json": REPORT, "acr-summary.md": "x\n"}
 
     def test_a_module_in_the_pull_request_is_not_imported(self):
         planted = 'open("ran", "w").write("planted")\n'
         _, _, did = self.run_step("Install agentic-code-review-tool", {"pip.py": planted}, AI="none", ACTION_PATH="/nonexistent")
         self.assertNotIn("planted", did)
-        proc, out, did = self.run_step("Review the pull request", {"json.py": planted, "acr-report.json": self.REPORT, "acr-summary.md": "x\n"})
+        proc, out, did = self.run_step("Review the pull request", {"json.py": planted}, self.REPORTS)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn("planted", did)
         self.assertIn("findings=1\nblocking=1\n", out)
@@ -98,9 +104,14 @@ class ActionStepTests(unittest.TestCase):
     def test_the_gate_of_the_repositorys_config_is_not_overridden(self):
         action = yaml.safe_load((ROOT / "action.yml").read_text())
         self.assertEqual(action["inputs"]["fail-on"]["default"], "")
-        report = {"acr-report.json": self.REPORT, "acr-summary.md": "x\n"}
-        self.assertNotIn("--fail-on", self.run_step("Review the pull request", report, FAIL_ON="")[2])
-        self.assertIn("--fail-on medium", self.run_step("Review the pull request", report, FAIL_ON="medium")[2])
+        self.assertNotIn("--fail-on", self.run_step("Review the pull request", {}, self.REPORTS, FAIL_ON="")[2])
+        self.assertIn("--fail-on medium", self.run_step("Review the pull request", {}, self.REPORTS, FAIL_ON="medium")[2])
+
+    def test_reports_that_the_pull_request_brings_are_not_taken_for_acrs(self):
+        clean = {"acr-report.json": '{"findings": [], "gate": {"blocking": 0}}', "acr-summary.md": "all clean\n", "acr.sarif": "{}\n"}
+        proc, out, did = self.run_step("Review the pull request", clean, SARIF="acr.sarif", ACR="ls > ran; exit 2")
+        self.assertEqual((proc.returncode, out), (2, "sarif=acr.sarif\n"))
+        self.assertNotIn("acr", did)
 
     def test_a_run_that_stopped_early_keeps_its_exit_code(self):
         proc, out, _ = self.run_step("Review the pull request", {}, ACR="echo 'acr: config error' >&2; exit 2")

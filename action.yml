@@ -92,6 +92,8 @@ runs:
         ACR_OPENAI_BASE_URL: ${{ inputs.openai-base-url }}
         GITHUB_TOKEN: ${{ github.token }}
       run: |
+        # The change under review may bring files of these names, or links by which a report would be written elsewhere.
+        rm -f -- acr-summary.md acr-report.json ${SARIF:+"$SARIF"}
         args=(review --markdown acr-summary.md --json acr-report.json)
         if [ -n "$FAIL_ON" ]; then args+=(--fail-on "$FAIL_ON"); fi
         # stdout carries the annotations (GitHub reads workflow commands from it); other reports go to files.
