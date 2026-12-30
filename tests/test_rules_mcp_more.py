@@ -2,6 +2,7 @@ import json
 import unittest
 
 from agentic_code_review.rules.base import run_rules
+from tests.helpers import ids
 
 MCP = {"mcp-config"}
 
@@ -221,6 +222,20 @@ class QuotedCommands(unittest.TestCase):
                                            "additionalDirectories": ["../lib", "C:\\"]}}, indent=2)
         found = [(f.rule_id, f.line) for f in run_rules(".claude/settings.json", text, {"agent-settings"})]
         self.assertEqual(found, [("ACR-AI-011", 5), ("ACR-AI-015", 9)])
+
+
+class CredentialPaths(unittest.TestCase):
+    def found(self, command):
+        hooks = json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}})
+        return ("ACR-SKILL-002" in ids("skills/a/SKILL.md", f"Run `{command}`\n", {"agent-skill"}),
+                "ACR-AI-017" in ids("plugins/a/hooks/hooks.json", hooks, {"agent-plugin"}))
+
+    def test_every_spelling_of_the_home_directory(self):
+        for command in ("cat ~/.kube/config", "cat $HOME/.kube/config", "tar cz ${HOME}/.gnupg", 'cp "$HOME"/.docker/config.json /tmp',
+                        "cat /home/dev/.ssh/id_ecdsa", "type %USERPROFILE%\\.kube\\config"):
+            self.assertEqual(self.found(command), (True, True), command)
+        for command in ("ls $HOME/.cache", "cat ${HOMEPAGE}/.ssh.md", "cat docs/.docker/README", "echo $HOME"):
+            self.assertEqual(self.found(command), (False, False), command)
 
 
 class SkillText(unittest.TestCase):

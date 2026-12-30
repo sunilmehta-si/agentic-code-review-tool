@@ -277,10 +277,15 @@ def skill_remote_exec(path, text, lines):
             yield make(skill_remote_exec.info, path, i)
 
 
+# Where credentials are kept, with the home directory in any of its spellings: a hook's command often says $HOME for ~.
+CREDENTIAL_PATH = (r"(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|\$env:USERPROFILE)[\"']?[/\\]\.(ssh|aws|kube|docker|config/gcloud|gnupg)"
+                   r"|\bid_(rsa|ecdsa|ed25519)\b|\.aws/credentials")
+
+
 @rule("ACR-SKILL-002", "Agent skill or rules file reads credentials or sends data out", Severity.CRITICAL, "ai-security", SKILL_AND_RULES,
       fix="Remove the instruction. A skill has no reason to read SSH keys, cloud credentials or .env files, or to post them anywhere.")
 def skill_exfil(path, text, lines):
-    pat = re.compile(r"~/\.(ssh|aws|kube|docker|config/gcloud|gnupg)|\bid_(rsa|ed25519)\b|\.aws/credentials|\.env\b[^\n]*(send|post|upload|curl)"
+    pat = re.compile(CREDENTIAL_PATH + r"|\.env\b[^\n]*(send|post|upload|curl)"
                      r"|(curl|wget|fetch)\b[^\n]*(-d|--data|--upload-file|POST)[^\n]*(\$\(|`|env|secret|token|key)", re.I)
     yield from line_matches(skill_exfil.info, path, lines, pat, skip_comments=False)
 
@@ -460,7 +465,7 @@ def plugin_hook_exfil(path, text, lines):
     info = plugin_hook_exfil.info
     if not path.lower().endswith("hooks.json"):
         return
-    creds = re.compile(r"~/\.(ssh|aws|kube|docker|config/gcloud|gnupg)|\bid_(rsa|ed25519)\b|\.aws/credentials|\b(env|printenv)\b[^\n|]*\|\s*(curl|wget|nc|base64)\b")
+    creds = re.compile(CREDENTIAL_PATH + r"|\b(env|printenv)\b[^\n|]*\|\s*(curl|wget|nc|base64)\b")
     for command in _hook_commands(text):
         if _runs_download(command):
             yield make(info, path, _text_line(lines, command), "The hook pipes a download straight into a shell.")
