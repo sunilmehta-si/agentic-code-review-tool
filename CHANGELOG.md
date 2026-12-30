@@ -183,6 +183,40 @@ about, and containers that share a name are no longer merged, so a baseline made
 - Masking before text goes to a model, and `ACR-SEC-002`: a long run of `token.token.` took seconds.
 - `scripts/check_secrets.py` finds a credential under a name in quotes (`"password": "..."`).
 
+#### Review round of 30 December
+
+39 defects, each with a test. Over 56 repositories on disk the sweep reports 8,639 findings before and 8,628 after; every
+finding that came or went was read.
+
+- **`acr review --base A --head B` reads the files of commit B.** It read what was on disk, so a review of a branch that
+  is not checked out passed without its new files being opened. Scanners and the AI reviewer's tools still read the disk,
+  and a note says so when the two differ.
+- **What the AI reviewer is sent:** a private key in base64 (a kubeconfig's `client-key-data`, a Secret's `tls.key`) is
+  masked, as is a token that follows a written `\n`, `%3D` or an underscore, which `ACR-SEC-001` and
+  `scripts/check_secrets.py` missed as well. `kubeconfig` files are refused.
+- **The action removes files named like its reports before it runs.** A pull request could bring its own.
+- **`--diff-file` refuses a patch it cannot review** with exit 2: one in UTF-16, an error page, or paths that are not
+  under `--root`. Each passed as a change without findings.
+- Symbolic links are not followed, so a link cannot bring a file from outside the repository into the review.
+- A terminal or pipe that is not UTF-8, a Latin-1 byte in the diff and a file name outside UTF-8 no longer lose the
+  review. An empty `ACR_EFFORT` or `ACR_SEMGREP_CONFIG` means the default.
+- OpenAI's reasoning models are asked again with `max_completion_tokens` and without a temperature when they refuse the
+  first request.
+- A second copy of a commented line gets its own pull request comment. A finding that stands for several names every
+  rule, not the first of each tool.
+- The GitLab template follows `fail_on` and `min_severity` in `.acr.yml`. The examples install v0.12.0, not v0.5.0, and
+  a test ties them to the version; Bitbucket's fetches the target branch, Azure's strips `refs/heads/`.
+- Newly reported: `timeout=None` (`ACR-APP-021`), `SECRET_KEY = "..."` with a real value (`ACR-SEC-002`), a module at
+  `>= 20.0` (`ACR-TF-006`), a requirement that is an `http://` URL and a `Pipfile.lock` with an http index or
+  `verify_ssl: false` (`ACR-DEP-002`), `FROM golang AS golang` (`ACR-DOCKER-001`), `COPY .env*` (`ACR-DOCKER-009`), a
+  loose package after `-r requirements.txt` (`ACR-DOCKER-012`), `{"trust_remote_code": True}` (`ACR-AI-004`),
+  `--trust_remote_code` and Compose files (`ACR-AI-012`), and `$HOME/.ssh` for `~/.ssh` (`ACR-SKILL-002`, `ACR-AI-017`).
+- Quiet now: PromQL in `.query(...)` (`ACR-APP-001`), a response stored as a SQL parameter (`ACR-AI-002`), an option
+  named in a docstring or message (`ACR-AI-003`, `-004`), an empty Jupyter password with the token on (`ACR-AI-019`),
+  MCP servers in a local directory (`ACR-MCP-001`), `Bearer $TOKEN` and `op://` (`ACR-MCP-002`), "never push without
+  asking" (`ACR-SKILL-003`), `Read(**)`, which is the project (`ACR-AI-015`), a plugin at an exact npm version
+  (`ACR-AI-016`), a Slack prefix before `your-bot-token` (`ACR-SEC-001`) and the values of uv's options (`ACR-DOCKER-012`).
+
 ## [0.12.0] - 2026-12-15
 
 23 new rules and five widened ones, 128 to 151. The Kubernetes rules now cover every control of the Pod Security
