@@ -85,19 +85,22 @@ def _request(method: str, url: str, token: str, body: dict | None = None) -> dic
     raise GitHubError("GitHub API request failed after retries.")
 
 
-def _posted_markers(repo: str, number: int, token: str, request) -> set[str]:
-    """Fingerprints of findings this tool already commented on in earlier runs (best effort)."""
-    seen: set[str] = set()
+def _posted_markers(repo: str, number: int, token: str, request) -> dict[str, list]:
+    """The findings this tool already commented on in earlier runs (best effort): for each fingerprint the line every
+    comment is on now, None where GitHub no longer shows it on the diff."""
+    seen: dict[str, list] = {}
     try:
         for page in range(1, MAX_PAGES + 1):
             batch = request("GET", f"{API}/repos/{repo}/pulls/{number}/comments?per_page=100&page={page}", token, None)
             if not isinstance(batch, list):
                 break
-            seen.update(m for c in batch for m in MARKER_RE.findall(str((c or {}).get("body", ""))))
+            for c in batch:
+                for m in MARKER_RE.findall(str((c or {}).get("body", ""))):
+                    seen.setdefault(m, []).append(c.get("line"))
             if len(batch) < 100:
                 break
     except GitHubError:
-        return set()  # listing is an optimisation; never block the review on it
+        return {}  # listing is an optimisation; never block the review on it
     return seen
 
 
@@ -110,9 +113,29 @@ def _comment_line(result: ReviewResult, f: Finding) -> int:
     return min((n for n in changed.added_lines if f.line <= n <= (f.end_line or f.line)), default=f.line)
 
 
-def build_review(result: ReviewResult, threshold: Severity | None, commit_id: str | None, already: set[str] = frozenset()) -> dict:
+def _not_commented(result: ReviewResult, shown: list[Finding], already: dict[str, list]) -> list[Finding]:
+    """The findings without a comment of their own. Lines with the same text share a fingerprint, so one comment stands for
+    one of them: the one it is on, else the first."""
+    left = {fp: list(lines) for fp, lines in already.items()}
+    rest = []
+    for f in shown:
+        lines = left.get(f.fingerprint, [])
+        if (line := _comment_line(result, f)) in lines:
+            lines.remove(line)
+        else:
+            rest.append(f)
+    fresh = set()
+    for f in sorted(rest, key=lambda f: f.line):
+        if lines := left.get(f.fingerprint):
+            lines.pop()
+        else:
+            fresh.add(id(f))
+    return [f for f in shown if id(f) in fresh]
+
+
+def build_review(result: ReviewResult, threshold: Severity | None, commit_id: str | None, already: dict[str, list] | None = None) -> dict:
     shown = [f for f in result.findings if f.ai_verdict != "false_positive"]
-    fresh = [f for f in shown if not f.fingerprint or f.fingerprint not in already]
+    fresh = _not_commented(result, shown, already or {})
     comments = [{"path": f.path, "line": _comment_line(result, f), "side": "RIGHT",
                  "body": comment_body(f) + (f"\n\n{MARKER.format(f.fingerprint)}" if f.fingerprint else "")}
                 for f in fresh[:MAX_INLINE]]

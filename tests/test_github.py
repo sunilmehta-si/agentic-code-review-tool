@@ -127,12 +127,34 @@ class RepeatCommentTests(unittest.TestCase):
         self.assertEqual(len(posted["comments"]), 1)
         self.assertIn("already commented on in an earlier run", posted["body"])
 
+    def test_one_more_copy_of_a_commented_line_gets_its_own_comment(self):
+        """Two lines with the same text have one fingerprint, as in the baseline and the GitLab report."""
+        root = git_repo({"README.md": "x\n"})
+        line = "os.system(cmd)\n"
+
+        def comments(text, earlier):
+            (root / "app.py").write_text(text)
+            sent = []
+
+            def request(method, url, token, body):
+                sent.append(body)
+                return earlier if method == "GET" else {}
+            with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_EVENT_PATH": ""}):
+                post_review(review(root, use_scanners=False), Severity.HIGH, pr=7, request=request)
+            return sent[-1]["comments"]
+        first = comments(line, [])
+        self.assertEqual([c["line"] for c in first], [1])
+        for now, text, new in ((1, line + "x = 1\n" + line, [3]), (3, line + "x = 1\n" + line, [1]),      # added below, above
+                               (None, line + "x = 1\n" + line, [3]), (None, "x = 1\n" + line, []),        # GitHub lost the place
+                               (1, line, [])):
+            self.assertEqual([c["line"] for c in comments(text, [{"body": first[0]["body"], "line": now}])], new, (now, text))
+
     def test_listing_failure_does_not_block_the_review(self):
         from agentic_code_review.github import _posted_markers
 
         def failing(method, url, token, body):
             raise GitHubError("GitHub API 403: forbidden")
-        self.assertEqual(_posted_markers("o/r", 7, "t", failing), set())
+        self.assertEqual(_posted_markers("o/r", 7, "t", failing), {})
 
 
 class RetryTests(unittest.TestCase):
