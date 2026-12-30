@@ -112,6 +112,19 @@ class JupyterNoAuth(unittest.TestCase):
             self.assertNotIn("ACR-AI-019", ids("run.sh", src, {"shell"}), src)
 
 
+    def test_the_token_or_the_password_is_enough(self):
+        hashed = "argon2:" + "$argon2id$v=19$abc"
+        for src in ("jupyter lab --ServerApp.token=\"$JUPYTER_TOKEN\" --ServerApp.password=''\n", "jupyter lab --ServerApp.password=''\n",
+                    f"jupyter lab --ServerApp.token='' --ServerApp.password='{hashed}'\n",
+                    f"c.IdentityProvider.token = ''\nc.PasswordIdentityProvider.hashed_password = '{hashed}'\n"):
+            self.assertNotIn("ACR-AI-019", ids("run.sh", src, {"shell"}), src)
+        for src in ("jupyter lab --ServerApp.token='' --ServerApp.password=''\n", "jupyter lab --ServerApp.token= --ServerApp.password= --ip=0.0.0.0\n",
+                    f"# --ServerApp.password='{hashed}'\njupyter lab --ServerApp.token=''\n"):
+            self.assertIn("ACR-AI-019", ids("run.sh", src, {"shell"}), src)
+        two = f"jupyter lab --ServerApp.token='' --ServerApp.password='{hashed}'\n" + "\n" * 6 + "jupyter lab --ServerApp.token=''\n"
+        self.assertEqual([f.line for f in run_rules("run.sh", two, {"shell"}) if f.rule_id == "ACR-AI-019"], [8])
+
+
 class RayAuthDisabled(unittest.TestCase):
     def test_each_way_of_turning_it_off(self):
         cases = [("Dockerfile", "FROM rayproject/ray:2.62.0\nENV RAY_AUTH_MODE=disabled\n", {"dockerfile"}),

@@ -314,15 +314,18 @@ SERVER_FILES = ["dockerfile", "compose", "kubernetes", "helm-template", "shell",
           "and cloud credentials; scanners look for them on the internet.",
       references=["https://jupyter-server.readthedocs.io/en/latest/operators/security.html"])
 def jupyter_no_auth(path, text, lines):
-    """The token or password option of ServerApp, NotebookApp or IdentityProvider set to an empty string, on a command
-    line, in a manifest's args or in a jupyter_server_config.py. Jupyter's security guide gives empty values as the
-    way to turn authentication off."""
+    """The token option of ServerApp, NotebookApp or IdentityProvider set to an empty string, on a command line, in a
+    manifest's args or in a jupyter_server_config.py, with no password set beside it. Jupyter's security guide gives
+    empty values as the way to turn authentication off. An empty password alone is the default, and leaves the token on."""
     # An empty pair of quotes, or nothing at all right after the =. On a command line a space there ends the option; in a
     # config file, c.ServerApp.token = os.environ["TOKEN"], it only comes before the value.
-    pat = re.compile(r"""\b(ServerApp|NotebookApp|IdentityProvider)\.(token|password)"""
+    pat = re.compile(r"""\b(ServerApp|NotebookApp|IdentityProvider)\.token"""
                      r"""(\s*=\s*(''(?!')|""(?!")|\\['"]\\['"])|=['"]?(\s*$|[,\]]|\s+(?=[-&|;'"\\])))""")
+    password = re.compile(r"""^(?!\s*#).*\b(ServerApp|NotebookApp|(Password)?IdentityProvider)\.(hashed_)?password(\s+=\s*|=)\\?['"]?[^\s'"\\,\]]""")
+    protected = [i for i, line in enumerate(lines, start=1) if password.search(line)]
     for f in line_matches(jupyter_no_auth.info, path, lines, pat):
-        if not lines[f.line - 1].lstrip().startswith("#"):
+        # a config file is one server's; elsewhere the options of one command are at most a few lines apart
+        if not any(path.endswith(".py") or abs(i - f.line) <= 5 for i in protected):
             yield f
 
 
