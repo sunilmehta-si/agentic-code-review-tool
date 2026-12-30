@@ -52,6 +52,20 @@ class WhatGitIsToldToShow(InARepository):
         self.commit()
         self.assertEqual(self.found(check_secrets.run_history()), [("aws-access-key-id", "deploy.cfg")])
 
+    def test_settings_that_leave_out_the_first_commit_or_other_directories(self):
+        root = self.repo({"first.cfg": f"aws_key = {KEY}\n", "b.pem": "x\n"})
+        subprocess.run(["git", "commit", "-q", "--amend", "-m", "first"], check=True, capture_output=True)
+        (root / "docs").mkdir()
+        (root / "docs/a.txt").write_text("x\n")
+        (root / "second.cfg").write_text(f"aws_key = {KEY}\n")
+        subprocess.run(["git", "add", "-A"], check=True, capture_output=True)
+        os.chdir(root / "docs")
+        for setting, value in (("log.showRoot", "false"), ("diff.relative", "true")):
+            subprocess.run(["git", "config", setting, value], check=True)
+            self.assertEqual(self.found(check_secrets.run_history()), [("aws-access-key-id", "first.cfg"), ("forbidden-file", "b.pem")], setting)
+            self.assertEqual(self.found(check_secrets.run_staged()), [("aws-access-key-id", "second.cfg")], setting)
+            subprocess.run(["git", "config", "--unset", setting], check=True)
+
 
 class EveryAddedLine(InARepository):
     """A line of the diff is an added one by its first +, whatever the line itself holds."""

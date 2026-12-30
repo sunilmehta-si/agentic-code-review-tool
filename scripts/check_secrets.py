@@ -102,9 +102,14 @@ def forbidden_name(path: str) -> bool:
     return any(fnmatch.fnmatch(base, pat) for pat in FORBIDDEN_FILES)
 
 
+# Over the user's own settings, which can leave out all of the first commit, and every file that is not below the current
+# directory.
+SETTINGS = ("-c", "log.showRoot=true", "-c", "diff.relative=false")
+
+
 def git(*args: str) -> str:
     # Decoded here: text=True would make a line break of a lone carriage return inside a line.
-    return subprocess.run(["git", *args], check=True, capture_output=True).stdout.decode("utf-8", errors="replace")
+    return subprocess.run(["git", *SETTINGS, *args], check=True, capture_output=True).stdout.decode("utf-8", errors="replace")
 
 
 def names(*args: str) -> list[str]:
