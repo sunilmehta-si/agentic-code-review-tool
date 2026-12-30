@@ -278,9 +278,10 @@ def build_verification_off(path, text, lines):
                            re.compile(r"(?<!\S)(-[a-zA-Z]*k[a-zA-Z]*|--insecure|--no-check-certificate)\b"))
 
 
+# Also by a pattern that takes it in: .env*, .ssh/*, certs/*.key.
 CREDENTIAL_FILE = (r"(?<=[\s/\"\[,])(\.env(?![\w.-]*(example|sample|template))[\w.-]*|id_rsa|id_ecdsa|id_ed25519"
-                   r"|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.aws/?|\.ssh/?|[\w.-]*\.key|credentials\.json"
-                   r"|[\w.-]*\.tfstate)([\"\s,\]]|$)")
+                   r"|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.aws/?|\.ssh/?|[\w.*-]*\.key|credentials\.json"
+                   r"|[\w.*-]*\.tfstate)\*?([\"\s,\]]|$)")
 
 
 @rule("ACR-DOCKER-009", "Credential file copied into the image", Severity.HIGH, "container", DF,

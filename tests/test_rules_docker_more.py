@@ -296,6 +296,11 @@ class CopiedCredentials(unittest.TestCase):
                      'COPY [".npmrc", "/root/.npmrc"]', "COPY \\\n    .env \\\n    /app/.env"):
             self.assertIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
 
+    def test_a_pattern_that_takes_the_file_in(self):
+        for line in ("COPY .env* ./", "COPY package.json .npmrc* ./", "COPY certs/*.key /etc/ssl/", "COPY .ssh/* /root/.ssh/", 'COPY ["id_rsa*", "/k/"]'):
+            self.assertIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
+        for line in ("COPY .env.example* ./", "COPY *.keys ./", "COPY *.py ./", "COPY app* /app/.env"):
+            self.assertNotIn("ACR-DOCKER-009", ids("Dockerfile", f"FROM debian:13\n{line}\nUSER 10001\n", DF), line)
 
 
 class AddRemoteUrl(unittest.TestCase):
