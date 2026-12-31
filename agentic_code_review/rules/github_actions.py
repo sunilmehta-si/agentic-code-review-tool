@@ -23,6 +23,8 @@ UNTRUSTED = re.compile(r"\bgithub\.event\.(issue|pull_request|comment|review|rev
 # The base branch of a pull request is one of the repository's own branches, chosen from a list, not typed by the
 # author; KServe's workflows merge it in a run step, and that is not an injection.
 BASE_REF = re.compile(r"\bgithub\.event\.pull_request\.base\.(ref|sha)\b")
+# The event printed whole, or one object of it, with every title and body it holds.
+WHOLE_EVENT = re.compile(r"\btoJSON\(\s*github(?:\.event(?:\.(?:issue|pull_request|comment|review|discussion|head_commit|commits|workflow_run))?)?\s*\)", re.I)
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}")
 # What an expression uses without printing it: the arguments of a check, both sides of a comparison, what ! negates, and
 # the condition of `condition && value`.
@@ -57,7 +59,8 @@ def _dotted(expression: str) -> str:
 
 def _untrusted(text: str) -> bool:
     """Whether a ${{ }} in `text` prints something an outsider wrote."""
-    return any(UNTRUSTED.search(_printed(BASE_REF.sub("''", _dotted(m.group(1))))) for m in EXPRESSION.finditer(text))
+    return any(UNTRUSTED.search(_printed(WHOLE_EVENT.sub("github.head_ref", BASE_REF.sub("''", _dotted(m.group(1))))))
+               for m in EXPRESSION.finditer(text))
 
 
 def _run_block_lines(lines: list[str]) -> set[int]:

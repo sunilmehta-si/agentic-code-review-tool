@@ -72,6 +72,14 @@ class ExpressionsThatPrintUntrustedText(unittest.TestCase):
                            "github.event['pull_request']['base']['ref']"):
             self.assertEqual(self.found(expression), [], expression)
 
+    def test_the_whole_event_holds_the_text_too(self):
+        for expression in ("toJSON(github.event)", "toJson( github )", "toJSON(github.event.issue)", "toJSON(github.event.pull_request)",
+                           "toJSON(github['event'])"):
+            self.assertEqual(len(self.found(expression)), 1, expression)
+        for expression in ("toJSON(github.event.issue.number)", "toJSON(github.event.inputs)", "toJSON(github.repository)", "toJSON(matrix)",
+                           "contains(toJSON(github.event), 'x')", "toJSON(github.event) != '{}'"):
+            self.assertEqual(self.found(expression), [], expression)
+
     def test_a_comparison_or_a_check_prints_true_or_false(self):
         for expression in ("github.event.issue.title == 'x'", "'x' != github.event.issue.title", "github.head_ref == github.ref_name",
                            "contains(github.event.issue.title, 'x')", "startsWith(toJSON(github.event.comment.body), '/run')",
