@@ -52,6 +52,26 @@ class JavaScriptExec(unittest.TestCase):
         self.assertEqual(ids("a.py", "exec('x = ' + src)\n", {"app", "lang:python"}), ["ACR-APP-003"])
 
 
+class GoContextArguments(unittest.TestCase):
+    def found(self, body):
+        src = f"package a\n\nfunc f() {{\n{body}\n}}\n"
+        return [(f.rule_id, f.line) for f in run_rules("svc/a.go", src, {"app", "lang:go"}) if f.rule_id in ("ACR-APP-001", "ACR-APP-002")]
+
+    def test_a_statement_after_any_context(self):
+        for ctx in ("ctx", "context.Background()", "r.Context()", "c.Request.Context()", "s.ctx"):
+            for body in (f'db.QueryContext({ctx}, "SELECT * FROM t WHERE id = "+id)', f'conn.Exec({ctx}, fmt.Sprintf("DROP TABLE %s", t))',
+                         f'tx.QueryRow({ctx},\n\tfmt.Sprintf("SELECT %s FROM t", c))'):
+                self.assertEqual(self.found(body), [("ACR-APP-001", 4)], body)
+            self.assertEqual(self.found(f'db.QueryContext({ctx}, "SELECT * FROM t WHERE id = $1", a+b)'), [])
+
+    def test_a_shell_after_any_context(self):
+        for ctx in ("ctx", "context.Background()", "r.Context()", "s.ctx"):
+            self.assertEqual(self.found(f'exec.CommandContext({ctx}, "bash", "-c", script)'), [("ACR-APP-002", 4)], ctx)
+            self.assertEqual(self.found(f'exec.CommandContext({ctx}, "bash", "-c", "ls /tmp")'), [], ctx)
+            self.assertEqual(self.found(f'exec.CommandContext({ctx}, name, "-c", script)'), [], ctx)
+        self.assertEqual(self.found('exec.Command(\n\t"sh", "-c",\n\tfmt.Sprintf("rm -rf %s", dir))'), [("ACR-APP-002", 4)])
+
+
 class JavaScriptExecOverLines(unittest.TestCase):
     def found(self, src):
         return [(f.line, f.end_line) for f in run_rules("build.js", src, {"app", "lang:javascript"}) if f.rule_id == "ACR-APP-002"]

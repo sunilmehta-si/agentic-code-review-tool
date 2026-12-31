@@ -17,6 +17,8 @@ from .base import ignored, is_test, line_matches, make, rule
 PY = ["lang:python"]
 JS = ["lang:javascript", "lang:typescript"]
 GO = ["lang:go"]
+# The context a Go call takes first, if it takes one: ctx, r.Context(), context.Background(), s.ctx.
+GO_CONTEXT = r"(?:[\w.]{0,80}(?:[cC]tx|[cC]ontext)\b[\w.]{0,80}(?:\([^()\n]*\))?,\s*)?"      # bounded, or a long word is read again and again
 
 
 @rule("ACR-APP-001", "SQL built with string formatting", Severity.HIGH, "app-security", PY + JS + GO,
@@ -31,7 +33,7 @@ def sql_formatting(path, text, lines):
     info = sql_formatting.info
     # database/sql, sqlx, pgx and GORM: the statement is the first argument; fmt.Sprintf or + on it is the bug
     # (not Get or Select: sqlx's take the destination first, and http.Client.Get takes a URL, which is often built)
-    sql_go = re.compile(r"""\.(Query|QueryRow|Exec|Prepare|Raw|Where)(Context)?\(\s*(ctx,\s*)?(fmt\.Sprintf\(|"[^"]*"\s*\+)""")
+    sql_go = re.compile(r"""\.(Query|QueryRow|Exec|Prepare|Raw|Where)(Context)?\(\s*""" + GO_CONTEXT + r"""(fmt\.Sprintf\(|"[^"\n]*"\s*\+)""")
     # Python and JavaScript: the statement is read as a whole string, wherever it ends. Its own quotes ('" + name + "'")
     # and percent signs (LIKE '%admin%') are text, and the call may run over several lines.
     strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
@@ -53,11 +55,11 @@ def sql_formatting(path, text, lines):
         last = _line(text, end)
         f.end_line = last if last > line else None
         yield f
-    for f in line_matches(info, path, lines, sql_go):
-        start = sql_go.search(lines[f.line - 1]).start()
-        call = _bracketed("\n".join(lines[f.line - 1:f.line + 19]), start, "(")              # a raw string may go on below
-        if f.line not in reported and not (call.lower().startswith(".query(") and _is_promql(call)):
-            yield f
+    for m in sql_go.finditer(text):
+        call = _bracketed(text, m.start(), "(")
+        if _line(text, m.start()) not in reported and not (call.lower().startswith(".query(") and _is_promql(call)):
+            reported.add(_line(text, m.start()))
+            yield from _report_spans(info, path, text, lines, [m.start()], "")
 
 
 # A Prometheus client's method is called query as well, and PromQL has no placeholders to pass a value through. What only
@@ -177,7 +179,7 @@ def shell_injection(path, text, lines):
     js = re.compile(r"""(\b(child_process|childProcess|cp)\.|child_process["']\)\.|(?<![\w.$]))exec(Sync)?\(\s*""")  # acr:ignore
     # a shell asked to parse a command that is not one literal closing the call: the third argument starts with
     # something other than a quote (a variable, a Sprintf), or is a literal followed by a + rather than the )
-    go = re.compile(r"""\bexec\.Command(Context)?\(\s*(ctx,\s*)?"(/bin/)?(sh|bash|zsh|dash|cmd|powershell)(\.exe)?",\s*"(-c|/[cC])",\s*"""
+    go = re.compile(r"""\bexec\.Command(Context)?\(\s*""" + GO_CONTEXT + r""""(/bin/)?(sh|bash|zsh|dash|cmd|powershell)(\.exe)?",\s*"(-c|/[cC])",\s*"""
                     r"""(?:[^\s"]|"[^"]*"\s*[^\s)])""")
     # Python: the whole call is read, since shell=True is often on a later line of it, under whatever name the file gave
     # subprocess or its functions. A docstring or a message that shows a call makes none.
@@ -206,7 +208,8 @@ def shell_injection(path, text, lines):
             last = _line(text, end)
             f.end_line = last if last > f.line else None
             yield f
-    yield from line_matches(info, path, lines, go)
+    calls = {_line(text, m.start()): m.start() for m in go.finditer(text)}
+    yield from _report_spans(info, path, text, lines, calls.values(), "")
 
 
 RUNNERS = ("run", "call", "Popen", "check_output", "check_call")
