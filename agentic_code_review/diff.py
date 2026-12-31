@@ -19,9 +19,10 @@ HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 # letters differ, which is how such a header is told from a directory that is really called w/.
 MNEMONIC = re.compile(r'^diff --git "?([ciow])/.* "?(?!\1)([ciow])/')
 # The user's git settings must not change what is reviewed: diff.mnemonicPrefix and diff.noprefix change the file names,
-# an external diff or a textconv filter prints something other than the file's own lines. T is a change of type: a
-# symbolic link replaced by a file, whose every line is new.
-DIFF = ("diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+# an external diff or a textconv filter prints something other than the file's own lines, and diff.renames=copies shows a
+# new file as the lines in which it differs from another one. T is a change of type: a symbolic link replaced by a file,
+# whose every line is new.
+DIFF = ("diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/",
         "--diff-filter=ACMRT")
 # --text for the diff the changed lines are read from: a `*.py -diff` or `binary` line in .gitattributes, which a pull
 # request can add itself, otherwise prints "Binary files differ" and the file's changes go unreviewed. Files that really

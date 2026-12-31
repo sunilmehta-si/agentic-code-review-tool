@@ -512,6 +512,21 @@ class GitDiffSettingsTests(unittest.TestCase):
         for config in (("diff.mnemonicPrefix", "true"), ("diff.noprefix", "true"), ("diff.external", "true")):
             self.assertEqual(self.found(*config), want, config)
 
+    def test_a_copy_of_a_file_is_a_new_file(self):
+        import subprocess
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        body = "x = 1\n" * 9 + "os.system(cmd)\n"
+        root = git_repo({"app.py": body, "moved.py": body.replace("x", "y")})
+        for command in (("config", "diff.renames", "copies"), ("mv", "moved.py", "new.py")):
+            subprocess.run(["git", "-C", str(root), *command], check=True)
+        (root / "copy.py").write_text(body)
+        (root / "app.py").write_text(body + "x = 2\n")                         # git looks for the source among changed files
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        found = [(f.path, f.line) for f in review(root, use_scanners=False, staged=True).findings]
+        self.assertEqual(found, [("copy.py", 10)])                             # and a file that only moved still is none
+
     def test_a_piped_diff_with_mnemonic_prefixes(self):
         body = "--- {}\n+++ w/app.py\n@@ -1,0 +2 @@\n+os.system(cmd)\n"
         for old in ("i/app.py", "/dev/null"):
