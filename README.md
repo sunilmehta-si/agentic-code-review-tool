@@ -219,7 +219,7 @@ Re-runs on new pushes don't repeat inline comments that were already posted, and
 | Input | Default | Meaning |
 |---|---|---|
 | `fail-on` | `fail_on:` in `.acr.yml`, else `high` | Severity that fails the check (`never` to report only) |
-| `ai`, `model` | `none` | `claude` or `openai` to verify findings with an agent |
+| `ai`, `model` | `ai:` in `.acr.yml`, else `none` | `claude` or `openai` to verify findings with an agent |
 | `scanners` | all installed | Comma-separated subset, or `none` for built-in rules only |
 | `post-review`, `annotations` | `true` | PR review comment with inline comments; diff annotations |
 | `sarif-file` | `acr.sarif` | SARIF path for code scanning (empty to skip) |

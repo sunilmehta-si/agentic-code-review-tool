@@ -79,7 +79,7 @@ class ActionStepTests(unittest.TestCase):
             for path, body in (reports or {}).items():
                 (Path(d) / "reports" / path).write_text(body)
             env["ACR"] = "\n".join([f'cp "{d}/reports/{path}" .' for path in reports or {}] + [env.get("ACR", "exit 0")])
-            for tool, body in (("python", f'exec "{sys.executable}" "$@"'), ("acr", 'echo "$@" > args\n' + env.pop("ACR"))):
+            for tool, body in (("python", env.pop("PYTHON", f'exec "{sys.executable}" "$@"')), ("acr", 'echo "$@" > args\n' + env.pop("ACR"))):
                 (tools / tool).write_text(f"#!/bin/sh\n{body}\n")
                 (tools / tool).chmod(0o755)
             proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=work, capture_output=True,
@@ -115,6 +115,18 @@ class ActionStepTests(unittest.TestCase):
         proc, _, did = self.run_step("Review the pull request", {}, self.REPORTS, BASE_REF="main", GITHUB_EVENT_NAME="pull_request")
         self.assertNotIn("::warning", proc.stdout)
         self.assertIn("--base origin/main", did)
+
+    def test_the_ai_reviewer_of_the_repositorys_config_is_used_unless_the_input_names_one(self):
+        self.assertEqual(yaml.safe_load((ROOT / "action.yml").read_text())["inputs"]["ai"]["default"], "")
+        for value, want in (("", None), ("none", "--ai none"), ("claude", "--ai claude")):
+            did = self.run_step("Review the pull request", {}, self.REPORTS, AI=value)[2]
+            self.assertIn(want, did) if want else self.assertNotIn("--ai", did)
+
+        def installs(ai, config):
+            return "[claude]" in self.run_step("Install agentic-code-review-tool", {".acr.yml": config}, AI=ai, ACTION_PATH="/a",
+                                               PYTHON='echo "$@" > args')[2]
+        self.assertEqual([installs(*case) for case in (("claude", ""), ("", "ai: claude\n"), ("", 'ai: "claude"  # verify\n'), ("none", "ai: claude\n"),
+                                                       ("", "# ai: claude\n"), ("openai", "ai: claude\n"))], [True, True, True, False, False, False])
 
     def test_reports_that_the_pull_request_brings_are_not_taken_for_acrs(self):
         clean = {"acr-report.json": '{"findings": [], "gate": {"blocking": 0}}', "acr-summary.md": "all clean\n", "acr.sarif": "{}\n"}

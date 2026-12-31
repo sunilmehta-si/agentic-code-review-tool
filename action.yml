@@ -10,8 +10,8 @@ inputs:
     description: Fail the check if a finding at or above this severity remains (critical, high, medium, low, never). Empty uses fail_on in .acr.yml, else high.
     default: ""
   ai:
-    description: AI reviewer to verify findings and write fixes (none, claude, openai).
-    default: none
+    description: AI reviewer to verify findings and write fixes (none, claude, openai). Empty uses ai in .acr.yml, else none.
+    default: ""
   model:
     description: Model override (default claude-opus-5-5 for claude; required for openai).
     default: ""
@@ -70,7 +70,10 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         AI: ${{ inputs.ai }}
       run: |
-        if [ "$AI" = "claude" ]; then extra="[claude]"; else extra=""; fi
+        extra=""
+        if [ "$AI" = "claude" ]; then extra="[claude]"; fi
+        # No input: .acr.yml decides, and its claude needs the SDK too.
+        if [ -z "$AI" ] && grep -Eqs "^ai:[[:space:]]*[\"']?claude" .acr.yml .acr.yaml; then extra="[claude]"; fi
         # -I: the working directory is the change under review, and python -m would import a pip.py that it adds.
         python -I -m pip install --quiet "${ACTION_PATH}${extra}"
 
@@ -107,7 +110,7 @@ runs:
           echo "::warning title=agentic-code-review-tool::$note Run this action on pull_request."
           printf '%s\n\n' "⚠️ $note" >> "$GITHUB_STEP_SUMMARY"
         fi
-        if [ "$AI" != "none" ] && [ -n "$AI" ]; then args+=(--ai "$AI"); fi
+        if [ -n "$AI" ]; then args+=(--ai "$AI"); fi
         if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
         if [ -n "$MIN_SEVERITY" ]; then args+=(--min-severity "$MIN_SEVERITY"); fi
         if [ "$SCANNERS" = "none" ]; then args+=(--no-scanners); elif [ -n "$SCANNERS" ]; then args+=(--scanners "$SCANNERS"); fi
