@@ -33,7 +33,7 @@ def sql_formatting(path, text, lines):
     info = sql_formatting.info
     # database/sql, sqlx, pgx and GORM: the statement is the first argument; fmt.Sprintf or + on it is the bug
     # (not Get or Select: sqlx's take the destination first, and http.Client.Get takes a URL, which is often built)
-    sql_go = re.compile(r"""\.(Query|QueryRow|Exec|Prepare|Raw|Where)(Context)?\(\s*""" + GO_CONTEXT + r"""(fmt\.Sprintf\(|"[^"\n]*"\s*\+)""")
+    sql_go = re.compile(r"""\.(Query|QueryRow|Exec|Prepare|Raw|Where)(Context)?\(\s*""" + GO_CONTEXT + r"""(fmt\.Sprintf\(|(?P<literal>(?=["`])))""")
     # Python and JavaScript: the statement is read as a whole string, wherever it ends. Its own quotes ('" + name + "'")
     # and percent signs (LIKE '%admin%') are text, and the call may run over several lines.
     strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
@@ -57,6 +57,8 @@ def sql_formatting(path, text, lines):
         yield f
     for m in sql_go.finditer(text):
         call = _bracketed(text, m.start(), "(")
+        if m.group("literal") is not None and not _joined_in_go(text, m.end()):
+            continue
         if _line(text, m.start()) not in reported and not (call.lower().startswith(".query(") and _is_promql(call)):
             reported.add(_line(text, m.start()))
             yield from _report_spans(info, path, text, lines, [m.start()], "")
@@ -110,6 +112,18 @@ def _literals(text: str, pos: int) -> str:
         pos = BETWEEN.match(text, end).end()
         if text.startswith("+", pos):
             pos = BETWEEN.match(text, pos + 1).end()
+
+
+GO_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"|`[^`]*`')
+PLUS = re.compile(r"\s*\+\s*")
+
+
+def _joined_in_go(text: str, pos: int) -> bool:
+    """Whether the statement that opens at `pos` is joined with + to something that is not another literal."""
+    start = pos
+    while (literal := GO_STRING.match(text, pos)) and (plus := PLUS.match(text, literal.end())):
+        pos = plus.end()
+    return literal is None and pos > start
 
 
 def _template_value(text: str, pos: int) -> int | None:

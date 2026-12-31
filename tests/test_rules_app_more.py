@@ -64,6 +64,13 @@ class GoContextArguments(unittest.TestCase):
                 self.assertEqual(self.found(body), [("ACR-APP-001", 4)], body)
             self.assertEqual(self.found(f'db.QueryContext({ctx}, "SELECT * FROM t WHERE id = $1", a+b)'), [])
 
+    def test_a_statement_written_as_several_literals(self):
+        for body in ('db.Exec("CREATE TABLE t (" +\n\t"id int)")', 'db.QueryRow("SELECT a " + "FROM t WHERE id = $1", id)',
+                     "db.Query(`SELECT a ` +\n\t`FROM t`)", 'db.Query("SELECT a FROM t WHERE id = $1", a+b)'):
+            self.assertEqual(self.found(body), [], body)
+        for body in ('db.Exec("DROP TABLE " + name)', 'db.Query("SELECT a " +\n\t"FROM t WHERE id = " + id)', "db.Query(`SELECT a FROM t WHERE id = ` + id)"):
+            self.assertEqual(self.found(body), [("ACR-APP-001", 4)], body)
+
     def test_a_shell_after_any_context(self):
         for ctx in ("ctx", "context.Background()", "r.Context()", "s.ctx"):
             self.assertEqual(self.found(f'exec.CommandContext({ctx}, "bash", "-c", script)'), [("ACR-APP-002", 4)], ctx)
