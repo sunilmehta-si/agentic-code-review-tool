@@ -345,6 +345,15 @@ class TlsVerification(unittest.TestCase):
         for src in ("configuration.verify_ssl = True\n", "no_verify_ssl = False\n", "verify_signature = False\n"):
             self.assertEqual(self.found(src), [], src)
 
+    def test_the_standard_librarys_way_to_check_no_certificate(self):
+        for src in ("ctx.verify_mode = ssl.CERT_NONE\n", 'urllib3.PoolManager(cert_reqs="CERT_NONE")\n', "ssl.wrap_socket(s, cert_reqs=ssl.CERT_NONE)\n",
+                    "ctx.verify_mode = CERT_NONE\n"):
+            self.assertEqual(self.found(src), [1], src)
+        self.assertEqual(self.found("pool = urllib3.PoolManager(\n    cert_reqs=ssl.CERT_NONE,\n)\nconn.cert_reqs = 'CERT_NONE'\n"), [2, 4])
+        # a client that OpenAPI generates picks the value by its own setting, which is on unless somebody turns it off
+        for src in ("if cfg.verify_ssl:\n    cert_reqs = ssl.CERT_REQUIRED\nelse:\n    cert_reqs = ssl.CERT_NONE\n", "ctx.verify_mode = ssl.CERT_REQUIRED\n", "if ctx.verify_mode == ssl.CERT_NONE:\n    raise ValueError\n", '"""verify_mode = ssl.CERT_NONE"""\n'):
+            self.assertEqual(self.found(src), [], src)
+
 
 class CorsWildcard(unittest.TestCase):
     def test_a_quoted_star_in_javascript(self):

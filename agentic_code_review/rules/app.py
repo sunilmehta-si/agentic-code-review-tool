@@ -347,8 +347,10 @@ def tls_off(path, text, lines):
     """Tests talk to self-signed servers of their own; verification off there is the norm, not the bug."""
     if _is_test(path):
         return
-    # requests' and httpx's verify, the Kubernetes client's verify_ssl, Elasticsearch's verify_certs
+    # requests' and httpx's verify, the Kubernetes client's verify_ssl, Elasticsearch's verify_certs; the ssl module's own
+    # verify_mode, and urllib3's cert_reqs, which takes its name as a string too
     pat = re.compile(r"(?P<name>\w*verify(?:_ssl|_tls|_certs?)?)\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0|ssl\._create_unverified_context"
+                     r"|(?:\b(?:verify_mode\s*|cert_reqs)|\.cert_reqs\s*)=\s*['\"]?(?:ssl\.)?CERT_NONE\b"
                      r"|InsecureSkipVerify:\s*true\b|\.InsecureSkipVerify\s*=\s*true\b|grpc\.WithInsecure\(\)")
     # skip_verify=False leaves verification on, and jwt.decode's verify is about the token (ACR-APP-008).
     jwt = [(m.start(), m.start() + len(_bracketed(text, m.start(), "("))) for m in re.finditer(r"\bjwt\.decode\(", text)]
