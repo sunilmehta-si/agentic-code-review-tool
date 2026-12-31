@@ -97,6 +97,10 @@ def mcp_unpinned(path, text, lines):
         if re.search(r"(?i)\bcmd(\.exe)?$", cmd) and len(args) > 1 and args[0].lower() == "/c":
             cmd, args = args[1], args[2:]
         cmd = re.sub(r"(?i)\.(exe|cmd)$", "", cmd)
+        for words, short in LONG_NAMES.items():
+            if [re.split(r"[\\/]", cmd)[-1], *args[:len(words) - 1]] == list(words):
+                cmd, args = short, args[len(words) - 1:]
+                break
         loose = None
         if cmd.endswith(("npx", "bunx", "pnpx")):
             loose = next((p for p in _packages(args, NPX_VALUES, NPX_PACKAGE) if not re.search(r".@\d", p) and not LOCAL.match(p)), None)
@@ -120,6 +124,9 @@ def mcp_unpinned(path, text, lines):
 LOCAL = re.compile(r"\.{1,2}($|[\\/\[])|/|~|file:|\$|[A-Za-z]:[\\/]")
 
 
+# The commands that uvx and npx are short for, and the other package managers' own npx.
+LONG_NAMES = {("uv", "tool", "run"): "uvx", ("npm", "exec"): "npx", ("npm", "x"): "npx", ("pnpm", "dlx"): "npx", ("yarn", "dlx"): "npx",
+              ("bun", "x"): "npx"}
 # Options whose value is the next argument, and those that name the package when the command run from it has another name.
 NPX_VALUES = {"--registry", "-c", "--call", "-w", "--workspace", "--cache", "--prefix", "--userconfig"}
 NPX_PACKAGE = {"-p", "--package"}

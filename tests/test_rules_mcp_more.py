@@ -58,6 +58,17 @@ class McpPackagePins(unittest.TestCase):
             self.assertEqual(self.details(command, *args), ["Server 's' runs 'docs-mcp' at whatever version is latest."], command)
         self.assertEqual(self.details("cmd", "/c", "npx", "-y", "docs-mcp@1.4.0"), [])
 
+    def test_the_long_names_of_uvx_and_npx(self):
+        loose = ["Server 's' runs 'docs-mcp' unpinned."]
+        self.assertEqual(self.details("uv", "tool", "run", "docs-mcp"), loose)
+        self.assertEqual(self.details("/opt/homebrew/bin/uv", "tool", "run", "--from", "docs-mcp", "docs"), loose)
+        for command, *args in (("npm", "exec", "-y", "--", "docs-mcp"), ("npm", "x", "docs-mcp"), ("pnpm", "dlx", "docs-mcp"),
+                               ("yarn", "dlx", "docs-mcp"), ("bun", "x", "docs-mcp"), ("cmd", "/c", "pnpm", "dlx", "docs-mcp")):
+            self.assertEqual(self.details(command, *args), ["Server 's' runs 'docs-mcp' at whatever version is latest."], command)
+        for command, *args in (("uv", "tool", "run", "docs-mcp==1.4.0"), ("uv", "run", "server.py"), ("pnpm", "dlx", "docs-mcp@1.4.0"),
+                               ("npm", "run", "start"), ("yarn", "start"), ("bun", "server.ts")):
+            self.assertEqual(self.details(command, *args), [], command)
+
     def test_the_package_is_told_from_the_values_of_options(self):
         for args in (["--registry", "https://npm.corp", "docs-mcp@1.2.3"], ["-y", "--package=docs-mcp@1.2.3", "docs"],
                      ["-p", "docs-mcp@1.2.3", "docs", "./src"]):
