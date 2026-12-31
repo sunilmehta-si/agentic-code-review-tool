@@ -346,8 +346,8 @@ NPM_SCOPED = re.compile(r"@[\w.-]+/[\w.-]+(@\S+)?")      # @scope/package, not a
 # The rest of a command, up to a &, | or ; that no quotes hold ("tomli==2.2.1 ; python_version < '3.11'").
 ARGUMENTS = r"""(?:(?<=[\s=])"[^"]*"|(?<=[\s=])'[^']*'|[^&|;])*"""
 # pip's own options may stand before the command, each with a value or without: pip --no-cache-dir --timeout 60 install.
-# Their number is bounded, or a long line of "pip -q pip -q" would be read to its end from each pip.
-PIP_INSTALL = r"\bpip3?(?:\s+-[^\s&|;]+(?:\s+(?!install\b)[^\s&|;-][^\s&|;]*)?){0,20}\s+install\b"
+# Their number is bounded, or a long line of "pip -q pip -q" would be read to its end from each pip. pip3.12 is Python 3.12's.
+PIP_INSTALL = r"\bpip(?:3(?:\.\d+)?)?(?:\s+-[^\s&|;]+(?:\s+(?!install\b)[^\s&|;-][^\s&|;]*)?){0,20}\s+install\b"
 UNPINNED_INSTALL = re.compile(
     rf"{PIP_INSTALL}(?P<pip>{ARGUMENTS})|\bnpm\s+(install|i|add)\b(?P<npm>{ARGUMENTS})|\bgo\s+install\s+(?P<go>\S+@(latest|main|master))")
 

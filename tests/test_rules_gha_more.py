@@ -173,6 +173,10 @@ class MovingGitInstall(unittest.TestCase):
         self.assertEqual(self.lines("cargo install \\\n  --git https://github.com/o/r \\\n  --locked"), [8])
         self.assertEqual(self.lines(f"pip install \\\n  git+https://github.com/o/r@{self.SHA}\necho git+https://github.com/o/r"), [])
 
+    def test_pip_named_after_its_python(self):
+        self.assertEqual(self.lines("pip3.12 install git+https://github.com/o/r@main"), [7])
+        self.assertEqual(self.lines(f"pip3.12 install git+https://github.com/o/r@{self.SHA}"), [])
+
     def test_cargos_rev_counts_wherever_it_is(self):
         for script in (f"cargo install --rev {self.SHA} --git https://github.com/o/r", f"cargo install --git https://github.com/o/r --rev={self.SHA}",
                        f"cargo install --git https://github.com/o/r \\\n  --rev {self.SHA} tool"):
