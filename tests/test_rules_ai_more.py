@@ -36,6 +36,10 @@ class StepLimits(unittest.TestCase):
                     "max_steps = -1\nargs = TrainingArguments(output_dir=out, max_steps=max_steps)\n"):
             self.assertEqual(self.lines(src), [], src)
 
+    def test_a_docstring_that_names_the_setting_sets_nothing(self):
+        for src in ('def run(self, max_steps):\n    """Pass max_steps=None for no limit."""\n', 'raise ValueError("max_turns=None is not supported")\n'):
+            self.assertEqual(self.lines(src), [], src)
+
     def test_an_agent_without_a_limit_is_still_reported(self):
         for src in ("agent.run(task, max_steps=-1)\n", "CodeAgent(tools=[], max_steps=None)\n", "max_steps = -1\n",
                     "Runner.run(agent, max_turns=None); TrainingArguments(output_dir=out)\n",

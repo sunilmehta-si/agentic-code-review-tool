@@ -224,7 +224,7 @@ def unbounded_agent_loop(path, text, lines):
     info = unbounded_agent_loop.info
     explicit = re.compile(r"\b(max_iterations|max_turns|max_steps|recursion_limit)\s*=\s*(None|-1|float\(['\"]inf)")
     training = _training_steps(text)
-    yield from (f for f in line_matches(info, path, lines, explicit) if f.line not in training)
+    yield from (f for f in _code_matches(info, path, text, lines, explicit) if f.line not in training)
     agentic = re.compile(r"tool_calls|tool_use|stop_reason|finish_reason|run_tool|execute_tool|\.invoke\(|\.step\(")
     bounded = re.compile(r"max_(steps|iterations|turns|tool_calls)|\bstep(s)?\s*[<>]=?|\biteration|\bturns?\s*[<>]=?|budget|timeout")
     for i, line in enumerate(lines, start=1):
