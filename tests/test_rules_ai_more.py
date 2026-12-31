@@ -259,6 +259,15 @@ class ModelLoading(unittest.TestCase):
                     "AutoModel.from_pretrained(str(name), dtype='auto')\n"):
             self.assertEqual(self.lines(src), [1], src)
 
+    def test_a_model_on_this_machine_has_no_revision(self):
+        for src in ("AutoModel.from_pretrained('./checkpoints/final')\n", 'AutoModel.from_pretrained("/models/llama", dtype="auto")\n',
+                    "AutoTokenizer.from_pretrained(name, local_files_only=True)\n", "AutoModel.from_pretrained(self.model_dir)\n",
+                    "AutoModel.from_pretrained(str(checkpoint_dir))\n", "AutoModel.from_pretrained(os.path.join(out, 'final'))\n"):
+            self.assertEqual(self.lines(src), [], src)
+        for src in ("AutoModel.from_pretrained('org/model')\n", "AutoModel.from_pretrained(name, local_files_only=False)\n",
+                    "AutoModel.from_pretrained(model_path)\n", "AutoModel.from_pretrained(name, cache_dir=cache_dir)\n"):
+            self.assertEqual(self.lines(src), [1], src)
+
     def test_forwarded_arguments_docstrings_and_comments_are_not_unpinned_models(self):
         for src in ("AutoModel.from_pretrained(**model_args)\n", "def f():\n    \"\"\"Calls AutoTokenizer.from_pretrained(name) lazily.\"\"\"\n",
                     "# model = AutoModel.from_pretrained('org/m')\n"):

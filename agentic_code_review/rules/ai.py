@@ -125,11 +125,17 @@ def model_supply_chain(path, text, lines):
                 yield from _report_spans(info, path, text, lines, [m.start()], "")
         # only a call on one line, as before: the long ones often load a path the program downloaded itself. **kwargs may
         # carry the revision; don't guess
-        elif not re.search(r"\brevision\s*[=:]|\*\*|\n", args):
+        elif not re.search(r"\brevision\s*[=:]|\*\*|\n", args) and not LOCAL_MODEL.search(args):
             for f in _report_spans(info, path, text, lines, [m.start()],
                                    "Model is not pinned to a revision, so a changed upstream repo changes your code."):
                 f.severity = Severity.LOW
                 yield f
+
+
+# A directory of this machine, by its path or its name (model_dir; a model_path is often a repository's name), or a load
+# that may not reach the hub: neither has a revision to pin.
+LOCAL_MODEL = re.compile(r"""\.from_pretrained\(\s*(?:str\(\s*)?(?:["'](?:\.{1,2}/|/|~)|os\.path\.join\(|[\w.]*dir(?:ectory)?\s*[,)])"""
+                         r"""|\blocal_files_only\s*=\s*True\b""")
 
 
 @rule("ACR-AI-005", "LLM call without an output-token limit (LLM10 Unbounded Consumption)", Severity.MEDIUM, "ai-security", AI,
