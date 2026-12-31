@@ -131,6 +131,9 @@ def _starts_on(text: str, *events: str) -> bool:
 
 # A pull request's code, as a ref to check out.
 PR_CODE = r"github\.(event\.pull_request\.(head\.(sha|ref)|merge_commit_sha)|head_ref|event\.workflow_run\.head_(sha|branch))"
+# The same in a script: what fills the workspace, not a fetch or a diff, and not a new branch that only takes the name.
+PR_CHECKOUT = re.compile(r"(?:^|[;&|(]|\brun\s*:\s*['\"]?)\s*(?:(?:if|then|do|!|sudo)\s+)*(?:gh\s+pr\s+checkout\b"
+                         r"|git\s+(?:checkout|switch|merge|pull|reset)\s[^\n;&|]*?(?<!-[bBcC] )['\"]?\$\{\{\s*" + PR_CODE + ")")
 REF_INPUT = re.compile(r"^\s*(?:-\s+)?ref\s*:\s*['\"]?\$\{\{(.*?)\}\}")
 # Conditions that keep a fork's code out: the unprivileged event, or a head in this very repository.
 NO_FORK = re.compile(r"event_name\s*==\s*'pull_request'|full_name\s*==\s*github\.repository\b|github\.repository\s*==\s*[\w.]*full_name")
@@ -158,6 +161,8 @@ def prt_checkout(path, text, lines):
     info = prt_checkout.info
     found = [make(info, path, i) for i, line in enumerate(lines, start=1)
              if not line.lstrip().startswith("#") and not ignored(line, info.rule_id) and (pat.search(line) or _checks_out_pr(line))]
+    found += [make(info, path, start) for start, _, command in _commands(lines)
+              if PR_CHECKOUT.search(command) and not ignored(lines[start - 1], info.rule_id)]
     refs = {f.line for f in found if "repository" not in lines[f.line - 1].split(":", 1)[0]}
     # One checkout that names both the fork and its head is one finding, at the ref.
     yield from (f for f in found if f.line in refs or not refs & set(range(f.line - 4, f.line + 5)))

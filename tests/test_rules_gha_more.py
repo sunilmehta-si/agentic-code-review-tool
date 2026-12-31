@@ -357,6 +357,28 @@ class PrivilegedCheckoutForms(unittest.TestCase):
         self.assertEqual([line for line, *_ in found(self.wf(with_), "ACR-GHA-001")], [10])
 
 
+class PrivilegedCheckoutInAScript(unittest.TestCase):
+    """The PR's code gets into the workspace through a command as well as through actions/checkout."""
+
+    def lines(self, command, on="issue_comment"):
+        return [line for line, *_ in found(f"on: [{on}]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n"
+                                           f"          set -e\n          {command}\n          npm ci\n", "ACR-GHA-001")]
+
+    def test_a_command_that_puts_the_pull_requests_code_in_the_workspace(self):
+        for command in ("gh pr checkout ${{ github.event.issue.number }}", "cd src && gh pr checkout \"$PR\"", "if ! gh pr checkout $PR; then exit 1; fi",
+                        "git checkout ${{ github.event.pull_request.head.sha }}", "git fetch origin && git checkout -q \"${{ github.head_ref }}\"",
+                        "git reset --hard ${{ github.event.workflow_run.head_sha }}", "git checkout -b work origin/${{ github.head_ref }}",
+                        "git merge ${{ github.event.pull_request.head.sha }}"):
+            self.assertEqual(self.lines(command), [8], command)
+        self.assertEqual(self.lines("gh pr checkout 12", "pull_request"), [])
+
+    def test_other_commands_and_other_refs(self):
+        for command in ("echo \"use gh pr checkout 12 to try it\"", "# gh pr checkout $PR", "gh pr diff $PR", "git checkout ${{ github.event.pull_request.base.sha }}",
+                        "git checkout -b ${{ github.head_ref }}", "git diff origin/main ${{ github.event.pull_request.head.sha }}", "git checkout main",
+                        "gh pr checkout $PR  # acr:ignore[ACR-GHA-001]"):
+            self.assertEqual(self.lines(command), [], command)
+
+
 class PrivilegedCheckoutOnACondition(unittest.TestCase):
     """ref: with the PR's code behind a condition or built by format() checks out the same code."""
 
