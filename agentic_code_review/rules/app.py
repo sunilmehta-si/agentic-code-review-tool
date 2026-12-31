@@ -29,7 +29,6 @@ def sql_formatting(path, text, lines):
     if _is_test(path):
         return
     info = sql_formatting.info
-    sql_js = re.compile(r"""\.query\(\s*`[^`]*\$\{""")
     # database/sql, sqlx, pgx and GORM: the statement is the first argument; fmt.Sprintf or + on it is the bug
     # (not Get or Select: sqlx's take the destination first, and http.Client.Get takes a URL, which is often built)
     sql_go = re.compile(r"""\.(Query|QueryRow|Exec|Prepare|Raw|Where)(Context)?\(\s*(ctx,\s*)?(fmt\.Sprintf\(|"[^"]*"\s*\+)""")
@@ -38,7 +37,7 @@ def sql_formatting(path, text, lines):
     strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
     reported = set()
     for m in SQL_CALL.finditer(text):
-        end = _formatted_from(text, m.end())
+        end = _template_value(text, m.end()) if text.startswith("`", m.end()) else _formatted_from(text, m.end())
         line = _line(text, m.start())
         src = lines[line - 1]
         if end is None or line in reported or _within(strings, m.start()):
@@ -54,13 +53,11 @@ def sql_formatting(path, text, lines):
         last = _line(text, end)
         f.end_line = last if last > line else None
         yield f
-    for pattern in (sql_js, sql_go):
-        for f in line_matches(info, path, lines, pattern):
-            start = pattern.search(lines[f.line - 1]).start()
-            call = _bracketed("\n".join(lines[f.line - 1:f.line + 19]), start, "(")          # a raw string may go on below
-            if f.line not in reported and not (call.lower().startswith(".query(") and _is_promql(call)) \
-                    and (pattern is sql_go or _may_be_sql(_literals(call, call.index("`")))):
-                yield f
+    for f in line_matches(info, path, lines, sql_go):
+        start = sql_go.search(lines[f.line - 1]).start()
+        call = _bracketed("\n".join(lines[f.line - 1:f.line + 19]), start, "(")              # a raw string may go on below
+        if f.line not in reported and not (call.lower().startswith(".query(") and _is_promql(call)):
+            yield f
 
 
 # A Prometheus client's method is called query as well, and PromQL has no placeholders to pass a value through. What only
@@ -113,8 +110,16 @@ def _literals(text: str, pos: int) -> str:
             pos = BETWEEN.match(text, pos + 1).end()
 
 
-# SQLAlchemy takes the statement wrapped: session.execute(text(f"SELECT ..."))
-SQL_CALL = re.compile(r"\.(execute|executemany|raw|query)\(\s*(?:(?:\w+\.)?text\(\s*)?", re.I)
+def _template_value(text: str, pos: int) -> int | None:
+    """Where the JavaScript template literal that opens at `pos` has a value put into it, or None."""
+    end = text.find("`", pos + 1)
+    at = text.find("${", pos, end if end != -1 else len(text))
+    return at if at != -1 else None
+
+
+# SQLAlchemy takes the statement wrapped: session.execute(text(f"SELECT ...")), and TypeScript names the rows' type first:
+# pool.query<User[]>(...).
+SQL_CALL = re.compile(r"\.(execute|executemany|raw|query)(?:<[^()\n]{1,200}>)?\(\s*(?:(?:\w+\.)?text\(\s*)?", re.I)
 F_STRING = re.compile(r"""(?:[rR]?[fF]|[fF][rR])["']""")
 PLAIN_STRING = re.compile(r"""[rRbBuU]{0,2}("{3}|'{3}|"|')""")
 BETWEEN = re.compile(r"(?:\s|\\\n)*")

@@ -161,6 +161,17 @@ class SqlInAStringWithQuotes(unittest.TestCase):
         self.assertEqual(self.found("store.py", 'cur.execute("""\n    SELECT * FROM users\n    WHERE id = %s\n""" % uid)\n'), [(1, 4)])
         self.assertEqual(self.found("store.py", 'cur.execute(\n    "SELECT * FROM users "\n    "WHERE id = " + uid\n)\n'), [(1, 3)])
 
+    def test_a_template_literal_however_it_is_written(self):
+        for src, at in (("db.query(`SELECT * FROM users WHERE id = ${id}`)\n", (1, None)),
+                        ("await db.query(\n  `SELECT * FROM users WHERE id = ${id}`,\n)\n", (1, 2)),
+                        ("await db.query(`\n  SELECT *\n  FROM users\n  WHERE name = '${name}'\n`)\n", (1, 4)),
+                        ("const rows = await pool.query<User[]>(`SELECT * FROM users WHERE id = ${id}`)\n", (1, None)),
+                        ("await conn.execute(`DELETE FROM users WHERE id = ${id}`)\n", (1, None))):
+            self.assertEqual(self.found("store.js", src), [at], src)
+        for src in ("await db.query(`\n  SELECT *\n  FROM users\n  WHERE id = $1\n`, [id])\nconst s = `${id}`\n",
+                    "await db.query(\n  // `SELECT ${x}`\n  sql, [id])\n", "client.query(`\n  up{job=\"${job}\"}\n`)\n"):
+            self.assertEqual(self.found("store.js", src), [], src)
+
     def test_a_percent_or_a_quote_inside_the_statement_is_not_formatting(self):
         for src in ("""cur.execute("SELECT * FROM users WHERE name LIKE '%admin%'")\n""",
                     """cur.execute("SELECT * FROM t WHERE created > '2026-01-01' AND name = %s", (name,))\n""",
