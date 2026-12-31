@@ -101,6 +101,11 @@ runs:
         if [ -n "$BASE_REF" ]; then
           git fetch --quiet --no-tags origin "$BASE_REF" || true
           args+=(--base "origin/$BASE_REF")
+        else
+          # A push, a schedule, a merge queue: a clean checkout has no change in it, and the check would pass in silence.
+          note="Nothing was reviewed: the event $GITHUB_EVENT_NAME has no pull request to compare with its base branch."
+          echo "::warning title=agentic-code-review-tool::$note Run this action on pull_request."
+          printf '%s\n\n' "⚠️ $note" >> "$GITHUB_STEP_SUMMARY"
         fi
         if [ "$AI" != "none" ] && [ -n "$AI" ]; then args+=(--ai "$AI"); fi
         if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi

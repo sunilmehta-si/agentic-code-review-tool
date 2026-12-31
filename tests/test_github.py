@@ -107,6 +107,15 @@ class ActionStepTests(unittest.TestCase):
         self.assertNotIn("--fail-on", self.run_step("Review the pull request", {}, self.REPORTS, FAIL_ON="")[2])
         self.assertIn("--fail-on medium", self.run_step("Review the pull request", {}, self.REPORTS, FAIL_ON="medium")[2])
 
+    def test_an_event_without_a_base_branch_is_said_to_review_nothing(self):
+        proc, _, _ = self.run_step("Review the pull request", {}, self.REPORTS, ANNOTATIONS="true", GITHUB_EVENT_NAME="push", ACR="cat summary >&2")
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("::warning title=agentic-code-review-tool::Nothing was reviewed: the event push has no pull request", proc.stdout)
+        self.assertIn("Nothing was reviewed", proc.stderr)                                  # in the job summary, before acr's own
+        proc, _, did = self.run_step("Review the pull request", {}, self.REPORTS, BASE_REF="main", GITHUB_EVENT_NAME="pull_request")
+        self.assertNotIn("::warning", proc.stdout)
+        self.assertIn("--base origin/main", did)
+
     def test_reports_that_the_pull_request_brings_are_not_taken_for_acrs(self):
         clean = {"acr-report.json": '{"findings": [], "gate": {"blocking": 0}}', "acr-summary.md": "all clean\n", "acr.sarif": "{}\n"}
         proc, out, did = self.run_step("Review the pull request", clean, SARIF="acr.sarif", ACR="ls > ran; exit 2")
