@@ -5,6 +5,7 @@ pins the version, and a malformed or half-merged lock still gets checked.
 """
 from __future__ import annotations
 
+import fnmatch
 import re
 from typing import Iterable, Iterator
 
@@ -238,6 +239,16 @@ def cooldown_days(update: dict) -> int:
     return min(waits, default=0)
 
 
+def _cooldown_only_for(update: dict) -> list[str]:
+    """The packages the cooldown's include: list limits it to, or [] when it covers all that the update may propose: every
+    package, or each one its own allow: list names."""
+    include, allow = update["cooldown"].get("include"), update.get("allow")
+    include = [str(p) for p in include] if isinstance(include, list) else []
+    allow = [a.get("dependency-name") if isinstance(a, dict) else None for a in allow] if isinstance(allow, list) and allow else ["*"]
+    covered = all(any(fnmatch.fnmatchcase(str(name or "*"), p) for p in include) for name in allow)
+    return [] if covered or "*" in include else include
+
+
 @rule("ACR-DEP-006", "Dependabot proposes a release the day it is published", Severity.LOW, "dependency", DEPENDABOT,
       fix=f"Add `cooldown:` with `default-days: {MIN_COOLDOWN_DAYS}` or more to the update. Security updates ignore the cooldown, so "
           "an urgent fix still arrives at once, while a release that is compromised and withdrawn within days is never proposed.",
@@ -259,9 +270,12 @@ def dependabot_cooldown(path, text, lines):
             continue
         line = starts[n] if len(starts) == len(updates) else fallback
         days = cooldown_days(update)
-        if days >= MIN_COOLDOWN_DAYS or ignored(lines[line - 1], info.rule_id):
+        only = _cooldown_only_for(update) if days >= MIN_COOLDOWN_DAYS else []
+        if (days >= MIN_COOLDOWN_DAYS and not only) or ignored(lines[line - 1], info.rule_id):
             continue
         what = "has no cooldown" if "cooldown" not in update else f"waits {days} day{'s' if days != 1 else ''}"
+        if only:
+            what = f"has a cooldown for {', '.join(only[:3])}{' and more' if len(only) > 3 else ''} only"
         yield make(info, path, line, f"The '{update.get('package-ecosystem', '?')}' update {what}; a release that is "
                                      f"less than {MIN_COOLDOWN_DAYS} days old can be proposed.")
 
