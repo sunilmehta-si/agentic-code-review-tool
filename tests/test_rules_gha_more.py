@@ -64,6 +64,14 @@ class ExpressionsThatPrintUntrustedText(unittest.TestCase):
                            "(startsWith(github.ref, 'refs/') && github.head_ref) || 'main'"):
             self.assertEqual(len(self.found(expression)), 1, expression)
 
+    def test_a_field_named_in_brackets(self):
+        for expression in ("github.event.issue['title']", "github['event']['issue']['title']", "github['head_ref']",
+                           "github.event['pull_request'].head['ref']", "toJSON(github.event['comment']['body'])"):
+            self.assertEqual(len(self.found(expression)), 1, expression)
+        for expression in ("github.event.issue['number']", "github['event']['issue']['title'] == 'x'", "matrix.os['title']",
+                           "github.event['pull_request']['base']['ref']"):
+            self.assertEqual(self.found(expression), [], expression)
+
     def test_a_comparison_or_a_check_prints_true_or_false(self):
         for expression in ("github.event.issue.title == 'x'", "'x' != github.event.issue.title", "github.head_ref == github.ref_name",
                            "contains(github.event.issue.title, 'x')", "startsWith(toJSON(github.event.comment.body), '/run')",
@@ -417,6 +425,21 @@ class SecretPrinted(unittest.TestCase):
                     "echo ${{ inputs.x || 'y' }} ${{ secrets.TOKEN }}", "echo ${{ secrets.TOKEN }} && make > log",
                     "\"echo ${{ secrets.TOKEN }}\"", "bash -c 'echo ${{ secrets.TOKEN }}'"):
             self.assertIn("ACR-GHA-005", ids(".github/workflows/x.yml", self.wf(cmd), {"github-actions"}), cmd)
+
+
+class SecretNamedInBrackets(unittest.TestCase):
+    def found(self, cmd):
+        return [line for line, *_ in found(f"permissions: {{}}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: {cmd}\n",
+                                           "ACR-GHA-005")]
+
+    def test_a_secret_named_in_brackets_is_a_secret(self):
+        self.assertEqual(self.found("echo ${{ secrets['DEPLOY_KEY'] }}"), [7])
+        self.assertEqual(self.found("make && echo \"${{ secrets['KEY'] }}\" | tee key.txt"), [7])
+
+    def test_the_same_exceptions_hold(self):
+        for cmd in ("echo ${{ secrets['GITHUB_TOKEN'] }}", "echo ${{ secrets['KEY'] }} | base64 -d > key.pem",
+                    "echo start; ./deploy.sh ${{ secrets['KEY'] }}"):
+            self.assertEqual(self.found(cmd), [], cmd)
 
 
 class RemoteScriptOverLines(unittest.TestCase):

@@ -50,9 +50,14 @@ def _printed(expression: str) -> str:
     return expression
 
 
+def _dotted(expression: str) -> str:
+    """The expression with each github.event['issue'] written as github.event.issue, which is the same field."""
+    return re.sub(r"(?<=[\w\])*])\[\s*'([\w-]+)'\s*\]", r".\1", expression)
+
+
 def _untrusted(text: str) -> bool:
     """Whether a ${{ }} in `text` prints something an outsider wrote."""
-    return any(UNTRUSTED.search(_printed(BASE_REF.sub("''", m.group(1)))) for m in EXPRESSION.finditer(text))
+    return any(UNTRUSTED.search(_printed(BASE_REF.sub("''", _dotted(m.group(1))))) for m in EXPRESSION.finditer(text))
 
 
 def _run_block_lines(lines: list[str]) -> set[int]:
@@ -252,8 +257,8 @@ def _command_before(line: str, pos: int) -> tuple[str, str]:
 @rule("ACR-GHA-005", "Secret printed to the workflow log", Severity.HIGH, "ci-cd", GHA,
       fix="Never echo secrets. Pass them via env: to the single step that needs them.", references=[HARDENING])
 def secret_echo(path, text, lines):
-    pat = re.compile(r"\b(?:echo|printf|cat)\b[^\n]*\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)")
-    secret = re.compile(r"\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)")
+    secret = re.compile(r"\$\{\{\s*secrets(?:\.|\[\s*')(?!GITHUB_TOKEN\b)")
+    pat = re.compile(r"\b(?:echo|printf|cat)\b[^\n]*" + secret.pattern)
     for f in line_matches(secret_echo.info, path, lines, pat):
         line = lines[f.line - 1]
         # Only what echo, printf or cat is given is printed: in `echo deploying && curl -H "${{ secrets.X }}" ...` the
