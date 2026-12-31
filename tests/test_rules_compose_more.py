@@ -102,6 +102,12 @@ class ComposeHostMount(unittest.TestCase):
                      "    volumes:\n      - source: /  # the whole node\n        target: /host\n        type: bind\n"):
             self.assertTrue(self.found(body), body)
 
+    def test_the_whole_run_directory_holds_the_socket(self):
+        for source in ("/var/run", "/run", "/var/run/"):
+            self.assertTrue(self.found(f"    volumes:\n      - {source}:/var/run:ro\n"), source)
+        for source in ("/var/run/app", "/run/postgresql", "./run"):
+            self.assertFalse(self.found(f"    volumes:\n      - {source}:/var/run\n"), source)
+
     def test_volumes_written_as_a_list_on_one_line(self):
         for body in ("    volumes: [/var/run/docker.sock:/var/run/docker.sock]\n",
                      "    volumes: ['./data:/data', \"/var/run/docker.sock:/var/run/docker.sock:ro\"]  # for the agent\n",
