@@ -52,6 +52,22 @@ class JavaScriptExec(unittest.TestCase):
         self.assertEqual(ids("a.py", "exec('x = ' + src)\n", {"app", "lang:python"}), ["ACR-APP-003"])
 
 
+class JavaScriptExecOverLines(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.end_line) for f in run_rules("build.js", src, {"app", "lang:javascript"}) if f.rule_id == "ACR-APP-002"]
+
+    def test_the_command_on_a_line_below_the_call(self):
+        self.assertEqual(self.found("execSync(\n  `git clone ${url} ${dir}`,\n  { stdio: 'inherit' },\n);\n"), [(1, 2)])
+        self.assertEqual(self.found("child_process.exec(\n  'git clone ' + url,\n  done,\n);\n"), [(1, 2)])
+        self.assertEqual(self.found("exec(`\n  cd ${dir}\n  make\n`);\n"), [(1, 2)])
+        self.assertEqual(self.found("exec(`ls ${dir}`);\n"), [(1, None)])
+
+    def test_a_command_with_no_value_in_it(self):
+        for src in ("execSync(\n  `git status`,\n  { cwd: `${root}/x` },\n);\n", "execSync(\n  'make',\n  { env: a + b },\n);\n",
+                    "// execSync(\n//  `ls ${dir}`)\n", "pattern.exec(\n  `${a}`)\n"):
+            self.assertEqual(self.found(src), [], src)
+
+
 class Deserialisation(unittest.TestCase):
     def lines(self, src):
         return [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-004"]

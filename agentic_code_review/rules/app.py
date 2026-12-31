@@ -174,7 +174,7 @@ def shell_injection(path, text, lines):
     info = shell_injection.info
     # child_process's exec, by its module or by its bare name; /re/.exec(a + b) matches a string and session.exec(...) runs a
     # query, and in Python the bare name is the builtin that ACR-APP-003 reports
-    js = re.compile(r"""(\b(child_process|childProcess|cp)\.|child_process["']\)\.|(?<![\w.$]))exec(Sync)?\(\s*(`[^`]*\$\{|[^)]*\+)""")  # acr:ignore
+    js = re.compile(r"""(\b(child_process|childProcess|cp)\.|child_process["']\)\.|(?<![\w.$]))exec(Sync)?\(\s*""")  # acr:ignore
     # a shell asked to parse a command that is not one literal closing the call: the third argument starts with
     # something other than a quote (a variable, a Sprintf), or is a literal followed by a + rather than the )
     go = re.compile(r"""\bexec\.Command(Context)?\(\s*(ctx,\s*)?"(/bin/)?(sh|bash|zsh|dash|cmd|powershell)(\.exe)?",\s*"(-c|/[cC])",\s*"""
@@ -195,8 +195,17 @@ def shell_injection(path, text, lines):
             last = _line(text, m.start() + flag.start())
             f.end_line = last if last > line else None
         yield f
-    if not path.endswith((".py", ".pyi", ".go")):
-        yield from line_matches(info, path, lines, js)
+    built = {}                                          # line of the call -> where its command has a value put into it
+    for m in js.finditer(text) if not path.endswith((".py", ".pyi", ".go")) else ():
+        joined = re.compile(r"[^)\n]*\+").match(text, m.end())
+        end = _template_value(text, m.end()) if text.startswith("`", m.end()) else joined and joined.end()
+        if end:
+            built.setdefault(_line(text, m.start()), (m.start(), end))
+    for start, end in built.values():
+        for f in _report_spans(info, path, text, lines, [start], ""):
+            last = _line(text, end)
+            f.end_line = last if last > f.line else None
+            yield f
     yield from line_matches(info, path, lines, go)
 
 
