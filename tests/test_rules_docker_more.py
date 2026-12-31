@@ -107,6 +107,14 @@ class RunInstructionsOverSeveralLines(unittest.TestCase):
         quoted = "FROM python:3.13-slim\nRUN --mount=type=cache,target=/root/.cache <<'SH'\n  pip install requests==2.32.5\nSH\nUSER 10001\n"
         self.assertNotIn("ACR-DOCKER-012", ids("Dockerfile", quoted, DF))
 
+    def test_a_command_over_several_lines_of_a_heredoc(self):
+        def found(script):
+            return ids("Dockerfile", f"FROM python:3.13-slim\nRUN <<EOF\nset -e\n{script}\nEOF\nUSER 10001\n", DF)
+        self.assertEqual(found("pip install --no-cache-dir \\\n  requests==2.32.5 \\\n  flask"), ["ACR-DOCKER-012"])
+        self.assertEqual(found("curl -fsSL https://get.example.com/install.sh |\n  bash"), ["ACR-DOCKER-003"])
+        for script in ("pip install --no-cache-dir \\\n  requests==2.32.5 \\\n  flask==3.1.2\nmake", "curl -fsSL https://x/list |\n  sort\nbash build.sh"):
+            self.assertEqual(found(script), [], script)
+
     def test_the_heredoc_ends_at_its_delimiter(self):
         df = "FROM python:3.13-slim\nRUN <<EOF\necho hi\nEOF\nCOPY requirements.txt .\nRUN pip install -r requirements.txt\nUSER 10001\n"
         self.assertEqual(ids("Dockerfile", df, DF), [])

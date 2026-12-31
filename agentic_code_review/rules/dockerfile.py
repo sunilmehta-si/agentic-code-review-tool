@@ -41,7 +41,9 @@ def _instructions(lines: list[str]):
                 if end is None:                  # no such line: a shift ($((1<<N))), not a heredoc
                     continue
                 body = [b.strip() for b in lines[i + 1:end]]
-                text = text.replace(m.group(0), "", 1) + " ; " + " ; ".join(b for b in body if b and not b.startswith("#"))
+                script = " ; ".join(b for b in body if b and not b.startswith("#"))
+                # a line that ends in a backslash or a pipe goes on with the next
+                text = text.replace(m.group(0), "", 1) + " ; " + re.sub(r"\\ ; |(?<=\|) ; ", " ", script)
                 i = end
         yield start + 1, i + 1, text
         i += 1
