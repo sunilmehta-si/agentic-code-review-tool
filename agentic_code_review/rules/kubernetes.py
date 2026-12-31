@@ -505,8 +505,13 @@ NOT_LITERAL = re.compile(r"\{\{|\$\{|<[a-z][\w .-]*>|(?<!ex)CHANGE|REPLACE|^ENC\
 ENCODED_PLACEHOLDER = re.compile(rb"\s*(<[^<>\n]+>|\$\{\w+\}|(change|replace)[ _-]?(me|this|with)[\w .-]*)\s*", re.I)
 
 
+# A value that is nothing but kustomize's $(DB_PASSWORD) or envsubst's $DB_PASSWORD. A password can start with a $ too,
+# and one with a small letter in it is taken for that.
+WHOLE_VARIABLE = re.compile(r"\s*\$(\(\w+\)|[A-Z_][A-Z0-9_]*)\s*")
+
+
 def _literal(value) -> bool:
-    return value not in (None, "") and not NOT_LITERAL.search(str(value))
+    return value not in (None, "") and not NOT_LITERAL.search(str(value)) and not WHOLE_VARIABLE.fullmatch(str(value))
 
 
 def _encoded_placeholder(value) -> bool:

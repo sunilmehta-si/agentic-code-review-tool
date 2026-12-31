@@ -253,6 +253,13 @@ class CommittedSecretValues(unittest.TestCase):
         for text in ("<YOUR_HUGGINGFACE_TOKEN>", "changeme", "${HF_TOKEN}", "REPLACE_WITH_TOKEN\n"):
             self.assertEqual(self.found("Secret", "data", base64.b64encode(text.encode()).decode()), [], text)
 
+    def test_a_value_that_is_only_a_variable_is_filled_in_later(self):
+        for value in ("$(DB_PASSWORD)", "$DB_PASSWORD", "'$(API_TOKEN)'"):
+            for kind, field in (("Secret", "stringData"), ("ConfigMap", "data")):
+                self.assertEqual(self.found(kind, field, value), [], value)
+        for value in ("$ecret" + "Passw0rd", "pre$(X)" + "hunter2hunter2"):
+            self.assertEqual(self.found("Secret", "stringData", value), ["ACR-K8S-011"], value)
+
     def test_real_values_are_still_reported(self):
         import base64
         for raw in (b"hunter2", b"\x8a<\x01>\xffkey", b"exchange-server-password"):
