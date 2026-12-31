@@ -29,8 +29,14 @@ def fingerprint(root: Path, f: Finding) -> str:
     return f.fingerprint or _fingerprint(f.rule_id, f.path, _line(root, f.path, f.line))
 
 
+def _found(result: ReviewResult) -> list[Finding]:
+    """Every finding of the review, those merged into another tool's included: a run without that tool, such as the
+    pre-commit hook, reports them by themselves."""
+    return [*result.findings, *result.merged]
+
+
 def write(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> int:
-    entries = sorted({(fingerprint(root, f), f.rule_id, f.path) for f in result.findings})
+    entries = sorted({(fingerprint(root, f), f.rule_id, f.path) for f in _found(result)})
     copies = result.occurrences
     doc = {"version": 1, "note": "Findings accepted as existing debt. Regenerate with `acr baseline`.",
            "findings": [{"fingerprint": fp, "rule": rule, "path": p, "count": copies.get(fp, 1)} for fp, rule, p in entries]}
@@ -82,7 +88,7 @@ def unusable(root: Path, path: str = DEFAULT_PATH) -> list[int]:
 def _unmatched(root: Path, result: ReviewResult, path: str) -> tuple[list[dict], list[dict]]:
     """Entries no finding matches: those that are stale, and those of a scanner that did not run here (not installed,
     failed, --no-scanners), about which this run can say nothing while their file is still there."""
-    current = {fingerprint(root, f) for f in result.findings}
+    current = {fingerprint(root, f) for f in _found(result)}
     gone, unknown = [], []
     for e in entries(root, path):
         if e["fingerprint"] in current:
@@ -100,7 +106,7 @@ def stale(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> list[di
 def lowered(root: Path, result: ReviewResult, path: str = DEFAULT_PATH) -> list[dict]:
     """Entries that count more copies of their line than are left, each with the number `left`. One without a count
     stands for any number."""
-    current = {fingerprint(root, f) for f in result.findings}
+    current = {fingerprint(root, f) for f in _found(result)}
     return [{**e, "left": left} for e in entries(root, path)
             if e["fingerprint"] in current and (left := result.occurrences.get(e["fingerprint"], 0)) < e.get("count", 0)]
 

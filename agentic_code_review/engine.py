@@ -43,6 +43,7 @@ class ReviewResult:
     ai_usage: dict = field(default_factory=dict)
     baselined: int = 0
     occurrences: dict[str, int] = field(default_factory=dict)   # fingerprint -> lines of the whole file it was found on
+    merged: list[Finding] = field(default_factory=list)   # reported by another tool too, and named in that finding's detail
     skipped: list[str] = field(default_factory=list)   # binary, oversized or unreadable files
     below_floor: int = 0                                # findings dropped by --min-severity
     ai_unverified: int = 0                              # findings over --ai-max-findings, not sent to the model
@@ -142,10 +143,10 @@ def _run_custom(custom_rules, path: str, lines: list[str]) -> list[Finding]:
     return out
 
 
-def dedupe(findings: list[Finding]) -> list[Finding]:
+def dedupe(findings: list[Finding], merged: list[Finding] | None = None) -> list[Finding]:
     """Merge the same issue reported by *different* tools on the same line; keep the most severe and credit the others.
 
-    Two different rules from the same tool are different issues and are both kept.
+    Two different rules from the same tool are different issues and are both kept. Those left out are added to `merged`.
     """
     out: list[Finding] = []
     seen_exact: set[tuple] = set()
@@ -159,6 +160,8 @@ def dedupe(findings: list[Finding]) -> list[Finding]:
             credit = f"Also reported by {f.tool} ({f.rule_id})."
             if credit not in twin.detail:            # each rule: trivy names several CVEs on the one line of a package
                 twin.detail = f"{twin.detail} {credit}".strip()
+            if merged is not None:
+                merged.append(f)
             continue
         out.append(f)
     return sorted(out, key=order)
@@ -259,5 +262,6 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
 
     # Keep only findings on lines this change touches (every line counts in full mode).
     kept = [f for f in findings if files[f.path].touches(f.line, f.end_line)]
-    return ReviewResult(findings=dedupe(kept), files=files, file_kinds=file_kinds, scanners_run=ran, scanners_missing=missing, scanners_failed=failed, timings=timings,
+    merged: list[Finding] = []
+    return ReviewResult(findings=dedupe(kept, merged), merged=merged, files=files, file_kinds=file_kinds, scanners_run=ran, scanners_missing=missing, scanners_failed=failed, timings=timings,
                         skipped=skipped, file_lines=file_lines, prefix=diff.prefix(root), occurrences=dict(occurrences))
