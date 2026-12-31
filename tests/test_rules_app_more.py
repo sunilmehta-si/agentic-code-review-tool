@@ -346,6 +346,14 @@ class TlsVerification(unittest.TestCase):
             self.assertEqual(self.found(src), [], src)
 
 
+class CorsWildcard(unittest.TestCase):
+    def test_a_quoted_star_in_javascript(self):
+        for origin, loose in (("'*'", True), ('"*"', True), ("true", True), ("'https://app.example.com'", False), ("trueOrigin", False)):
+            for src in (f"app.use(cors({{ origin: {origin}, credentials: true }}));\n", f"cors({{\n  credentials: true,\n  origin: {origin}\n}})\n"):
+                self.assertEqual("ACR-APP-009" in ids("server.js", src, {"app", "lang:javascript"}), loose, src)
+        self.assertNotIn("ACR-APP-009", ids("server.js", "app.use(cors({ origin: '*' }));\n", {"app", "lang:javascript"}))
+
+
 class PredictableSecrets(unittest.TestCase):
     def found(self, src, path="a.py", kind="lang:python"):
         return [f.line for f in run_rules(path, src, {"app", kind}) if f.rule_id == "ACR-APP-010"]
