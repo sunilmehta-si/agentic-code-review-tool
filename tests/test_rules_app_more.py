@@ -130,6 +130,22 @@ class SqlInAStringWithQuotes(unittest.TestCase):
                           ("a.go", 'package a\n\nfunc f() { db.Query(fmt.Sprintf("SELECT count(*) FROM %s", t)) }\n')):
             self.assertIn("ACR-APP-001", ids(name, src, kinds(name, src)), src)
 
+    def test_a_data_frame_or_a_command_line_is_not_sql(self):
+        for name, src in (("a.py", 'df.query(f"price > {low} and region == \'{region}\'")\n'),
+                          ("a.py", 'frame.query(f"{column} in @names")\n'),
+                          ("a.py", 'df.query("score >= %s" % cutoff)\n'),
+                          ("a.py", 'result = cmd.execute(\n    f"kubectl get pods -n {ns} "\n    f"--limit={n} -o json"\n)\n'),
+                          ("a.py", 'cmd.execute(f"{runtime} --version", check=False)\n'), ("a.py", 'cmd.execute(f"{kubectl} create ns {ns}")\n'),
+                          ("a.js", "request.get(url).query(`appNamespace=${ns}`)\n")):
+            self.assertNotIn("ACR-APP-001", ids(name, src, kinds(name, src)), src)
+
+    def test_a_statement_of_any_kind_is_still_sql(self):
+        for name, src in (("a.py", 'cur.execute(f"PRAGMA table_info({t})")\n'), ("a.py", 'cur.execute(f"-- totals\\n  show columns from {t}")\n'),
+                          ("a.py", 'cur.execute(f"{cte} SELECT 1")\n'), ("a.py", 'cur.execute(f"{base} {condition}")\n'),
+                          ("a.py", 'cur.execute(f"""\n    ALTER TABLE {t} ADD c int\n""")\n'), ("a.py", 'client.query(f"{q} limit {n}")\n'),
+                          ("a.py", 'duck.query(f"(select * from {t})")\n'), ("a.js", 'knex.raw("lower(" + column + ")")\n')):
+            self.assertIn("ACR-APP-001", ids(name, src, kinds(name, src)), src)
+
     def test_a_value_joined_to_sql_that_holds_a_quote_is_reported(self):
         # the textbook case: the statement's own ' closed the string for the rule, and nothing after it looked like a join
         for src in ("""cur.execute("SELECT * FROM users WHERE name = '" + name + "'")\n""",

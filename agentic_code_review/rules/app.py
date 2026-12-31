@@ -47,6 +47,8 @@ def sql_formatting(path, text, lines):
             continue
         if m.group(1).lower() == "query" and _is_promql(_bracketed(text, m.start(), "(")):
             continue
+        if m.group(1).lower() != "raw" and not _may_be_sql(_literals(text, m.end())):
+            continue
         reported.add(line)
         f = make(info, path, line)
         last = _line(text, end)
@@ -56,7 +58,8 @@ def sql_formatting(path, text, lines):
         for f in line_matches(info, path, lines, pattern):
             start = pattern.search(lines[f.line - 1]).start()
             call = _bracketed("\n".join(lines[f.line - 1:f.line + 19]), start, "(")          # a raw string may go on below
-            if f.line not in reported and not (call.lower().startswith(".query(") and _is_promql(call)):
+            if f.line not in reported and not (call.lower().startswith(".query(") and _is_promql(call)) \
+                    and (pattern is sql_go or _may_be_sql(_literals(call, call.index("`")))):
                 yield f
 
 
@@ -73,6 +76,41 @@ SQL_WORD = re.compile(r"""\b(?:select|insert|update|delete|from|where|into|join|
 
 def _is_promql(call: str) -> bool:
     return bool(PROMQL.search(call[:2000])) and not SQL_WORD.search(call[:2000])
+
+
+# pandas' DataFrame.query takes a condition on its columns, an HTTP client's query its parameters, and an execute of one's
+# own a command line. What tells a statement from them: a verb it opens with, a clause, or an aggregate.
+SQL_VERB = re.compile(r"(?:^|[(;])\s*(?:alter|analyze|attach|begin|cache|call|clone|comment|commit|copy|create|deallocate|declare|delete|desc|describe"
+                      r"|detach|drop|exec|execute|explain|export\s+data|fetch|flush|grant|import|insert|kill|listen|load|lock|merge|notify|optimize|pragma|prepare"
+                      r"|refresh|reindex|release|rename|repair|replace|reset|revoke|rollback|savepoint|select|set|show|start|table|truncate|uncache"
+                      r"|unload|unlock|update|upsert|use|vacuum|values|with)\b", re.I | re.M)
+SQL_CLAUSE = re.compile(r"(?<![\w-])(?:select|from|where|into|join|union|having|returning|values|limit|offset|(?:group|order|partition)\s+by"
+                        r"|on\s+conflict)\b(?!=)|\b(?:sum|count|min|max|avg)\s*\(", re.I)
+
+
+def _may_be_sql(literals: str) -> bool:
+    """False for text that has words and none of SQL's own; a statement that is all variables may be anything."""
+    return not re.search(r"[A-Za-z]", literals) or bool(SQL_VERB.search(literals) or SQL_CLAUSE.search(literals))
+
+
+def _literals(text: str, pos: int) -> str:
+    """The words of the statement that opens at `pos`: its string literals one after the other, with a NUL for each value
+    put into them."""
+    if text.startswith("`", pos):
+        end = text.find("`", pos + 1)
+        return re.sub(r"\$\{[^{}]*\}", "\0", text[pos + 1:end if end > 0 else len(text)])
+    out = []
+    while True:
+        formatted = F_STRING.match(text, pos)
+        start = formatted.end() - 1 if formatted else pos
+        end = _string_end(text, start)
+        if end is None:
+            return "".join(out)
+        words = text[start:end].lstrip("rRbBuU").strip("\"'").replace("\\n", "\n")
+        out.append(re.sub(r"\{[^{}]*\}", "\0", words) if formatted or text.startswith(".format(", end) else words)
+        pos = BETWEEN.match(text, end).end()
+        if text.startswith("+", pos):
+            pos = BETWEEN.match(text, pos + 1).end()
 
 
 # SQLAlchemy takes the statement wrapped: session.execute(text(f"SELECT ..."))
