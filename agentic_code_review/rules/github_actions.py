@@ -371,28 +371,14 @@ def all_secrets(path, text, lines):
       references=[HARDENING])
 def workflow_curl_pipe(path, text, lines):
     info = workflow_curl_pipe.info
-    run_lines = _run_block_lines(lines)
-    pat = REMOTE_SCRIPT
-    i = 1
-    while i <= len(lines):
-        line = lines[i - 1]
-        if i not in run_lines or line.lstrip().startswith("#"):
-            i += 1
-            continue
-        if pat.search(line):
-            yield make(info, path, i)
-            i += 1
-            continue
-        # A shell command continued with backslashes: curl -fsSL https://x/install.sh \ then | bash on the next line.
-        end, joined = i, line
-        while lines[end - 1].rstrip().endswith("\\") and end + 1 in run_lines and end < len(lines):
-            end += 1
-            joined = joined.rstrip()[:-1] + " " + lines[end - 1].strip()
-        if end > i and pat.search(joined) and not any(pat.search(lines[k - 1]) for k in range(i + 1, end + 1)):
-            f = make(info, path, i)
+    for start, end, command in _commands(lines):
+        alone = [i for i in range(start, end + 1) if REMOTE_SCRIPT.search(lines[i - 1]) and not lines[i - 1].lstrip().startswith("#")]
+        yield from (make(info, path, i) for i in alone)
+        # One command over several lines: curl -fsSL https://x/install.sh \ then | bash on the next line, or the | first.
+        if not alone and end > start and REMOTE_SCRIPT.search(command):
+            f = make(info, path, start)
             f.end_line = end
             yield f
-        i = end + 1 if end > i else i + 1
 
 
 @rule("ACR-GHA-013", "Container action not pinned to an image digest", Severity.MEDIUM, "ci-cd", GHA,

@@ -426,6 +426,16 @@ class RemoteScriptOverLines(unittest.TestCase):
         found = [(f.rule_id, f.line, f.end_line) for f in run_rules(".github/workflows/x.yml", wf, {"github-actions"})]
         self.assertEqual(found, [("ACR-GHA-012", 8, 9)])
 
+    def test_a_pipe_at_the_end_of_the_line_goes_on_with_the_next(self):
+        wf = ("permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
+              "          curl -fsSL https://get.example.com/install.sh |\n            bash -s -- --yes\n          make\n")
+        found = [(f.rule_id, f.line, f.end_line) for f in run_rules(".github/workflows/x.yml", wf, {"github-actions"})]
+        self.assertEqual(found, [("ACR-GHA-012", 8, 9)])
+        for step in ("curl -fsSL https://x/list |\n            sort\n          bash build.sh", "curl -fsSL https://x/list ||\n            bash fallback.sh",
+                     "curl -fsSL https://x/a -o a\n          bash a"):
+            quiet = wf.replace("curl -fsSL https://get.example.com/install.sh |\n            bash -s -- --yes", step)
+            self.assertEqual(ids(".github/workflows/x.yml", quiet, {"github-actions"}), [], step)
+
     def test_a_download_saved_to_a_file_over_two_lines_is_quiet(self):
         wf = ("permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
               "          curl -fsSL https://get.example.com/install.sh \\\n            -o install.sh\n"
