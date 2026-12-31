@@ -23,6 +23,26 @@ class CallsWithoutAnOutputLimit(unittest.TestCase):
         self.assertEqual(self.lines("resp = client.messages.create(\n    messages=build(x),\n    max_tokens=500)\n"), [])
 
 
+class StepLimits(unittest.TestCase):
+    AI = {"app", "ai-code", "lang:python"}
+
+    def lines(self, src):
+        return [f.line for f in run_rules("run.py", src, self.AI) if f.rule_id == "ACR-AI-009"]
+
+    def test_max_steps_of_a_training_run_is_not_an_agents(self):
+        for src in ("args = TrainingArguments(\n    output_dir=out,\n    max_steps=-1,\n)\n", "SFTConfig(output_dir=d, max_steps=-1)\n",
+                    "trainer = L.Trainer(callbacks=[EarlyStopping('loss')], max_steps=-1)\n",
+                    "cfg = dict(learning_rate=2e-5, max_steps=-1)\n",
+                    "max_steps = -1\nargs = TrainingArguments(output_dir=out, max_steps=max_steps)\n"):
+            self.assertEqual(self.lines(src), [], src)
+
+    def test_an_agent_without_a_limit_is_still_reported(self):
+        for src in ("agent.run(task, max_steps=-1)\n", "CodeAgent(tools=[], max_steps=None)\n", "max_steps = -1\n",
+                    "Runner.run(agent, max_turns=None); TrainingArguments(output_dir=out)\n",
+                    "agent.run(max_steps=-1); args = TrainingArguments(num_train_epochs=3)\n"):
+            self.assertEqual(self.lines(src), [1], src)
+
+
 class ServerRemoteCode(unittest.TestCase):
     def lines(self, *env):
         src = "kind: Deployment\nspec:\n  containers:\n    - image: tgi:3.3.7\n" + "".join(f"      {e}\n" for e in env)

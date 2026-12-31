@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
-from .app import _bracketed, _code_matches, _line, _python_strings, _report_spans, _string_end, _within
+from .app import _bracketed, _code_matches, _line, _python_strings, _report_spans, _string_end, _structure, _within
 from .base import is_test, line_matches, make, rule
 
 AI = ["ai-code"]
@@ -223,7 +223,8 @@ SECRET_STATED = re.compile(r"(?i)(?<![a-z])(password|passwd|api[ _-]?key|secret|
 def unbounded_agent_loop(path, text, lines):
     info = unbounded_agent_loop.info
     explicit = re.compile(r"\b(max_iterations|max_turns|max_steps|recursion_limit)\s*=\s*(None|-1|float\(['\"]inf)")
-    yield from line_matches(info, path, lines, explicit)
+    training = _training_steps(text)
+    yield from (f for f in line_matches(info, path, lines, explicit) if f.line not in training)
     agentic = re.compile(r"tool_calls|tool_use|stop_reason|finish_reason|run_tool|execute_tool|\.invoke\(|\.step\(")
     bounded = re.compile(r"max_(steps|iterations|turns|tool_calls)|\bstep(s)?\s*[<>]=?|\biteration|\bturns?\s*[<>]=?|budget|timeout")
     for i, line in enumerate(lines, start=1):
@@ -232,6 +233,33 @@ def unbounded_agent_loop(path, text, lines):
         body = "\n".join(lines[i:i + 30])
         if agentic.search(body) and not bounded.search(body):
             yield make(info, path, i, "A `while True` agent loop only stops when the model decides to.")
+
+
+# max_steps=-1 is how Hugging Face's TrainingArguments, the configs built on it (SFTConfig, GRPOConfig) and Lightning's
+# Trainer say "not set": the epochs bound the run.
+TRAINING_CALL = re.compile(r"(?i:train)\w*$|\b(SFT|DPO|GRPO|PPO|ORPO|KTO|CPO|RLOO|Reward)Config$")
+TRAINING_OPTION = re.compile(r"\b(TrainingArguments|num_train_epochs|learning_rate|per_device_\w*batch_size|gradient_accumulation_steps)\b")
+
+
+def _training_steps(text: str) -> set[int]:
+    """The lines that set max_steps for a training run, not for an agent."""
+    out, around = set(), []                             # around: the calls that the position is inside, innermost last
+    calls = [(a, b) for a, b in _structure(text)[0].items() if text[a] == "(" and b][::-1]
+    for m in re.finditer(r"\bmax_steps\s*=\s*(?:-1|None)", text):
+        while calls and calls[-1][0] < m.start():
+            while around and around[-1][1] <= calls[-1][0]:
+                around.pop()
+            around.append(calls.pop())
+        while around and around[-1][1] <= m.start():
+            around.pop()
+        if around:
+            start, end = around[-1]
+            training = TRAINING_CALL.search(text[max(0, start - 80):start]) or TRAINING_OPTION.search(text[start:end])
+        else:
+            training = TRAINING_OPTION.search(text)
+        if training:
+            out.add(_line(text, m.start()))
+    return out
 
 
 @rule("ACR-AI-010", "Coding agent run with its permission checks or sandbox turned off (LLM06 Excessive Agency)",
