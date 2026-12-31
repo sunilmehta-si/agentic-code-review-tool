@@ -190,6 +190,21 @@ class SqlInAStringWithQuotes(unittest.TestCase):
                           ("a.go", 'package a\n\nfunc f() { db.Query(fmt.Sprintf("SELECT count(*) FROM %s", t)) }\n')):
             self.assertIn("ACR-APP-001", ids(name, src, kinds(name, src)), src)
 
+    def test_a_row_of_question_marks_is_the_parameterised_form(self):
+        safe = ("db.execute(f'SELECT * FROM t WHERE id IN ({placeholders})', ids)\n", 'db.execute(\n    "SELECT a "\n    f"FROM t WHERE id IN ({id_placeholders})",\n    ids)\n',
+                "db.execute(f\"DELETE FROM t WHERE id IN ({','.join('?' * len(ids))})\", ids)\n", "db.execute(f\"DELETE FROM t WHERE id IN ({', '.join(['%s'] * n)})\", ids)\n",
+                "db.execute(f\"DELETE FROM t WHERE id IN ({','.join('?' for _ in ids)})\", ids)\n")
+        built = ("db.execute(f'SELECT * FROM {table} WHERE id IN ({placeholders})', ids)\n", "db.execute(f\"DELETE FROM t WHERE id IN ({','.join(ids)})\")\n",
+                 "db.execute(f'SELECT * FROM t WHERE id IN ({placeholders})' + order, ids)\n", "db.execute(f'SELECT * FROM t WHERE {placeholders_or_all}')\n")
+        for src in safe:
+            self.assertEqual(self.found("store.py", src), [], src)
+        for src in built:
+            self.assertEqual(len(self.found("store.py", src)), 1, src)
+        go = "package a\n\nfunc f() {{ db.Query({}, args...) }}\n"
+        for call, want in (("`SELECT a FROM t WHERE id IN (`+placeholders+`)`", 0), ('fmt.Sprintf("SELECT a FROM t WHERE id IN (%s)", placeholders)', 0),
+                           ("`SELECT a FROM `+table+` WHERE id IN (`+placeholders+`)`", 1), ('fmt.Sprintf("SELECT a FROM %s WHERE id IN (%s)", t, placeholders)', 1)):
+            self.assertEqual(ids("a.go", go.format(call), {"app", "lang:go"}).count("ACR-APP-001"), want, call)
+
     def test_a_data_frame_or_a_command_line_is_not_sql(self):
         for name, src in (("a.py", 'df.query(f"price > {low} and region == \'{region}\'")\n'),
                           ("a.py", 'frame.query(f"{column} in @names")\n'),

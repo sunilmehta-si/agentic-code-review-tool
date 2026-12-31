@@ -66,7 +66,7 @@ def sql_formatting(path, text, lines):
             continue
         if m.group(1).lower() == "query" and _is_promql(_bracketed(text, m.start(), "(")):
             continue
-        if m.group(1).lower() != "raw" and not _may_be_sql(_literals(text, m.end())):
+        if m.group(1).lower() != "raw" and not _may_be_sql(_literals(text, m.end())) or _only_marks(_put_in(text, m.end())):
             continue
         reported.add(line)
         f = make(info, path, line)
@@ -76,6 +76,9 @@ def sql_formatting(path, text, lines):
     for m in sql_go.finditer(text):
         call = _bracketed(text, m.start(), "(")
         if m.group("literal") is not None and not _joined_in_go(text, m.end()):
+            continue
+        sprintf = _bracketed(text, m.end() - 1, "(") if m.group("literal") is None else ""
+        if _only_marks(GO_STRING.sub("", sprintf).strip("(), \t\n").split(",") if sprintf else _put_in(text, m.end())):
             continue
         if _line(text, m.start()) not in reported and not (call.lower().startswith(".query(") and _is_promql(call)):
             reported.add(_line(text, m.start()))
@@ -149,6 +152,40 @@ def _template_value(text: str, pos: int) -> int | None:
     end = text.find("`", pos + 1)
     at = text.find("${", pos, end if end != -1 else len(text))
     return at if at != -1 else None
+
+
+def _put_in(text: str, pos: int) -> list[str]:
+    """The expressions put into the statement that opens at `pos`, by an f-string, a template or a +; "?" for one that is
+    not followed, such as a call or the arguments of % and .format()."""
+    out: list[str] = []
+    while True:
+        formatted = F_STRING.match(text, pos)
+        raw = GO_STRING.match(text, pos) if text.startswith("`", pos) else None
+        end = raw.end() if raw else _string_end(text, formatted.end() - 1 if formatted else pos)
+        if end is None:
+            name = re.compile(r"\w+(?![\w.(\[])").match(text, pos)
+            if not name:
+                return [*out, "?"]
+            out.append(name.group(0))
+            end = name.end()
+        elif formatted or raw:
+            out += re.findall(r"\{([^{}]*)\}", re.sub(r"\{\{|\}\}", "", text[pos:end]))
+        pos = BETWEEN.match(text, end).end()
+        if text.startswith((".format(", "%"), pos):
+            return [*out, "?"]
+        if text.startswith("+", pos):
+            pos = BETWEEN.match(text, pos + 1).end()
+        elif not PLAIN_STRING.match(text, pos) and not F_STRING.match(text, pos):
+            return out
+
+
+# A row of ? or %s, as many as there are values: how a parameterised IN (...) is written, by the name everyone gives it or
+# in place: ",".join("?" * len(ids)).
+MARKS = re.compile(r"""\w*(?:place_?holders?|q_?marks|question_?marks)|(["'])\s*,\s*\1\.join\(\s*\[?\s*(["'])(?:\?|%s)\2\s*(?:\]?\s*\*|for\b).*""", re.I)
+
+
+def _only_marks(values: list[str]) -> bool:
+    return bool(values) and all(MARKS.fullmatch(v.strip()) for v in values)
 
 
 # SQLAlchemy takes the statement wrapped: session.execute(text(f"SELECT ...")), and TypeScript names the rows' type first:
