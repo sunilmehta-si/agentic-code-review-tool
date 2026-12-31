@@ -603,7 +603,8 @@ def allow_all_ingress(path, text, lines):
     info = allow_all_ingress.info
     for doc in _docs(text, {"NetworkPolicy"}):
         spec = _map(doc.get("spec"))
-        empty = [r for r in _seq(spec.get("ingress")) if r == {} or r is None]
+        # An empty from: is no from: at all, which is everyone; a rule that lists ports is about those ports.
+        empty = [r for r in _seq(spec.get("ingress")) if r is None or isinstance(r, dict) and not r.get("from") and not r.get("ports")]
         if empty:
             yield make(info, path, _at_item(spec, "ingress", empty[0]),
                        f"NetworkPolicy '{_map(doc.get('metadata')).get('name', '')}' admits traffic from every pod and namespace.")

@@ -406,6 +406,21 @@ class ObjectsInsideAList(unittest.TestCase):
         self.assertEqual(run_rules("all.yaml", "apiVersion: v1\nkind: List\nitems: oops\n", K8S), [])
 
 
+class IngressFromNobodyInParticular(unittest.TestCase):
+    def found(self, *rule):
+        src = ("apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web\nspec:\n  podSelector: {}\n  ingress:\n"
+               + "".join(f"  {line}\n" for line in rule))
+        return [f.line for f in run_rules("np.yaml", src, K8S) if f.rule_id == "ACR-K8S-019"]
+
+    def test_an_empty_from_is_everyone(self):
+        for rule in (("- {}",), ("- from: []",), ("- from:",), ("- from: []", "  ports: []")):
+            self.assertEqual(self.found(*rule), [8], rule)
+
+    def test_a_rule_with_a_port_or_a_peer_is_narrower(self):
+        for rule in (("- ports:", "  - port: 80"), ("- from: []", "  ports:", "  - port: 80"), ("- from:", "  - podSelector: {}")):
+            self.assertEqual(self.found(*rule), [], rule)
+
+
 class ExposedServiceSourceRanges(unittest.TestCase):
     def test_a_range_that_admits_everyone_restricts_nobody(self):
         def svc(ranges):
