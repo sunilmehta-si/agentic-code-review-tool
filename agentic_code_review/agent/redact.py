@@ -47,6 +47,12 @@ ENV_LEGACY = re.compile(r"(?im)^([+ -]?[ \t]*ENV[ \t]+)(\w+)([ \t]+)(\S.*?)[ \t]
 # holds a variable, a type or a call, so only a value that looks like a credential is masked: see _credential_like.
 UNQUOTED = re.compile(r"""(?im)(?<![\w.-])([a-z0-9_.-]{0,80}(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
                       r"""[a-z0-9_.-]{0,80})(["']?[ \t]*[:=][ \t]*)([^\s'"`,;(){}\[\]\\]{8,})(?=$|[\s,;)\]}\\])""")
+# An entry with the name in one field and the value in the next, in YAML, JSON or Terraform: a container's env in a
+# Kubernetes manifest, an ECS task or a Helm values file. The value follows on the same line or on the next one.
+_VALUE_FIELD = r"""["']?value["']?[ \t]{0,40}[:=][ \t]{0,40})("[^"\r\n]*"|'[^'\r\n]*'|[^\s'",}\]|>][^\s,}\]]*)"""
+NAME_FIELD = re.compile(r"""(?i)\bname["']?[ \t]{0,40}[:=][ \t]{0,40}["']?([\w.-]{1,100})["']?[ \t]{0,40},?[ \t]{0,40}\r?$""")
+NAME_AND_VALUE = re.compile(r"""(?i)(\bname["']?[ \t]{0,40}[:=][ \t]{0,40}["']?([\w.-]{1,100})["']?[ \t]{0,40},[ \t]{0,40}""" + _VALUE_FIELD)
+VALUE_LINE = re.compile(r"(?i)([+ -]?[ \t]*" + _VALUE_FIELD)
 # No literal at all: a reference ($TOKEN, ${{ secrets.X }}), what an earlier pass left, a call, a path to a file, a
 # constant's name, or dots standing for a value.
 NOT_A_LITERAL = re.compile(r"\$|\[REDACTED|[^()]*\(|(\.{0,2}|~)/[\w./-]*:?$|[A-Z_]+$|[^A-Za-z0-9]*$")
@@ -96,6 +102,29 @@ def _redact_keys(text: str) -> str:
     return "\n".join(lines)
 
 
+def _masked_value(name: str, written: str) -> str:
+    quote = written[0] if written[0] in "\"'" else ""
+    value = written.strip(quote) if quote else written
+    if NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or not env_secret(name, value):
+        return written
+    return f"{quote}[REDACTED]{quote}"
+
+
+def _redact_entries(text: str) -> str:
+    """Mask the value field of an entry whose name field names a secret."""
+    lines = NAME_AND_VALUE.sub(lambda m: m.group(1) + _masked_value(m.group(2), m.group(3)), text).split("\n")
+    for i, line in enumerate(lines):
+        if not (name := NAME_FIELD.search(line)):
+            continue
+        for n in range(i + 1, len(lines)):
+            if not (m := VALUE_LINE.match(lines[n])):
+                break
+            lines[n] = m.group(1) + _masked_value(name.group(1), m.group(2)) + lines[n][m.end():]
+            if not lines[n].startswith("-"):              # a diff that changes the value has the old one first
+                break
+    return "\n".join(lines)
+
+
 def _encoded_key(m: re.Match) -> str:
     header = base64.b64decode(m.group()[:48]).split(b"\n")[0]
     return "[REDACTED private key]" + "\n[REDACTED]" * m.group(1).count("\n") if b" PRIVATE" in header else m.group()
@@ -139,5 +168,5 @@ def redact(text: str) -> str:
         # `--ServerApp.token= --ip=0.0.0.0` sets an empty token: what follows the space is the next option
         next_option = m.group(2)[-1].isspace() and m.group(3).startswith("-")
         return m.group(1) + m.group(2) + "[REDACTED]" if _credential_like(m.group(1), m.group(3)) and not next_option else m.group(0)
-    text = ENV_STYLE.sub(_env, ENV_LEGACY.sub(_env_legacy, text))
+    text = ENV_STYLE.sub(_env, ENV_LEGACY.sub(_env_legacy, _redact_entries(text)))
     return UNQUOTED.sub(_unquoted, QUOTED_NAME.sub(_value, GENERIC_TO_MASK.sub(_value, text)))

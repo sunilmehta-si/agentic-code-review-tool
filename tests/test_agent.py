@@ -479,6 +479,20 @@ class UnquotedValuesTests(unittest.TestCase):
         self.assertEqual(redact("+      - POSTGRES_PASS" + "WORD=postgres"), "+      - POSTGRES_PASS" + "WORD=[REDACTED]")
         self.assertEqual(redact("docker run -e (API_K" + "EY=%s), then" % self.VALUE), "docker run -e (API_K" + "EY=[REDACTED]), then")
 
+    def test_the_value_beside_a_name_field_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for entry in ("+        - name: DB_PASSWORD\n+          value: %s\n", "- name: API_KEY\n  value: \"%s\"\n",
+                      "- name: DB_PASSWORD\r\n  value: '%s'\r\n", '{"name": "API_TOKEN", "value": "%s"}', "- {name: API_TOKEN, value: %s}",
+                      'env {\n  name  = "DB_PASSWORD"\n  value = "%s"\n}'):
+            self.assertEqual(redact(entry % self.VALUE), entry % "[REDACTED]", entry)
+        changed = "   - name: DB_PASSWORD\n-    value: %s\n+    value: %s\n"
+        self.assertEqual(redact(changed % (self.VALUE, "N3w" + self.VALUE)), changed % ("[REDACTED]", "[REDACTED]"))
+        for entry in ("- name: DB_PASSWORD_FILE\n  value: /run/secrets/db\n", "- name: LOG_LEVEL\n  value: debug-verbose1\n",
+                      "- name: DB_PASSWORD\n  value: ${DB_PASSWORD}\n", "- name: MAX_TOKENS\n  value: \"4096\"\n",
+                      "- name: DB_PASSWORD\n  value: {{ .Values.password }}\n", "- name: DB_PASSWORD\n  value: \"\"\n",
+                      "- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: {name: db, key: password}\n"):
+            self.assertEqual(redact(entry), entry)
+
     def test_settings_references_and_code_are_left_to_read(self):
         from agentic_code_review.agent.redact import redact
         for line in ("ENV MAX_TOKENS=4096", "ENV POSTGRES_PASSWORD_FILE=/run/secrets/pg", "ENV API_TOKEN=$API_TOKEN", "ARG GITHUB_TOKEN",
