@@ -140,7 +140,8 @@ def unbounded(path, text, lines):
         return
     info = unbounded.info
     # messages.create under threads adds a message to a stored conversation; the run that calls the model is bounded elsewhere
-    call = re.compile(r"(?<!\.threads)\.(chat\.completions|completions|messages|responses)\.(create|stream)\(|\bgenerate_content\(")
+    call = re.compile(r"(?<!\.threads)\.(chat\.completions|completions|messages|responses)\.(create|stream|parse)\("
+                      r"|\.generate_content(_stream|_async)?\(|\.generateContent(Stream)?\(")
     limit = OUTPUT_LIMIT
     strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
     reported, assigned = set(), {}
@@ -167,7 +168,7 @@ def _limited_elsewhere(text: str, call: re.Match[str], args: str, assigned: dict
     were made: the nearest assignment above the call, or else the first one below it (self.config, set in a later method).
     `assigned` keeps each name's assignments, so that a file with many calls is searched once for each name."""
     names = [next(filter(None, m.groups())) for m in SETTINGS_BY_NAME.finditer(args)]
-    receiver = RECEIVER.search(text, max(0, call.start() - 100), call.start() if call.group().startswith(".") else call.start() - 1)
+    receiver = RECEIVER.search(text, max(0, call.start() - 100), call.start())
     for name in names + ([receiver.group(1)] if receiver else []):
         if name not in assigned:
             assigned[name] = list(re.finditer(rf"(?<![\w.]){re.escape(name)}(?:\.(?:{OUTPUT_LIMIT.pattern})|\s*:[^=\n]+)?\s*=(?!=)", text))

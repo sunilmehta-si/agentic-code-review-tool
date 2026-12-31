@@ -23,6 +23,20 @@ class CallsWithoutAnOutputLimit(unittest.TestCase):
         self.assertEqual(self.lines("resp = client.messages.create(\n    messages=build(x),\n    max_tokens=500)\n"), [])
 
 
+    def test_the_same_call_streamed_parsed_or_in_javascript(self):
+        for src in ("for c in client.models.generate_content_stream(model=m, contents=q):\n    pass\n",
+                    "r = client.responses.parse(model=m, input=q, text_format=Out)\n",
+                    "r = client.beta.chat.completions.parse(model=m, messages=x)\n"):
+            self.assertEqual(self.lines(src), [1], src)
+            self.assertEqual(self.lines(src.replace("model=m", "model=m, max_output_tokens=5")), [], src)
+        for src in ("const r = await ai.models.generateContent({ model, contents });\n", "await ai.models.generateContentStream({ model, contents });\n"):
+            self.assertEqual(self.lines(src, "web/chat.ts"), [1], src)
+            self.assertEqual(self.lines(src.replace("contents }", "contents, config: { maxOutputTokens: 5 } }"), "web/chat.ts"), [], src)
+
+    def test_a_function_named_like_the_call_is_not_one(self):
+        self.assertEqual(self.lines("class Fake:\n    def generate_content(self, prompt):\n        return prompt\n"), [])
+        self.assertEqual(self.lines("  async generateContent(prompt: string) {\n", "web/chat.ts"), [])
+
     def test_a_limit_in_settings_passed_by_name(self):
         call = "client.models.generate_content(model=m, contents=q, config=cfg)\n"
         for src in ("cfg = types.GenerateContentConfig(\n    temperature=0,\n    max_output_tokens=500,\n)\n" + call,
