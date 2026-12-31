@@ -133,7 +133,8 @@ def root_user(path, text, lines):
 #   its full path (| /bin/bash, | /usr/bin/env bash), and after filters that pass the text on (| sed 's|a|b|' | bash);
 # - piped into an interpreter that reads its program from stdin (python3 -, bare perl), but not `| python -m json.tool`
 #   or `| python3 -c '...'`, which only read the download as data;
-# - a shell given the download as a file or a -c string: bash <(curl ...), sh -c "$(curl ...)".
+# - a shell given the download as a file or a -c string: bash <(curl ...), sh -c "$(curl ...)";
+# - read into the shell that is running: source <(curl ...), . <(curl ...), eval "$(curl ...)".
 BIN = r"(?:[\w./-]{0,80}/)?"      # bounded, so a long run of slashes is not scanned again from each download
 FILTER = (r"\s*(?:sudo\s+)?" + BIN + r"(?:sed|awk|tr|grep|egrep|head|tail|cut|cat|tee|gunzip|zcat|gzip|base64|envsubst|dos2unix)\b"
           r"(?:[^|&;\n\"']|\"[^\"\n]*\"|'[^'\n]*')*\|")
@@ -141,7 +142,8 @@ REMOTE_SCRIPT = re.compile(
     r"\b(curl|wget)\b[^|\n]*\|(?:" + FILTER + r"){0,5}\s*(" + BIN + r"sudo\s+(-[ugCDhpTr]\s+\S+\s+|-\S+\s+)*)?(" + BIN + r"env\s+(\w+=\S*\s+)*)?"
     + BIN + r"((ba|z|da|k)?sh\b|(python[\d.]*|perl|ruby|node)(\s+-(\s|$)|\s*($|[;&|)])))"
     r"|(?<![\w.-])(ba|z|da|k)?sh\s+(-\w+\s+)*<\(\s*(curl|wget)\b"        # not diff install.sh <(curl ...)
-    r"|(?<![\w.-])(ba|z|da|k)?sh\s+(-\w+\s+)*-c\s+[\"']?\$\(\s*(curl|wget)\b")
+    r"|(?<![\w.-])(ba|z|da|k)?sh\s+(-\w+\s+)*-c\s+[\"']?\$\(\s*(curl|wget)\b"
+    r"|(?<![\w./-])(source|\.)\s+<\(\s*(curl|wget)\b|\beval\s+[\"']?\$\(\s*(curl|wget)\b")
 
 
 @rule("ACR-DOCKER-003", "Remote script piped straight into a shell", Severity.HIGH, "container", DF,

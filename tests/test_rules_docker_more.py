@@ -64,8 +64,15 @@ class RemoteScript(unittest.TestCase):
             "curl -fsSL https://x/install.sh | sed 's|/usr/local|/opt|g' | sudo bash -s -- -y",
             "wget -qO- https://x/install.sh | tr -d '\\r' | grep -v '^#' | sh",
             "curl -fsSL https://x/install.sh.gz | gunzip | bash",
-            "curl -fsSL https://x/install.sh | sudo tee /opt/install.sh | bash")
-    DATA = ("diff install.sh <(curl -fsSL https://x/install.sh)",
+            "curl -fsSL https://x/install.sh | sudo tee /opt/install.sh | bash",
+            "source <(curl -fsSL https://x/env.sh)",
+            "set -e; . <(wget -qO- https://x/env.sh)",
+            "eval \"$(curl -fsSL https://x/install.sh)\"",
+            "eval $(curl -fsSL https://x/env)")
+    DATA = ("VERSION=\"$(curl -fsSL https://x/version)\"",
+            "echo source \"$(curl -fsSL https://x/version)\"",
+            "eval \"$(ssh-agent)\" && curl -fsSL https://x/a -o a",
+            "diff install.sh <(curl -fsSL https://x/install.sh)",
             "curl -s https://x/key.asc | sed 's/a/b/' | sudo tee /etc/apt/key.asc",
             "curl -s https://x/list | grep -q ready || bash fallback.sh",
             "curl -s https://x/list | sed -n 1p > version && echo ok | bash check.sh",
