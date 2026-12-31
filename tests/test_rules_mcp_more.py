@@ -89,6 +89,8 @@ class McpPackagePins(unittest.TestCase):
         self.assertEqual(self.details("docker", "run", "-it", "-w", "/work", "-e", "TOKEN", image + ":latest"), loose)
         self.assertEqual(self.details("docker", "run", "--entrypoint", "/bin/mcp", image + ":1.4.0"), [])
         self.assertEqual(self.details("docker", "exec", "-i", "docs", "/bin/mcp"), [])
+        self.assertEqual(self.details("podman", "run", "-i", "--rm", image, "--root", "/data"), loose)
+        self.assertEqual(self.details("podman", "run", "-i", "--rm", image + ":1.4.0"), [])
 
 
 class McpStoredCredentials(unittest.TestCase):

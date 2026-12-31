@@ -111,7 +111,7 @@ def mcp_unpinned(path, text, lines):
             loose = next((p for p in _packages(args, UVX_VALUES, UVX_PACKAGE)
                           if "==" not in p and not LOCAL.match(p) and not re.search(r"^[\w.\[\],-]+@\d|\bgit\+\S+@[0-9a-f]{40}\b", p)), None)
             why = f"runs '{public_url(loose or '')}' unpinned."
-        elif re.search(r"(^|[\\/])docker$", cmd):
+        elif re.search(r"(^|[\\/])(docker|podman)$", cmd):
             loose = _docker_image(args)
             if "/" not in loose or not re.fullmatch(r"[\w./-]+(:\d+/[\w./-]+)?(:latest)?", loose):
                 loose = None
