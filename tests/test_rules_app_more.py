@@ -354,6 +354,26 @@ class CorsWildcard(unittest.TestCase):
         self.assertNotIn("ACR-APP-009", ids("server.js", "app.use(cors({ origin: '*' }));\n", {"app", "lang:javascript"}))
 
 
+class PathsJoinedFromTheRequest(unittest.TestCase):
+    def found(self, src, path="v.py", lang="python"):
+        return "ACR-APP-013" in ids(path, src + "\n", {"app", f"lang:{lang}"})
+
+    def test_a_name_joined_to_a_directory_is_still_the_requests(self):
+        for src in ('open(os.path.join(UPLOADS, request.args["name"]))', 'return send_file(os.path.join(app.root_path, "files", request.args.get("name")))',
+                    'os.remove(os.path.join(UPLOADS, request.form["name"]))'):
+            self.assertTrue(self.found(src), src)
+        for src in ("fs.readFile(path.join(dir, req.params.name), cb);", "res.sendFile(path.resolve(root, req.query.file));",
+                    "res.download(path.join(__dirname, 'files', req.params.name));"):
+            self.assertTrue(self.found(src, "r.js", "javascript"), src)
+
+    def test_a_name_that_is_cleaned_or_is_not_the_requests(self):
+        for src in ('open(os.path.join(UPLOADS, secure_filename(request.args["name"])))', 'open(os.path.join(UPLOADS, name)).read(request.args["n"])',
+                    'send_file(os.path.join(UPLOADS, name), download_name=request.args["as"])'):
+            self.assertFalse(self.found(src), src)
+        self.assertFalse(self.found("fs.readFile(path.join(dir, path.basename(req.params.name)), cb);", "r.js", "javascript"))
+        self.assertFalse(self.found("res.sendFile(path.join(dir, 'index.html'), req.query.o);", "r.js", "javascript"))
+
+
 class PredictableSecrets(unittest.TestCase):
     def found(self, src, path="a.py", kind="lang:python"):
         return [f.line for f in run_rules(path, src, {"app", kind}) if f.rule_id == "ACR-APP-010"]

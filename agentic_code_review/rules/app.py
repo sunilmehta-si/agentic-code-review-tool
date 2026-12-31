@@ -501,10 +501,11 @@ def open_redirect(path, text, lines):
           "Flask's send_from_directory and Express's sendFile({ root }) do this for you.",
       references=["https://owasp.org/www-community/attacks/Path_Traversal"])
 def path_traversal(path, text, lines):
-    pat = re.compile(r"\b(open|send_file|FileResponse|os\.remove|os\.unlink|shutil\.rmtree)\(\s*(f[\"'][^\"']*\{\s*)?request\."
+    # Joined to a directory it still says ../..: open(os.path.join(UPLOADS, request.args["name"])).
+    pat = re.compile(r"\b(open|send_file|FileResponse|os\.remove|os\.unlink|shutil\.rmtree)\(\s*(os\.path\.join\([^()\n]*,\s*)?(f[\"'][^\"']*\{\s*)?request\."
                      r"(args|GET|POST|form|values|query_params|files)\b"
                      r"|\b(res\.(sendFile|download)|fs\.(readFile|readFileSync|createReadStream|unlink|unlinkSync))\(\s*"
-                     r"(`[^`]*\$\{\s*)?req\.(query|params|body)\."
+                     r"(path\.(join|resolve)\([^()\n]*,\s*)?(`[^`]*\$\{\s*)?req\.(query|params|body)\."
                      # Go: a file call or a path join whose argument is read from the request or the route
                      r"|\b(os\.(Open|ReadFile|Remove|RemoveAll|Create|WriteFile|Stat)|http\.ServeFile|filepath\.Join|path\.Join)\([^\n]*?"
                      r"((r|req|request)\.(URL\.Query\(\)\.Get|FormValue|PostFormValue|URL\.Path|PathValue)\(|mux\.Vars\(|chi\.URLParam\(|"
