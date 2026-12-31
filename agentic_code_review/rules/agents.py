@@ -225,6 +225,9 @@ def _host_path(arg: str) -> str:
     return m.group(1) if m and not re.match(r"[A-Za-z]:/", arg) else arg
 
 
+HOME_DIR = re.compile(r"(/Users|/home|[A-Za-z]:[\\/]Users)[\\/][^\\/]+[\\/]?|(\$\{(userHome|env:HOME|env:USERPROFILE)\}|%USERPROFILE%)[\\/]?")
+
+
 @rule("ACR-MCP-003", "MCP server over plain HTTP or with broad host access", Severity.HIGH, "ai-security", MCP,
       fix="Use HTTPS for remote servers, and scope filesystem/docker servers to a project directory, never / or $HOME; "
           "never hand a containerised server the Docker socket or the host's PID or network namespace.",
@@ -236,7 +239,11 @@ def mcp_exposure(path, text, lines):
         if url.lower().startswith("http://") and not THIS_MACHINE.match(url):
             yield make(info, path, find_line(lines, url), f"Server '{name}' talks to {public_url(url)} without TLS.")
         args = _args(cfg)
-        broad = [a for a in map(_host_path, args) if a.rstrip("/\\") in {b.rstrip("/\\") for b in BROAD_DIRS} and a]
+        # Most clients pass "$HOME" on as it is, so a home directory is written out, or by the editor's own variable. A
+        # container's own /home/node is not this machine's.
+        container = re.search(r"(^|[\\/])(docker|podman)(\.exe)?$", str(cfg.get("command", "")))
+        broad = [p for a in args if (p := _host_path(a)) and (p.rstrip("/\\") in {b.rstrip("/\\") for b in BROAD_DIRS}
+                                                             or (HOME_DIR.fullmatch(p) and not (container and p == a)))]
         # A container server given the host's Docker socket, or its PID or network namespace, is no longer contained:
         # the socket alone lets it start a privileged container on the host.
         host = [a for a in args if re.search(r"(^|[=,:])/(var/)?run/docker\.sock\b", a)

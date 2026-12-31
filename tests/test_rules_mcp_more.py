@@ -212,6 +212,17 @@ class McpHostAccess(unittest.TestCase):
                      ["--mount", "type=volume,source=docs,target=/root"], ["C:/work"], [""], ["-v"]):
             self.assertEqual(details(["run", *args, self.IMAGE]), [], args)
 
+    def test_one_users_home_directory_written_out(self):
+        def found(*args, command="npx"):
+            cfg = json.dumps({"mcpServers": {"s": {"command": command, "args": list(args)}}})
+            return [f.detail for f in run_rules(".mcp.json", cfg, MCP) if f.rule_id == "ACR-MCP-003"]
+        for path in ("/Users/ana", "/home/ana/", "C:\\Users\\ana", "${userHome}", "${env:HOME}", "%USERPROFILE%"):
+            self.assertEqual(found("-y", "mcp-fs@1.0.0", path), [f"Server 's' is given {path} access."], path)
+        self.assertEqual(len(found("run", "-v", "/home/ana:/work", self.IMAGE, command="docker")), 1)
+        for path in ("/Users/ana/projects/site", "/home/ana/docs/", "C:\\Users\\ana\\docs", "${workspaceFolder}", "${userHome}/notes"):
+            self.assertEqual(found("-y", "mcp-fs@1.0.0", path), [], path)
+        self.assertEqual(found("run", "-w", "/home/node", self.IMAGE, "/home/node", command="docker"), [])     # inside the container
+
     def test_a_contained_server_is_quiet(self):
         self.assertEqual(details(["run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", "-v", "./repo:/work",
                                   "--network", "bridge", self.IMAGE]), [])
