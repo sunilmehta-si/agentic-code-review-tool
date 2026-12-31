@@ -304,6 +304,14 @@ class DiffFileTests(unittest.TestCase):
         code, said = run(patch.replace("b/a.py", "new/a.py").encode())       # diff -ru old new
         self.assertEqual(code, 2)
         self.assertIn("none of its files is under --root", said)
+        for data, why in (("diff --cc a.py\nindex 1,2..3\n--- a/a.py\n+++ b/a.py\n@@@ -1,1 -1,1 +1,2 @@@\n  x = 1\n++os.system(cmd)\n", "a merge"),
+                          ("diff -r old/a.py new/a.py\n1a2\n> os.system(cmd)\n", "not a unified diff"),
+                          ("diff -rc old/a.py new/a.py\n*** old/a.py\n--- new/a.py\n***************\n*** 1 ****\n--- 1,2 ----\n  x = 1\n+ os.system(cmd)\n",
+                           "not a unified diff")):
+            code, said = run(data.encode())                                  # each passed as a change without findings
+            self.assertEqual(code, 2, data)
+            self.assertIn(why, said)
+        self.assertEqual(run((patch + "@@ -7,0 +8 @@\n+@@@ -1\n").encode()), (1, ""))      # an added line that looks like one
         # Nothing changed, a change of mode, a file that is gone, and one missing file among others are still reviewed.
         for data in ("", "\n", "diff --git a/a.py b/a.py\nold mode 100644\nnew mode 100755\n",
                      "--- a/b.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"):
