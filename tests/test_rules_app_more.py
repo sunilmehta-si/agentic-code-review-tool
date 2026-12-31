@@ -79,6 +79,23 @@ class GoContextArguments(unittest.TestCase):
         self.assertEqual(self.found('exec.Command(\n\t"sh", "-c",\n\tfmt.Sprintf("rm -rf %s", dir))'), [("ACR-APP-002", 4)])
 
 
+class BlockComments(unittest.TestCase):
+    def found(self, path, src):
+        return [f.line for f in run_rules(path, src, kinds(path, src)) if f.rule_id != "ACR-INTERNAL"]
+
+    def test_code_shown_in_a_comment_runs_nothing(self):
+        self.assertEqual(self.found("a.js", "/**\n * Never call eval(body) here.\n * @example\n * exec(`ls ${dir}`)\n */\nexport const a = 1\n"), [])
+        self.assertEqual(self.found("a.go", 'package a\n\n/*\nUse tls.Config{InsecureSkipVerify: true} in tests:\n  db.Query("SELECT " + x)\n*/\nvar a = 1\n'), [])
+        wrapped = ("import OpenAI from 'openai';\n\n/**\n * const r = await client.chat.completions.create({\n *   model: 'gpt-4o',\n * });\n */\n"
+                   "export function wrap(client: OpenAI) {}\n")
+        self.assertEqual(self.found("wrap.ts", wrapped), [])
+
+    def test_code_after_or_between_comments_is_read(self):
+        self.assertEqual(self.found("a.js", "/* eslint-disable */\neval(body)\n/* a\n b */\neval(body)\n"), [2, 5])
+        self.assertEqual(self.found("a.js", "/* now */ eval(body)\n/* a\n */ eval(body)\n"), [1, 3])
+        self.assertEqual(self.found("a.js", "/* never closed\neval(body)\n"), [2])
+
+
 class JavaScriptExecOverLines(unittest.TestCase):
     def found(self, src):
         return [(f.line, f.end_line) for f in run_rules("build.js", src, {"app", "lang:javascript"}) if f.rule_id == "ACR-APP-002"]

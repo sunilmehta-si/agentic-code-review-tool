@@ -12,11 +12,29 @@ import re
 import tokenize
 
 from ..models import Severity
-from .base import ignored, is_test, line_matches, make, rule
+from .base import LINE_FILTERS, ignored, is_test, line_matches, make, rule
 
 PY = ["lang:python"]
 JS = ["lang:javascript", "lang:typescript"]
 GO = ["lang:go"]
+
+
+def _block_comments(lines: list[str]) -> set[int]:
+    """The lines that are only a /* ... */ comment, such as the JSDoc that shows how a function is called. One that is
+    never closed is something else."""
+    out: set[int] = set()
+    start = 0
+    for i, line in enumerate(lines, start=1):
+        if not start and line.lstrip().startswith("/*"):
+            start = i
+        if start and (end := line.find("*/", line.index("/*") + 2 if start == i else 0)) >= 0:
+            out.update(range(start, i if line[end + 2:].strip() else i + 1))
+            start = 0
+    return out
+
+
+for _kind in (*JS, *GO, "ai-code"):
+    LINE_FILTERS[_kind] = _block_comments
 # The context a Go call takes first, if it takes one: ctx, r.Context(), context.Background(), s.ctx.
 GO_CONTEXT = r"(?:[\w.]{0,80}(?:[cC]tx|[cC]ontext)\b[\w.]{0,80}(?:\([^()\n]*\))?,\s*)?"      # bounded, or a long word is read again and again
 
