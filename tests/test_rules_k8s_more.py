@@ -386,6 +386,13 @@ class ObjectsInsideAList(unittest.TestCase):
         for want in (("ACR-K8S-007", 12), ("ACR-K8S-009", 12), ("ACR-K8S-013", 15), ("ACR-K8S-011", 20), ("ACR-K8S-010", 27)):
             self.assertIn(want, found)
 
+    def test_a_list_named_after_what_it_holds(self):
+        role = "  metadata:\n    name: all\n  rules:\n  - verbs: ['*']\n    resources: ['*']\n    apiGroups: ['*']\n"
+        head = "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleList\nitems:\n"
+        for first in ("- kind: ClusterRole\n", "- apiVersion: rbac.authorization.k8s.io/v1\n"):    # an item may leave its kind out
+            self.assertEqual([(f.rule_id, f.line) for f in run_rules("roles.yaml", head + first + role, K8S)], [("ACR-K8S-010", 8)], first)
+        self.assertEqual(run_rules("x.yaml", "kind: AllowList\nitems:\n- a\n- name: b\n", K8S), [])
+
     def test_a_list_of_nothing_or_of_harmless_objects_is_quiet(self):
         for items in ("- oops\n-\n", "- apiVersion: v1\n  kind: ConfigMap\n  data:\n    a: b\n"):
             self.assertEqual(self.found(items), set(), items)

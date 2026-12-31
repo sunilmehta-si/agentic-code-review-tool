@@ -295,9 +295,18 @@ def _load(text: str) -> list[dict] | None:
     Loader.add_constructor("tag:yaml.org,2002:seq", _construct_sequence)
     try:
         docs = [d for d in yaml.load_all(text, Loader) if isinstance(d, dict)]  # noqa: S506 (a SafeLoader)  acr:ignore[ACR-APP-004]
-        return [d for doc in docs for d in [doc, *(filter(_map, _seq(doc.get("items"))) if doc.get("kind") == "List" else ())]]
+        return [d for doc in docs for d in [doc, *_items(doc)]]
     except (yaml.YAMLError, ValueError, RecursionError):
         return None
+
+
+def _items(doc: dict) -> list[dict]:
+    """The objects a `kind: List` holds, or a list named after its kind (ClusterRoleList), whose items may leave it out."""
+    kind = str(doc.get("kind"))
+    items = [i for i in _seq(doc.get("items")) if _map(i)] if kind.endswith("List") else []
+    for item in items if kind != "List" else ():
+        item.setdefault("kind", kind.removesuffix("List"))
+    return items
 
 
 def _map(value) -> dict:
