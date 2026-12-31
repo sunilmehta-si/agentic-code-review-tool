@@ -140,8 +140,8 @@ FILTER = (r"\s*(?:sudo\s+)?" + BIN + r"(?:sed|awk|tr|grep|egrep|head|tail|cut|ca
 REMOTE_SCRIPT = re.compile(
     r"\b(curl|wget)\b[^|\n]*\|(?:" + FILTER + r"){0,5}\s*(" + BIN + r"sudo\s+(-[ugCDhpTr]\s+\S+\s+|-\S+\s+)*)?(" + BIN + r"env\s+(\w+=\S*\s+)*)?"
     + BIN + r"((ba|z|da|k)?sh\b|(python[\d.]*|perl|ruby|node)(\s+-(\s|$)|\s*($|[;&|)])))"
-    r"|\b(ba|z|da|k)?sh\s+(-\w+\s+)*<\(\s*(curl|wget)\b"
-    r"|\b(ba|z|da|k)?sh\s+(-\w+\s+)*-c\s+[\"']?\$\(\s*(curl|wget)\b")
+    r"|(?<![\w.-])(ba|z|da|k)?sh\s+(-\w+\s+)*<\(\s*(curl|wget)\b"        # not diff install.sh <(curl ...)
+    r"|(?<![\w.-])(ba|z|da|k)?sh\s+(-\w+\s+)*-c\s+[\"']?\$\(\s*(curl|wget)\b")
 
 
 @rule("ACR-DOCKER-003", "Remote script piped straight into a shell", Severity.HIGH, "container", DF,
