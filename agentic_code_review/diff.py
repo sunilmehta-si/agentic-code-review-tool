@@ -82,6 +82,11 @@ def in_work_tree(root: Path) -> bool:
                           capture_output=True, text=True).stdout.strip() == "true"
 
 
+def prefix(root: Path) -> str:
+    """Where `root` is in its repository: "services/api/", or "" at the top of it and outside of git."""
+    return _git(root, "rev-parse", "--show-prefix").removesuffix("\n") if in_work_tree(root) else ""
+
+
 def unquote(name: str) -> str:
     """Undo git's C-style quoting ("a\\tb.py", "na\\303\\257ve.py") so paths match the files on disk."""
     if len(name) >= 2 and name[0] == name[-1] == '"':

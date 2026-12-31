@@ -170,6 +170,27 @@ class DocumentedPipelineTests(unittest.TestCase):
         self.assertIn("ACR-APP-002", (self.work / "c/acr.xml").read_text())
 
 
+class SubdirectoryRootTests(unittest.TestCase):
+    def test_what_github_and_gitlab_place_on_a_file_has_its_path_in_the_repository(self):
+        """--root services/api: the findings' paths start there, but a comment or an alert on Dockerfile is on no file."""
+        from agentic_code_review import report
+        repo = git_repo({"services/my api/x.txt": "x\n"})
+        root = repo / "services" / "my api"
+        (root / "Dockerfile").write_text("FROM python:latest\nUSER 1000\n")
+        result = review(root, use_scanners=False)
+        self.assertEqual([f.path for f in result.findings], ["Dockerfile"])
+        where = "services/my api/Dockerfile"
+        with mock.patch.dict(os.environ, {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "abc",
+                                          "GITHUB_EVENT_PATH": ""}):
+            posted = build_review(result, Severity.HIGH, None)
+        self.assertEqual([c["path"] for c in posted["comments"]], [where])
+        self.assertIn("(https://github.com/o/r/blob/abc/services/my%20api/Dockerfile#L1)", posted["body"])
+        self.assertIn(f"file={where},line=1", report.to_github(result))
+        self.assertEqual(json.loads(report.to_gitlab(result))[0]["location"]["path"], where)
+        placed = json.loads(report.to_sarif(result))["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+        self.assertEqual(placed["artifactLocation"]["uri"], "services/my%20api/Dockerfile")
+
+
 class RepeatCommentTests(unittest.TestCase):
     def test_findings_commented_earlier_are_not_repeated(self):
         root = git_repo({"README.md": "x\n"})

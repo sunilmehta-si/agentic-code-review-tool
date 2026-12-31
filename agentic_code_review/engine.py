@@ -48,6 +48,7 @@ class ReviewResult:
     ai_unverified: int = 0                              # findings over --ai-max-findings, not sent to the model
     timings: dict[str, float] = field(default_factory=dict)   # seconds: "rules", "scanner:<name>"
     file_lines: dict[str, list[str]] = field(default_factory=dict)   # the text that was reviewed, for the AI layer
+    prefix: str = ""   # where --root is in the repository ("services/api/"): findings' paths start at --root, GitHub's do not
 
     def counts(self) -> dict[str, int]:
         out = {s.label(): 0 for s in sorted(Severity, reverse=True)}
@@ -259,4 +260,4 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
     # Keep only findings on lines this change touches (every line counts in full mode).
     kept = [f for f in findings if files[f.path].touches(f.line, f.end_line)]
     return ReviewResult(findings=dedupe(kept), files=files, file_kinds=file_kinds, scanners_run=ran, scanners_missing=missing, scanners_failed=failed, timings=timings,
-                        skipped=skipped, file_lines=file_lines, occurrences=dict(occurrences))
+                        skipped=skipped, file_lines=file_lines, prefix=diff.prefix(root), occurrences=dict(occurrences))
