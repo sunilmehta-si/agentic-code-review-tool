@@ -217,6 +217,44 @@ finding that came or went was read.
   asking" (`ACR-SKILL-003`), `Read(**)`, which is the project (`ACR-AI-015`), a plugin at an exact npm version
   (`ACR-AI-016`), a Slack prefix before `your-bot-token` (`ACR-SEC-001`) and the values of uv's options (`ACR-DOCKER-012`).
 
+#### Review round of 31 December
+
+49 defects, each with a test. Over the same 56 repositories the sweep reports 8,628 findings before and 8,594 after.
+One new report is wrong and known: `ACR-AI-005` reads a code sample that MLflow's UI keeps in a template string.
+
+Behaviour that changes:
+
+- **checkov is not run when `.checkov.yaml` brings external checks.** They are Python code, which checkov imports, so a
+  pull request could run its own code in the review. The scanner is listed as failed, with the reason.
+- **With `--root services/api`, paths in SARIF, GitLab reports and comments start at the repository's root.** GitHub put
+  them on no file, or on another one of the same name.
+- **`--diff-file` refuses the diff of a merge, and context and plain diffs,** with exit 2. Each passed without findings.
+- The action follows `ai:` in `.acr.yml` when its own `ai` input is not set, and `ai: none` turns the reviewer off. It
+  warns on a push, where it reviews nothing.
+- Run `acr baseline` once more to accept a finding that was merged into a scanner's; it came back in every review.
+
+Also:
+
+- **What the AI reviewer is sent:** masked now are a password in a `value:` beside its `name:`, in a notebook or JSON
+  inside a string, after `--password`, in `chpasswd` and `useradd -p`, every value of a Kubernetes Secret, and a
+  credential that a scanner quotes in its message.
+- trivy's findings are read when `trivy.yaml` sets an `output:`, and checkov's name the file by its path in the
+  repository. `--staged` says when a scanner reads edits that are not staged. A copied file is reviewed whatever
+  `diff.renames` is set to.
+- Newly reported: `curl | sed | bash`, `source <(curl ...)`, `eval "$(curl ...)"` and a `|` at the end of a line
+  (`ACR-DOCKER-003`, `ACR-GHA-012`), `pip3.12 install` (`ACR-DOCKER-012`, `ACR-GHA-016`), commands over several lines of
+  a heredoc, SQL and shell commands in JavaScript templates over several lines and in Go after any context
+  (`ACR-APP-001`, `-002`), `verify_mode = ssl.CERT_NONE` (`ACR-APP-005`), `origin: '*'` with credentials
+  (`ACR-APP-009`), a request's file name joined to a directory (`ACR-APP-013`), Gemini in JavaScript and streamed or
+  parsed calls (`ACR-AI-005`), `gh pr checkout` (`ACR-GHA-001`), `toJSON(github.event)` and fields named in brackets
+  (`ACR-GHA-002`, `-005`), `uv tool run`, `pnpm dlx` and podman (`ACR-MCP-001`), a home directory written out
+  (`ACR-MCP-003`), a cooldown for some packages only (`ACR-DEP-006`), quoted booleans in Terraform, `ClusterRoleList`,
+  `from: []` (`ACR-K8S-019`), `/var/run` mounts and one-line long forms in Compose.
+- Quiet now: code shown in a `/* ... */` comment, a data frame's `query` and a command line (`ACR-APP-001`), SQL split
+  over literals and `IN ({placeholders})` (`ACR-APP-001`), `max_steps=-1` of a training run (`ACR-AI-009`), a limit in
+  settings passed by name (`ACR-AI-005`), a model loaded from a directory (`ACR-AI-004`), `diff install.sh <(curl ...)`
+  (`ACR-DOCKER-003`) and a Secret whose value is only `$(DB_PASSWORD)` (`ACR-K8S-011`, `-018`).
+
 ## [0.12.0] - 2026-12-15
 
 23 new rules and five widened ones, 128 to 151. The Kubernetes rules now cover every control of the Pod Security
