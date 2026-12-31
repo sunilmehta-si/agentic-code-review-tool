@@ -141,9 +141,9 @@ def unbounded(path, text, lines):
     info = unbounded.info
     # messages.create under threads adds a message to a stored conversation; the run that calls the model is bounded elsewhere
     call = re.compile(r"(?<!\.threads)\.(chat\.completions|completions|messages|responses)\.(create|stream)\(|\bgenerate_content\(")
-    limit = re.compile(r"max_(output_|completion_)?tokens|max_new_tokens|maxTokens|maxOutputTokens")
+    limit = OUTPUT_LIMIT
     strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
-    reported = set()
+    reported, assigned = set(), {}
     for m in call.finditer(text):
         if _within(strings, m.start()):
             continue                                       # a docstring that shows the call
@@ -151,9 +151,36 @@ def unbounded(path, text, lines):
         args = "\n".join(_bracketed(text, m.end() - 1, "(").split("\n")[:40])
         line = _line(text, m.start())
         # A call that forwards **kwargs may carry the limit inside them; don't guess.
-        if not limit.search(args) and "**" not in args and line not in reported:
+        if not limit.search(args) and "**" not in args and line not in reported and not _limited_elsewhere(text, m, args, assigned):
             reported.add(line)
             yield from _report_spans(info, path, text, lines, [m.start()], "")
+
+
+OUTPUT_LIMIT = re.compile(r"max_(output_|completion_)?tokens|max_new_tokens|maxTokens|maxOutputTokens")
+# What a call is given its settings by: config=cfg, generationConfig: cfg, {...base}, or one name as its only argument.
+SETTINGS_BY_NAME = re.compile(r"\b(?:config|generation_config|generationConfig)\s*[=:]\s*([\w.]+)\s*(?=[,)}\n])|\.\.\.([\w.]+)|^[^(]*\(\s*([\w.]+)\s*\)$")
+RECEIVER = re.compile(r"([\w.]+)$")
+
+
+def _limited_elsewhere(text: str, call: re.Match[str], args: str, assigned: dict[str, list[re.Match[str]]]) -> bool:
+    """Whether settings the call takes by name, or the model object it is made on, were given an output limit where they
+    were made: the nearest assignment above the call, or else the first one below it (self.config, set in a later method).
+    `assigned` keeps each name's assignments, so that a file with many calls is searched once for each name."""
+    names = [next(filter(None, m.groups())) for m in SETTINGS_BY_NAME.finditer(args)]
+    receiver = RECEIVER.search(text, max(0, call.start() - 100), call.start() if call.group().startswith(".") else call.start() - 1)
+    for name in names + ([receiver.group(1)] if receiver else []):
+        if name not in assigned:
+            assigned[name] = list(re.finditer(rf"(?<![\w.]){re.escape(name)}(?:\.(?:{OUTPUT_LIMIT.pattern})|\s*:[^=\n]+)?\s*=(?!=)", text))
+        made = assigned[name]
+        nearest = next((m for m in reversed(made) if m.end() <= call.start()), made[0] if made else None)
+        if nearest is None:
+            continue
+        line_end = text.find("\n", nearest.end())
+        opens = re.compile(r"[(\[{]").search(text, nearest.end(), line_end if line_end >= 0 else len(text))
+        value = _bracketed(text, nearest.end(), opens.group()) if opens else text[nearest.start():line_end]
+        if OUTPUT_LIMIT.search(nearest.group() + value):
+            return True
+    return False
 
 
 @rule("ACR-AI-006", "Provider API key exposed to the browser (LLM02 Sensitive Information Disclosure)", Severity.CRITICAL,

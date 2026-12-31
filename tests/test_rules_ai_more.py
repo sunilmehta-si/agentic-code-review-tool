@@ -23,6 +23,28 @@ class CallsWithoutAnOutputLimit(unittest.TestCase):
         self.assertEqual(self.lines("resp = client.messages.create(\n    messages=build(x),\n    max_tokens=500)\n"), [])
 
 
+    def test_a_limit_in_settings_passed_by_name(self):
+        call = "client.models.generate_content(model=m, contents=q, config=cfg)\n"
+        for src in ("cfg = types.GenerateContentConfig(\n    temperature=0,\n    max_output_tokens=500,\n)\n" + call,
+                    "cfg: types.GenerateContentConfig = {'max_output_tokens': 500}\n" + call,
+                    "cfg = types.GenerateContentConfig()\ncfg.max_output_tokens = 500\n" + call,
+                    "cfg = GenerationConfig()\ncfg.max_new_tokens = 500\n" + call,
+                    call.replace("cfg", "self.cfg") + "self.cfg = dict(max_output_tokens=500)\n",
+                    "llm = genai.GenerativeModel('g', generation_config={'max_output_tokens': 9})\nllm.generate_content(q)\n"):
+            self.assertEqual(self.lines(src), [], src)
+        for src in ("const params = { model, max_tokens: 500 };\nawait client.messages.create(params);\n",
+                    "const base = { max_tokens: 500 };\nawait client.messages.create({ ...base, messages });\n"):
+            self.assertEqual(self.lines(src, "web/chat.ts"), [], src)
+
+    def test_settings_passed_by_name_without_a_limit(self):
+        call = "client.models.generate_content(model=m, contents=q, config=cfg)\n"
+        self.assertEqual(self.lines(call), [1])
+        self.assertEqual(self.lines("cfg = types.GenerateContentConfig(temperature=0)\n" + call), [2])
+        self.assertEqual(self.lines("cfg = dict(max_output_tokens=5)\ncfg = types.GenerateContentConfig(temperature=0)\n" + call), [3])
+        self.assertEqual(self.lines("other = dict(max_output_tokens=5)\ncfg = {}\n" + call), [3])
+        self.assertEqual(self.lines("const params = { model };\nawait client.messages.create(params);\n", "web/chat.ts"), [2])
+
+
 class StepLimits(unittest.TestCase):
     AI = {"app", "ai-code", "lang:python"}
 
