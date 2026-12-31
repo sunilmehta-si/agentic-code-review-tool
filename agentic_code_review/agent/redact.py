@@ -25,6 +25,10 @@ _AFTER_NAME = r"""['"]\s*(?:\]\s*)?[:=]\s*"""
 QUOTED_NAME = re.compile(r"""(?i)(['"](?=[a-z0-9_.-]+""" + _AFTER_NAME + r"""['"][^'"\s]{8,}['"])"""
                          r"""[a-z0-9_.-]*(password|passwd|secret|token|api[_-]?key|access[_-]?key)[a-z0-9_.-]*""" + _AFTER_NAME
                          + r""")['"]([^'"\s]{8,})['"]""")
+# The same inside a string that is itself quoted, where each quote has a backslash before it: a cell of a notebook, JSON in
+# an annotation or in a shell command.
+ESCAPED_QUOTES = re.compile(r"""(?i)((?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[a-z0-9_.-]{0,80}(?:\\+["'])?\]?[ \t]{0,20}"""
+                            r"""(?::=|=>|[:=])[ \t]{0,20}\\+["'])([^\s"'\\]{8,})(?=\\+["'])""")
 # Values that are plainly not a secret. Stricter than the rules' PLACEHOLDER, which leaves out any value with "test" or
 # "sample" somewhere in it: there a miss is a finding not reported, here it is a password sent to the model provider.
 NOT_A_VALUE = re.compile(r"(?i)\$\{[^}]*\}|\$\([^)]*\)|\$\w+|\{\{.*\}\}|<[^>]*>|%\(?\w+\)?s?|change-?me|placeholder|your[_-][a-z_-]+|x{4,}|\*{4,}")
@@ -140,6 +144,8 @@ def redact(text: str) -> str:
             return m.group(0)
         start, end = m.start(3) - m.start(0), m.end(3) - m.start(0)
         return m.group(0)[:start] + "[REDACTED]" + m.group(0)[end:]
+
+    text = ESCAPED_QUOTES.sub(lambda m: m.group(0) if NOT_A_VALUE.fullmatch(m.group(2)) else m.group(1) + "[REDACTED]", text)
 
     def _url(m: re.Match) -> str:
         value = m.group(2)

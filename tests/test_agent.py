@@ -453,6 +453,14 @@ class RedactedValuesTests(unittest.TestCase):
         for line in ('{"pass' + 'word": "${DB_PASSWORD}"}', 'tok' + 'en = "<your-token>"', '"sec' + 'ret": "changeme"'):
             self.assertEqual(redact(line), line)  # a reference or a placeholder tells the reviewer there is no secret here
 
+    def test_values_whose_quotes_are_escaped(self):
+        from agentic_code_review.agent.redact import redact
+        value = "Gr3atest" + "#Pass99"
+        for line in (r'"source": ["pass' + r'word = \"%s\"\n",', r'config: "{\"api_' + r'key\":\"%s\", \"a\": 1}"',
+                     r'"cfg[\"tok' + r'en\"] = \"%s\"\n"', r"echo '{\"client_sec" + r"ret\": \"%s\"}'"):
+            self.assertEqual(redact(line % value), line % "[REDACTED]")
+        for line in (r'"pass' + r'word = \"${DB_PASSWORD}\"\n"', r'"tok' + r'en = \"<your-token>\"\n"', r'"print(\"pass' + r'word:\", x)\n"'):
+            self.assertEqual(redact(line), line)
 
     def test_a_name_that_repeats_its_word_takes_no_time_to_speak_of(self):
         from agentic_code_review.agent.redact import redact
