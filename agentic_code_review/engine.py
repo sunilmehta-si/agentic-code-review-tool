@@ -189,6 +189,9 @@ def review(root: Path, base: str | None = None, head: str | None = None, full: b
     if elsewhere:
         print(f"acr: {len(elsewhere)} changed file(s) are not on disk as they are in {commit}. The rules read {commit}; "
               "scanners and the AI reviewer's tools read the disk.", file=sys.stderr)
+    if staged and use_scanners and available_scanners(only_scanners) and (edited := diff.differing(root) & files.keys()):
+        print(f"acr: {len(edited)} staged file(s) have edits that are not staged. The rules read what is staged; scanners read "
+              "the disk, so their findings can be about the unstaged edits or on another line.", file=sys.stderr)
     for path in sorted(files):
         # In staged mode rules read what will be committed, not unstaged edits in the working tree.
         if staged or path in elsewhere:

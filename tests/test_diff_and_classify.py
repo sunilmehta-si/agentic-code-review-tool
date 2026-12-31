@@ -143,6 +143,30 @@ class StagedModeTests(unittest.TestCase):
         result = review(root, staged=True, use_scanners=False)
         self.assertEqual([(f.path, f.line) for f in result.findings], [("app.py", 2)])
 
+    def test_scanners_that_read_other_text_than_what_is_staged_are_said_to(self):
+        import io
+        import subprocess
+        from contextlib import redirect_stderr
+        from unittest import mock
+
+        from agentic_code_review.engine import review
+        from agentic_code_review.scanners.tools import Scanner
+        from tests.helpers import git_repo
+        root = git_repo({"app.py": "x = 1\n", "other.py": "x = 1\n"})
+        (root / "app.py").write_text("x = 2\n")
+        subprocess.run(["git", "-C", str(root), "add", "app.py"], check=True)
+        (root / "other.py").write_text("x = 3\n")                             # not staged, so not part of the review
+
+        def said(**kw):
+            fake = Scanner("semgrep", "semgrep", frozenset({"app"}), lambda root, files: [])
+            with redirect_stderr(io.StringIO()) as err, mock.patch("agentic_code_review.engine.available_scanners", return_value=[fake]):
+                review(root, staged=True, **kw)
+            return err.getvalue()
+        self.assertEqual(said(), "")
+        (root / "app.py").write_text("x = 2\ny = 3\n")
+        self.assertIn("1 staged file(s) have edits that are not staged", said())
+        self.assertEqual(said(use_scanners=False), "")
+
     def test_staged_conflicts_with_base(self):
         import io
         from contextlib import redirect_stderr

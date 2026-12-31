@@ -178,10 +178,11 @@ def staged_text(root: Path, path: str, max_bytes: int, commit: str = "") -> str 
     return source_text(data)
 
 
-def differing(root: Path, commit: str) -> set[str]:
+def differing(root: Path, commit: str = "") -> set[str]:
     """The files whose content on disk is not the one in `commit`: another branch is checked out, or an edit is not
-    committed yet."""
-    return {name for name in _git(root, *DIFF[:-1], "--no-renames", "--name-only", "-z", commit, "--").split("\0") if name}
+    committed yet. Without `commit`, not the one in the index: an edit is not staged."""
+    return {name for name in _git(root, *DIFF[:-1], "--no-renames", "--name-only", "-z", *([commit] if commit else []), "--").split("\0")
+            if name}
 
 
 def _walk(root: Path) -> list[str]:

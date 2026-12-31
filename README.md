@@ -179,7 +179,8 @@ repos:
 ```
 
 The hook runs the built-in rules only (fast, offline) with `--staged`, so it reviews exactly what is being committed and
-ignores unstaged edits. CI can run the full review with scanners and the AI agent.
+ignores unstaged edits. With scanners on, `--staged` still has them read the files on disk: when a staged file has unstaged
+edits, `acr` says so. CI can run the full review with scanners and the AI agent.
 
 ## Use it in GitHub Actions
 
