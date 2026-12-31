@@ -70,6 +70,7 @@ def _settings(info, path: str, lines: list[str], pattern: re.Pattern[str]):
         if i in heredoc:
             hit = not kept.lstrip().startswith(("#", "//")) and pattern.search(kept)
         else:
+            kept = re.sub(r'(=\s*)"(true|false)"', r"\1\2", kept)            # converted to the bool the provider asks for
             strings = [m.span() for m in STRING.finditer(kept)]
             hit = any(m.group(0)[0] == '"' or not any(a < m.start() < b for a, b in strings) for m in pattern.finditer(kept))
         if hit:

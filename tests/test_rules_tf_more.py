@@ -101,6 +101,22 @@ class BlocksAndComments(unittest.TestCase):
         self.assertEqual(found(trail, "ACR-TF-011"), [(2, "")])
 
 
+class QuotedBooleans(unittest.TestCase):
+    """Terraform converts "true" and "false" to the bool the provider asks for."""
+
+    def test_a_quoted_boolean_is_the_boolean(self):
+        for setting, rule_id in (('publicly_accessible = "true"', "ACR-TF-002"), ('storage_encrypted = "false"', "ACR-TF-003"),
+                                 ('skip_final_snapshot = "true"', "ACR-TF-007"), ('enable_key_rotation = "false"', "ACR-TF-010")):
+            for value in (setting, setting.replace('"', "")):
+                self.assertEqual(found(f'resource "x" "y" {{\n  {value}\n}}\n', rule_id), [(2, "")], value)
+
+    def test_the_safe_value_and_a_description_are_quiet(self):
+        for setting in ('publicly_accessible = "false"', 'storage_encrypted = "true"', 'description = "set storage_encrypted = false"',
+                        'publicly_accessible = "${var.public}"'):
+            for rule_id in ("ACR-TF-002", "ACR-TF-003"):
+                self.assertEqual(found(f'resource "x" "y" {{\n  {setting}\n}}\n', rule_id), [], setting)
+
+
 class ClusterEndpoint(unittest.TestCase):
     def eks(self, cidrs):
         return ('resource "aws_eks_cluster" "x" {\n  vpc_config {\n    endpoint_public_access = true\n'
