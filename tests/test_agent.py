@@ -487,6 +487,17 @@ class UnquotedValuesTests(unittest.TestCase):
         self.assertEqual(redact("+      - POSTGRES_PASS" + "WORD=postgres"), "+      - POSTGRES_PASS" + "WORD=[REDACTED]")
         self.assertEqual(redact("docker run -e (API_K" + "EY=%s), then" % self.VALUE), "docker run -e (API_K" + "EY=[REDACTED]), then")
 
+    def test_the_value_that_follows_an_option_or_sets_an_account_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ('"args": ["-y", "pkg@1.0.0", "--api-key", "%s"]', '+  "--token",\n+  "%s"\n', "- --db-password\n- %s\n", "mytool --password %s -v",
+                     "mytool --client-secret '%s'", 'RUN echo "root:%s" | chpasswd', "RUN echo app:%s | sudo chpasswd",
+                     "RUN useradd -m -p '%s' app", "RUN usermod --password=%s app"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('"args": ["--token", "${GITHUB_TOKEN}", "--api-key", "$API_KEY"]', "tool --token --output=report-2.json", "Pass --token authentication on",
+                     "docker login --username ci --password-stdin registry-2.example.com", "tool --password $PW1 -v", "mkdir -p /srv/app2",
+                     'echo "app:$APP_PW" | chpasswd', "useradd -m -s /bin/bash app", "--api-key API_KEY_2024", "--token /run/secrets/token1"):
+            self.assertEqual(redact(line), line)
+
     def test_the_value_beside_a_name_field_is_masked(self):
         from agentic_code_review.agent.redact import redact
         for entry in ("+        - name: DB_PASSWORD\n+          value: %s\n", "- name: API_KEY\n  value: \"%s\"\n",

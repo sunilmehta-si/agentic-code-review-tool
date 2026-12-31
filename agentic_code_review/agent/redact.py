@@ -51,6 +51,14 @@ ENV_LEGACY = re.compile(r"(?im)^([+ -]?[ \t]*ENV[ \t]+)(\w+)([ \t]+)(\S.*?)[ \t]
 # holds a variable, a type or a call, so only a value that looks like a credential is masked: see _credential_like.
 UNQUOTED = re.compile(r"""(?im)(?<![\w.-])([a-z0-9_.-]{0,80}(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
                       r"""[a-z0-9_.-]{0,80})(["']?[ \t]*[:=][ \t]*)([^\s'"`,;(){}\[\]\\]{8,})(?=$|[\s,;)\]}\\])""")
+# An option and its value as two words, or as two items of a list: --password VALUE, ["--token", "VALUE"], what
+# ACR-MCP-002 reports among a server's arguments.
+OPTION_VALUE = re.compile(r"""(?i)(?<![\w-])(--?[\w-]{0,40}(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))"""
+                          r"""((?:["'],[ \t]{0,40}(?:\r?\n[+ -]?[ \t]{0,80})?["']|["']?\r?\n[+ -]?[ \t]{0,80}-[ \t]{1,40}["']?|[ \t]{1,40}["']?))"""
+                          r"""([^\s"'`,\])}\\]{8,})""")
+# The password of an account in an image, which ACR-DOCKER-013 reports: echo "root:VALUE" | chpasswd, useradd -p VALUE.
+ACCOUNT_PASSWORD = re.compile(r"""(?m)([\w.-]{1,64}:)([^\s"'|:]+)(?=["']?[ \t]{0,40}\|[ \t]{0,40}(?:sudo[ \t]+)?chpasswd\b)"""
+                              r"""|(\b(?:useradd|usermod|adduser)\b[^\n#;&|]{0,200}?[ \t](?:-p|--password)[ \t=]{1,40}["']?)([^\s"']+)""")
 # An entry with the name in one field and the value in the next, in YAML, JSON or Terraform: a container's env in a
 # Kubernetes manifest, an ECS task or a Helm values file. The value follows on the same line or on the next one.
 _VALUE_FIELD = r"""["']?value["']?[ \t]{0,40}[:=][ \t]{0,40})("[^"\r\n]*"|'[^'\r\n]*'|[^\s'",}\]|>][^\s,}\]]*)"""
@@ -174,5 +182,14 @@ def redact(text: str) -> str:
         # `--ServerApp.token= --ip=0.0.0.0` sets an empty token: what follows the space is the next option
         next_option = m.group(2)[-1].isspace() and m.group(3).startswith("-")
         return m.group(1) + m.group(2) + "[REDACTED]" if _credential_like(m.group(1), m.group(3)) and not next_option else m.group(0)
+
+    def _option(m: re.Match) -> str:
+        masked = _credential_like(m.group(1), m.group(3)) and not m.group(3).startswith("-")
+        return m.group(1) + m.group(2) + "[REDACTED]" if masked else m.group(0)
+
+    def _account(m: re.Match) -> str:
+        before, value = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+        return m.group(0) if NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) else before + "[REDACTED]"
+    text = OPTION_VALUE.sub(_option, ACCOUNT_PASSWORD.sub(_account, text))
     text = ENV_STYLE.sub(_env, ENV_LEGACY.sub(_env_legacy, _redact_entries(text)))
     return UNQUOTED.sub(_unquoted, QUOTED_NAME.sub(_value, GENERIC_TO_MASK.sub(_value, text)))
