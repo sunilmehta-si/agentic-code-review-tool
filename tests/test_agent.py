@@ -288,6 +288,17 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(sent[0]["category"], "app-security")
         self.assertIn("argument list", sent[0]["rule_fix"])
 
+    def test_a_credential_quoted_in_a_scanners_message_is_masked(self):
+        from agentic_code_review.agent.run import build_request
+        from agentic_code_review.engine import ReviewResult
+        from agentic_code_review.models import Finding, Severity
+        value = "Sup3rS3cret" + "Pw99"
+        found = Finding("semgrep:hardcoded", f'connect(pass{""}word="{value}") uses a literal', Severity.HIGH, "a.py", 1, "semgrep",
+                        detail=f"Value of DB_PASS{''}WORD={value}", fix="Use a secret.")
+        request = build_request(ReviewResult([found], {}, {}), git_repo({"a.py": "x\n"}), full=True)
+        self.assertNotIn(value, request)
+        self.assertEqual(request.count("[REDACTED]"), 2)
+
     def test_a_byte_that_is_not_utf_8_does_not_keep_the_request_from_being_sent(self):
         from agentic_code_review.agent.run import build_request
         root = git_repo({"app.py": "x = 1\n"})

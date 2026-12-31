@@ -83,6 +83,8 @@ class AgentError(RuntimeError):
 
 
 def build_user_message(findings: list[dict], diff_text: str) -> str:
+    # A scanner may quote the line it reports in its message.
+    findings = [{key: redact(value) if key in ("title", "detail") else value for key, value in f.items()} for f in findings]
     # git's output keeps a byte that is not UTF-8 as a lone surrogate, which no request to a model can carry.
     diff_text = redact(diff_text.encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
     diff_text = diff_text if len(diff_text) <= MAX_DIFF_CHARS else diff_text[:MAX_DIFF_CHARS] + "\n... diff truncated ..."
