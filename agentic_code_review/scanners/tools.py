@@ -162,7 +162,24 @@ def run_trivy(root: Path, files: list[str]) -> list[Finding]:
 
 
 # --- checkov --------------------------------------------------------------------------
+def _external_checks(root: Path) -> str:
+    """The setting by which the repository's own checkov config has checkov import Python files, or "". checkov reads that
+    file whatever options it is given, and the change under review may have added both."""
+    import yaml
+    for name in (".checkov.yaml", ".checkov.yml"):
+        try:
+            settings = yaml.safe_load((root / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError, yaml.YAMLError):              # no such file, or one that checkov cannot read either
+            continue
+        for key in settings if isinstance(settings, dict) else ():
+            if str(key).lstrip("-").startswith("external-checks-") and settings[key]:
+                return f"{key} in {name}"
+    return ""
+
+
 def run_checkov(root: Path, files: list[str]) -> list[Finding]:
+    if setting := _external_checks(root):
+        raise ScannerError(f"not run: {setting} makes it run Python code from the change under review")
     args = ["checkov", "--output", "json", "--quiet", "--compact"]
     for f in _named(files):
         args += ["-f", f]

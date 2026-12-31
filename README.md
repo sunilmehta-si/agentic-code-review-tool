@@ -455,6 +455,14 @@ Installed scanners run automatically on the file types they understand; missing 
 
 When two tools report the same issue on the same line, the report shows it once and credits both.
 
+**A change can bring its own settings.** `acr` reads `.acr.yml`, the baseline and `acr:ignore` comments as the change under
+review has them, and so do the scanners with theirs: `.gitleaks.toml` and `.gitleaksignore`, `.semgrepignore`, `trivy.yaml` and
+`.trivyignore`, `.checkov.yaml`, `.hadolint.yaml`, `.github/actionlint.yaml`, `.kube-linter.yaml`, and each tool's own ignore
+comments. So a pull request can switch a check off, in a line its diff shows: have a code owner approve changes to these
+files (`CODEOWNERS`). Two settings are not followed: `output` in `trivy.yaml`, which would hide the results, and
+`external-checks-dir` or `external-checks-git` in `.checkov.yaml`, which run Python code from the repository: `acr` then
+does not run checkov, and says so.
+
 ## Status
 
 | Part | State |

@@ -171,6 +171,21 @@ class ScannerOwnSettingsTests(unittest.TestCase):
         self.assertFalse((root / "report.json").exists())
 
 
+    def test_checkov_does_not_run_code_that_the_change_brings(self):
+        for name, text, refused in ((".checkov.yaml", "external-checks-dir:\n  - ./checks\n", True),
+                                    (".checkov.yml", "external-checks-git: [https://example.com/checks.git]\n", True),
+                                    (".checkov.yaml", "skip-check: [CKV_AWS_24]\nexternal-checks-dir: []\n", False),
+                                    (".checkov.yaml", "- external-checks-dir\n", False), (".checkov.yaml", "a: [\n", False)):
+            root = git_repo({name: text, "main.tf": "x\n"})
+            with self.subTest(text=text), mock.patch.object(tools, "_exec", return_value="{}") as ran:
+                if refused:
+                    with self.assertRaisesRegex(tools.ScannerError, f"external-checks-(dir|git) in {name}"):
+                        tools.run_checkov(root, ["main.tf"])
+                else:
+                    self.assertEqual(tools.run_checkov(root, ["main.tf"]), [])
+                self.assertEqual(ran.called, not refused)
+
+
 class ScannerLineTests(unittest.TestCase):
     """trivy and kube-linter name a package or an object, not a line."""
 
