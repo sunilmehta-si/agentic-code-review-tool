@@ -188,6 +188,17 @@ class ScannerLineTests(unittest.TestCase):
 
 
 class ScannerFileNameTests(unittest.TestCase):
+    def test_checkovs_findings_are_on_the_file_in_the_repository(self):
+        root = git_repo({"infra/net/main.tf": "x\n"}).resolve()
+
+        def paths(**where):
+            report = {"results": {"failed_checks": [{"check_id": "CKV_AWS_24", "check_name": "open", "file_line_range": [1, 2], **where}]}}
+            with mock.patch.object(tools, "_exec", return_value=json.dumps(report)):
+                return [f.path for f in tools.run_checkov(root, ["infra/net/main.tf"])]
+        self.assertEqual(paths(file_path="/main.tf", file_abs_path=str(root / "infra/net/main.tf")), ["infra/net/main.tf"])
+        self.assertEqual(paths(file_path="/infra/net/main.tf"), ["infra/net/main.tf"])                      # an older checkov
+        self.assertEqual(paths(file_path="/main.tf", file_abs_path=str(root) + "-other/main.tf"), ["main.tf"])
+
     def test_a_file_named_like_an_option_is_still_a_file(self):
         seen = []
 

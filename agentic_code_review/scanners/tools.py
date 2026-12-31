@@ -78,7 +78,7 @@ def _loads(raw: str):
 
 
 def _rel(root: Path, p: str) -> str:
-    p = p.lstrip("/") if not Path(p).is_absolute() or not str(p).startswith(str(root)) else str(Path(p).relative_to(root))
+    p = str(Path(p).relative_to(root)) if Path(p).is_absolute() and Path(p).is_relative_to(root) else p.lstrip("/")
     return p.replace("\\", "/").removeprefix("./")
 
 
@@ -172,8 +172,12 @@ def run_checkov(root: Path, files: list[str]) -> list[Finding]:
     for rep in reports:
         for c in ((rep or {}).get("results") or {}).get("failed_checks", []):
             lr = c.get("file_line_range") or [1, 1]
+            # file_path starts at the directory the given files have in common for some file types (/main.tf for infra/main.tf)
+            # and at the working directory for others.
+            where = c.get("file_abs_path") or ""
+            where = where if Path(where).is_absolute() and Path(where).is_relative_to(root) else c.get("file_path", "")
             out.append(Finding(rule_id=f"checkov:{c.get('check_id')}", title=(c.get("check_name") or "Checkov finding")[:160],
-                               severity=Severity.parse(c.get("severity"), Severity.MEDIUM), path=_rel(root, c.get("file_path", "")),
+                               severity=Severity.parse(c.get("severity"), Severity.MEDIUM), path=_rel(root, where),
                                line=int(lr[0] or 1), end_line=int(lr[-1] or lr[0] or 1), tool="checkov",
                                category="iac", references=[c["guideline"]] if c.get("guideline") else []))
     return out
