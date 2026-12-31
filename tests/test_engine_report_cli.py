@@ -154,6 +154,23 @@ class ScannerParsingTests(unittest.TestCase):
                 tools.run_semgrep(tools.Path("."), ["a.py"])
 
 
+class ScannerOwnSettingsTests(unittest.TestCase):
+    """Some scanners read a settings file from the repository, which the change under review may add or edit."""
+
+    def test_trivy_prints_its_report_whatever_trivy_yaml_says(self):
+        root = git_repo({"Dockerfile": "FROM scratch\n", "trivy.yaml": "output: report.json\n"})
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        # As trivy 0.73 does it: the option wins over the file, and an empty one is stdout.
+        (bin_dir / "trivy").write_text('#!/bin/sh\nout=report.json\nfor a in "$@"; do case "$a" in --output=*) out="${a#--output=}";; esac; done\n'
+                                       'r=\'{"Results": [{"Target": "Dockerfile", "Misconfigurations": [{"ID": "DS-0002"}]}]}\'\n'
+                                       'if [ -n "$out" ]; then echo "$r" > "$out"; else echo "$r"; fi\n')
+        (bin_dir / "trivy").chmod(0o755)
+        with mock.patch.dict("os.environ", {"PATH": f"{bin_dir}:/usr/bin:/bin"}):
+            self.assertEqual([f.rule_id for f in tools.run_trivy(root, ["Dockerfile"])], ["trivy:DS-0002"])
+        self.assertFalse((root / "report.json").exists())
+
+
 class ScannerLineTests(unittest.TestCase):
     """trivy and kube-linter name a package or an object, not a line."""
 

@@ -138,7 +138,9 @@ def run_semgrep(root: Path, files: list[str]) -> list[Finding]:
 
 # --- trivy (dependencies, misconfiguration, secrets) ----------------------------------
 def run_trivy(root: Path, files: list[str]) -> list[Finding]:
-    data = _loads(_exec(["trivy", "fs", "--quiet", "--format", "json", "--scanners", "vuln,misconfig", "."], root)) or {}
+    # An empty --output is stdout. Without it `output: some/path` in a trivy.yaml, which the change may bring, writes the
+    # report to that path instead, and an empty stdout looks like a scan that found nothing.
+    data = _loads(_exec(["trivy", "fs", "--quiet", "--format", "json", "--output=", "--scanners", "vuln,misconfig", "."], root)) or {}
     out = []
     for res in data.get("Results", []) if isinstance(data, dict) else []:
         target = _rel(root, res.get("Target", ""))
