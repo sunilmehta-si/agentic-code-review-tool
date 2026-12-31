@@ -512,6 +512,23 @@ class UnquotedValuesTests(unittest.TestCase):
                       "- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: {name: db, key: password}\n"):
             self.assertEqual(redact(entry), entry)
 
+    def test_every_value_of_a_kubernetes_secret_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        manifest = ("apiVersion: v1\nkind: Secret\nmetadata:\n  name: app-db\nstringData:\n  dsn: %s\n  config.ini: |\n    [db]\n    pw %s\n"
+                    "  url: ${DB_URL}\ndata:\n  license.lic: %s\ntype: Opaque\n")
+        want = manifest.replace("    [db]\n    pw %s", "    [REDACTED]\n    [REDACTED]").replace("%s", "[REDACTED]")
+        text = manifest % ((self.VALUE,) * 3)
+        config = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: Secret\ndata:\n  mode: strict2\n"
+        self.assertEqual(redact(text), want)
+        self.assertEqual(redact(config + "---\n" + text + "---\n" + config), config + "---\n" + want + "---\n" + config)
+        def diff(body):
+            return "--- /dev/null\n+++ b/s.yaml\n@@ -0,0 +1,13 @@\n" + "".join(f"+{line}\n" for line in body.splitlines()) + "--- a/app.py\n"
+        self.assertEqual(redact(diff(text)), diff(want))
+        import time
+        started = time.perf_counter()
+        redact("kind: Secret\ndata:\n  a: b" + " " * 60_000 + "x\n")             # a line a change can bring: 17 s once
+        self.assertLess(time.perf_counter() - started, 2)
+
     def test_settings_references_and_code_are_left_to_read(self):
         from agentic_code_review.agent.redact import redact
         for line in ("ENV MAX_TOKENS=4096", "ENV POSTGRES_PASSWORD_FILE=/run/secrets/pg", "ENV API_TOKEN=$API_TOKEN", "ARG GITHUB_TOKEN",

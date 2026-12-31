@@ -9,6 +9,7 @@ import base64
 import re
 
 from ..rules.dockerfile import _is_secret as env_secret
+from ..rules.kubernetes import NOT_LITERAL
 from ..rules.secrets import GENERIC_TO_MASK, NAME_OR_URL_VALUE, PROVIDER_PATTERNS, SLUG_VALUE
 
 PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
@@ -65,6 +66,11 @@ _VALUE_FIELD = r"""["']?value["']?[ \t]{0,40}[:=][ \t]{0,40})("[^"\r\n]*"|'[^'\r
 NAME_FIELD = re.compile(r"""(?i)\bname["']?[ \t]{0,40}[:=][ \t]{0,40}["']?([\w.-]{1,100})["']?[ \t]{0,40},?[ \t]{0,40}\r?$""")
 NAME_AND_VALUE = re.compile(r"""(?i)(\bname["']?[ \t]{0,40}[:=][ \t]{0,40}["']?([\w.-]{1,100})["']?[ \t]{0,40},[ \t]{0,40}""" + _VALUE_FIELD)
 VALUE_LINE = re.compile(r"(?i)([+ -]?[ \t]*" + _VALUE_FIELD)
+# Every value of a Kubernetes Secret, whatever its key is called: ACR-K8S-011 reports them all. The lines may be a diff's.
+DOCUMENT_START = re.compile(r"[+ -]?---(\s|$)|diff --git ")
+SECRET_KIND = re.compile(r"""[+ -]?kind:[ \t]*["']?Secret["']?[ \t]*(#.*)?\r?""")
+SECRET_DATA = re.compile(r"[+ -]?(data|stringData):[ \t]*(#.*)?\r?")
+SECRET_ENTRY = re.compile(r"""([+ -]?([ \t]+)(?:"[^"]*"|'[^']*'|[\w.-]+):[ \t]+)(\S.*)""")
 # No literal at all: a reference ($TOKEN, ${{ secrets.X }}), what an earlier pass left, a call, a path to a file, a
 # constant's name, or dots standing for a value.
 NOT_A_LITERAL = re.compile(r"\$|\[REDACTED|[^()]*\(|(\.{0,2}|~)/[\w./-]*:?$|[A-Z_]+$|[^A-Za-z0-9]*$")
@@ -137,6 +143,42 @@ def _redact_entries(text: str) -> str:
     return "\n".join(lines)
 
 
+def _mask_data(lines: list[str]) -> None:
+    """Mask the values under data: and stringData: in the lines of one Secret, in place."""
+    inside, block = False, None                           # block: the indentation of a key whose value is on the lines below it
+    for i, line in enumerate(lines):
+        if SECRET_DATA.fullmatch(line):
+            inside, block = True, None
+            continue
+        body = line[1:] if line[:1] in ("+", "-", " ") else line
+        if not inside or not body.strip():
+            continue
+        indent = len(body) - len(body.lstrip())
+        if not indent:                                    # the next key of the Secret, or the end of the hunk
+            inside = False
+        elif block is not None and indent > block:
+            lines[i] = line[:len(line) - len(body) + indent] + "[REDACTED]"
+        elif m := SECRET_ENTRY.fullmatch(line):
+            value = m.group(3).rstrip()
+            block = indent if value[0] in "|>" else None
+            if block is None and value[0] != "#" and value.strip("\"'") and "[REDACTED" not in value and not NOT_LITERAL.search(value):
+                lines[i] = m.group(1) + "[REDACTED]" + m.group(3)[len(value):]
+
+
+def _redact_secrets(text: str) -> str:
+    lines = text.split("\n")
+    if not any(SECRET_KIND.fullmatch(line) for line in lines):
+        return text
+    starts = [i for i, line in enumerate(lines) if DOCUMENT_START.match(line)]
+    out = []
+    for start, end in zip([0, *starts], [*starts, len(lines)]):
+        document = lines[start:end]
+        if any(SECRET_KIND.fullmatch(line) for line in document):
+            _mask_data(document)
+        out += document
+    return "\n".join(out)
+
+
 def _encoded_key(m: re.Match) -> str:
     header = base64.b64decode(m.group()[:48]).split(b"\n")[0]
     return "[REDACTED private key]" + "\n[REDACTED]" * m.group(1).count("\n") if b" PRIVATE" in header else m.group()
@@ -191,5 +233,5 @@ def redact(text: str) -> str:
         before, value = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
         return m.group(0) if NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) else before + "[REDACTED]"
     text = OPTION_VALUE.sub(_option, ACCOUNT_PASSWORD.sub(_account, text))
-    text = ENV_STYLE.sub(_env, ENV_LEGACY.sub(_env_legacy, _redact_entries(text)))
+    text = ENV_STYLE.sub(_env, ENV_LEGACY.sub(_env_legacy, _redact_entries(_redact_secrets(text))))
     return UNQUOTED.sub(_unquoted, QUOTED_NAME.sub(_value, GENERIC_TO_MASK.sub(_value, text)))
