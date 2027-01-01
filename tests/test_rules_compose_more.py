@@ -31,6 +31,12 @@ class ComposeCapabilities(unittest.TestCase):
         self.assertEqual(self.found(service("    cap_add:\n      - CAP_SYS_PTRACE\n      - SYS_TIME\n      - IPC_LOCK\n")),
                          [(5, "HIGH", "Adds SYS_PTRACE."), (6, "MEDIUM", "Adds SYS_TIME."), (7, "LOW", "Adds IPC_LOCK.")])
 
+    def test_an_anchored_list_and_one_over_several_lines(self):
+        for body, line in (("    cap_add: &caps [SYS_ADMIN, CHOWN]\n", 4), ("    cap_add: &caps\n      - SYS_ADMIN\n", 5), ("    cap_add: [\n      CHOWN,\n      SYS_ADMIN,\n    ]\n", 6),
+                           ("    cap_add:\n      [SYS_ADMIN]\n", 5), ("    cap_add:\n      - &admin SYS_ADMIN\n", 5)):
+            self.assertEqual(self.found(service(body)), [(line, "HIGH", "Adds SYS_ADMIN.")], body)
+        self.assertEqual(self.found(service("    cap_add: &caps [\n      CHOWN,\n    ]\n    cap_drop: [\n      SYS_ADMIN,\n    ]\n    labels:\n      - SYS_ADMIN\n")), [])
+
     def test_drops_defaults_and_comments_are_quiet(self):
         src = service("    cap_drop:\n      - ALL\n    cap_add:\n      # NET_ADMIN once\n      - NET_BIND_SERVICE\n"
                       "    ports:\n      - 8080:80\n")

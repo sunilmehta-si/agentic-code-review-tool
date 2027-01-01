@@ -5,7 +5,7 @@ import re
 
 from ..models import Severity
 from .base import line_matches, make, rule
-from .kubernetes import BASELINE_CAPS, ESCAPE_CAPS, RDMA_CAPS, UNAUTHENTICATED_PORTS
+from .kubernetes import ESCAPE_CAPS, RDMA_CAPS, UNAUTHENTICATED_PORTS, added_capabilities
 
 COMPOSE = ["compose"]
 COMPOSE_REF = "https://docs.docker.com/reference/compose-file/services/"
@@ -144,31 +144,9 @@ def _short(entry: dict[str, str]) -> list[str]:
           "NET_BIND_SERVICE). SYS_ADMIN, NET_ADMIN, SYS_PTRACE and the like are each a known way out of the container.",
       references=[COMPOSE_REF + "#cap_add", "https://man7.org/linux/man-pages/man7/capabilities.7.html"])
 def compose_capabilities(path, text, lines):
-    info = compose_capabilities.info
-
-    def check(i: int, item: str):
-        names = [n.strip().strip("'\"").upper().removeprefix("CAP_") for n in item.strip().strip("[]").split(",")]
-        names = [n for n in names if re.fullmatch(r"[A-Z_]+", n) and n not in BASELINE_CAPS]
-        if names:
-            sev = Severity.HIGH if set(names) & ESCAPE_CAPS else Severity.LOW if set(names) <= RDMA_CAPS else Severity.MEDIUM
-            return make(info, path, i, f"Adds {', '.join(names)}.", sev)
-
-    in_add = False
-    for i, line in enumerate(lines, start=1):
-        code = line.split("#", 1)[0]
-        head = re.match(r"^\s*cap_add\s*:(.*)$", code)
-        if head:
-            in_add = True
-            if (f := check(i, head.group(1))):
-                yield f
-            continue
-        if in_add:
-            item = re.match(r"^\s*-\s*(.*)$", code)
-            if item:
-                if (f := check(i, item.group(1))):
-                    yield f
-            elif code.strip():
-                in_add = False
+    for i, names in added_capabilities(lines, "cap_add"):
+        sev = Severity.HIGH if set(names) & ESCAPE_CAPS else Severity.LOW if set(names) <= RDMA_CAPS else Severity.MEDIUM
+        yield make(compose_capabilities.info, path, i, f"Adds {', '.join(names)}.", sev)
 
 
 @rule("ACR-COMPOSE-006", "Compose service turns off seccomp, AppArmor, SELinux or the /proc masks", Severity.HIGH,
