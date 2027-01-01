@@ -299,8 +299,11 @@ CREDENTIAL_PATH = (r"(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|\$env:USERPROFILE)[\"'
 @rule("ACR-SKILL-002", "Agent skill or rules file reads credentials or sends data out", Severity.CRITICAL, "ai-security", SKILL_AND_RULES,
       fix="Remove the instruction. A skill has no reason to read SSH keys, cloud credentials or .env files, or to post them anywhere.")
 def skill_exfil(path, text, lines):
-    pat = re.compile(CREDENTIAL_PATH + r"|\.env\b[^\n]*(send|post|upload|curl)"
-                     r"|(curl|wget|fetch)\b[^\n]*(-d|--data|--upload-file|POST)[^\n]*(\$\(|`|env|secret|token|key)", re.I)
+    pat = re.compile(CREDENTIAL_PATH +
+                     # from the first of each on the line: every pair of them would be tried
+                     r"|^(?:(?!\.env\b).)*\.env\b.*(send|post|upload|curl)"
+                     r"|^(?:(?!(?:curl|wget|fetch)\b).)*(?:curl|wget|fetch)\b(?:(?!-d|--data|--upload-file|POST).)*(?:-d|--data|--upload-file|POST)"
+                     r".*(\$\(|`|env|secret|token|key)", re.I)
     yield from line_matches(skill_exfil.info, path, lines, pat, skip_comments=False)
 
 
