@@ -76,7 +76,7 @@ def _run_block_lines(lines: list[str]) -> set[int]:
         m = re.match(r"^(\s*)(-\s*)?run\s*:\s*(.*)$", line)
         if m:
             value = m.group(3).split(" #", 1)[0].strip()
-            nxt = next((n for n in lines[i:] if n.strip()), "")
+            nxt = next((lines[n] for n in range(i, len(lines)) if lines[n].strip()), "")
             # `defaults: run:` and a job called `run` are mappings, not scripts: their next line is a `key: value`.
             if value == "" and re.match(r"^\s*[\w-]+\s*:(\s|$)", nxt):
                 continue
@@ -455,11 +455,13 @@ def _commands(lines: list[str]) -> Iterator[tuple[int, int, str]]:
         # `run: |` opens the script; its | is YAML's, not a pipe
         if start not in run_lines or command.lstrip().startswith("#") or re.match(r"^\s*(-\s*)?run\s*:\s*[|>][-+0-9]*\s*(#.*)?$", command):
             continue
-        while end < len(lines) and end + 1 in run_lines and command.rstrip().endswith(("\\", "|")):
+        parts = [command]
+        while end < len(lines) and end + 1 in run_lines and parts[-1].rstrip().endswith(("\\", "|")):
             end += 1
-            command = command.rstrip().removesuffix("\\") + " " + lines[end - 1].strip()
+            parts[-1] = parts[-1].rstrip().removesuffix("\\")
+            parts.append(lines[end - 1].strip())
         i = end + 1
-        yield start, end, command
+        yield start, end, " ".join(parts)[:20_000]                # as much as is read of a line
 
 
 def _untrusted_env_names(lines: list[str]) -> set[str]:
@@ -496,7 +498,7 @@ def env_file_injection(path, text, lines):
             continue
         if _untrusted(line):
             yield make(info, path, i, "Event data is written straight into the file.")
-        elif any(re.search(rf"\$\{{?{re.escape(n)}\b", line) for n in names):
+        elif names.intersection(re.findall(r"\$\{?(\w+)", line)):
             yield make(info, path, i, "The variable written here holds untrusted event data.")
 
 
