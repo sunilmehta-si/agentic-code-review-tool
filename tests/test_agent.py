@@ -485,6 +485,18 @@ class RedactedValuesTests(unittest.TestCase):
                      'token_url = f"https://{host}/oauth2/token"', 'token = fb["abcdefgh1"]', 'token_count = f"{used}/{limit}"'):
             self.assertEqual(redact(line), line)
 
+    def test_a_quoted_value_with_a_space_or_a_quote_in_it(self):
+        from agentic_code_review.agent.redact import redact
+        for value in ("my Gr3atest" + " #Pass99 phrase", "Gr3at#" + "{}Pass99", "qave zkrt" + " ouhw mnop"):
+            for line, other in (('PASS' + 'WORD = "%s"', "'"), ("'pass' + word': '%s',".replace("' + ", ""), '"'), ('"db_sec' + 'ret": "%s"}', "'"),
+                                ('cfg["tok' + 'en"] = "%s"', "'")):
+                text = line % value.replace("{}", other)
+                self.assertEqual(redact(text), line % "[REDACTED]")
+        for line in ('password = "Enter your password (min. 8 chars)"', '"password": "At least 8 characters, 1 digit"', '"password": "your pass goes here"', 'token = "the OAuth2 token"',
+                     'password_hint = "Like Abc1def but longer"', 'url = "&token=" + user2token + "&x=1"', 'print("password:", user2token, "!")',
+                     "q = 'password=' . $user2token . ' x'", 'password: "It\'s required"', 'password = "${PW} a1b"', '"token": "{{ .token | base64decode | toString }}"', 'f(password="", b=x2y, c="d")'):
+            self.assertEqual(redact(line), line)
+
     def test_a_name_that_repeats_its_word_takes_no_time_to_speak_of(self):
         from agentic_code_review.agent.redact import redact
         for line in ("token." * 100_000, '"' + "token." * 20_000, '"token"' + " " * 60_000):     # were over 7 seconds

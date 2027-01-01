@@ -37,6 +37,15 @@ PREFIXED = re.compile(r"""(?i)(""" + _SECRET_WORD + r"""[a-z0-9_.-]{0,80})(["']?
                       r"""(br|rb|fr|rf|[bfru])(["'])([^"'\s]{8,})(?=\4)""")
 # What a raw string is mostly for: a regular expression.
 REGEX = re.compile(r"\\[wdsbWDSB.]|\[[^\[\]]+\]|\{\d|\(\?|[\w.)][*+]|^\^|\$$")
+# A whole quoted value with a space or the other kind of quote in it, which the patterns above stop at. Under such a name
+# stands a passphrase or the text of a form ("At least 8 characters"), so the name has to end in the word, and the value has
+# to hold a digit between letters or be the four groups of four of a Google app password, one of them without a vowel, as
+# "your pass goes here" has none. What starts or ends with a space or
+# an operator is the code between two strings: "&token=" + user2token + "&x=".
+WHOLE_VALUE = re.compile(r"""(?i)(""" + _SECRET_WORD + r"""(?:[_-]?\d{1,3})?["']?\]?[ \t]{0,20}(?::=|=>|[:=])[ \t]{0,20})"""
+                         r"""("(?![\s+,.;)%&|])(?:[^"\\\r\n]|\\.){8,100}(?<![\s+,.(%&|])"|'(?![\s+,.;)%&|])(?:[^'\\\r\n]|\\.){8,100}(?<![\s+,.(%&|])')""")
+GENERATED_WORD = re.compile(r"[A-Za-z]\d+[A-Za-z]")
+APP_PASSWORD = re.compile(r"(?=(?:[a-z]{4} ){0,3}[b-df-hj-np-tv-xz]{4}\b)[a-z]{4}(?: [a-z]{4}){3}")
 # Values that are plainly not a secret. Stricter than the rules' PLACEHOLDER, which leaves out any value with "test" or
 # "sample" somewhere in it: there a miss is a finding not reported, here it is a password sent to the model provider.
 NOT_A_VALUE = re.compile(r"(?i)\$\{[^}]*\}|\$\([^)]*\)|\$\w+|\{\{.*\}\}|<[^>]*>|%\(?\w+\)?s?|change-?me|placeholder|your[_-][a-z_-]+|x{4,}|\*{4,}")
@@ -237,6 +246,13 @@ def redact(text: str) -> str:
         plain = plain or name.lower().startswith(("tokeniz", "tokenis"))
         return m.group(0) if plain else "".join(m.groups()[:4]) + "[REDACTED]"
     text = PREFIXED.sub(_prefixed, text)
+
+    def _whole(m: re.Match) -> str:
+        quote, value = m.group(2)[0], m.group(2)[1:-1]
+        if not re.search(r"[\s\"']", value) or "{{" in value or NOT_A_LITERAL.match(value) or not (GENERATED_WORD.search(value) or APP_PASSWORD.fullmatch(value)):
+            return m.group(0)
+        return f"{m.group(1)}{quote}[REDACTED]{quote}"
+    text = WHOLE_VALUE.sub(_whole, text)
 
     def _url(m: re.Match) -> str:
         value = m.group(2)
