@@ -339,7 +339,9 @@ def copied_credentials(path, text, lines):
           "so there are no long-lived keys or passwords in the image.",
       references=[CIS])
 def ssh_in_image(path, text, lines):
-    install = r"\b(apt-get|apt|apk|yum|dnf|microdnf|zypper)\b[^\n;&|]*\b(install|add)\b[^\n;&|]*\bopenssh-server\b"
+    # From the start of a command to its first manager and the first install after it: every pair of them would be tried.
+    install = (r"(?:^|[;&|\n])(?:(?!\b(?:apt-get|apt|apk|yum|dnf|microdnf|zypper)\b)[^\n;&|])*\b(?:apt-get|apt|apk|yum|dnf|microdnf|zypper)\b"
+               r"(?:(?!\b(?:install|add)\b)[^\n;&|])*\b(?:install|add)\b[^\n;&|]*\bopenssh-server\b")
     pat = re.compile(install +
                      r"|^\s*EXPOSE\s+([^\n#]*\s)?22(/tcp)?(\s|$)", re.I)
     yield from line_matches(ssh_in_image.info, path, lines, pat)

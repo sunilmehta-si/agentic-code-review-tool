@@ -1,4 +1,5 @@
 import time
+import time
 import unittest
 
 from agentic_code_review.rules.base import run_rules
@@ -475,3 +476,11 @@ class LongFiles(unittest.TestCase):
     def test_a_heredoc_ends_at_the_first_such_line_below_it(self):
         text = "FROM debian:13\nRUN <<EOF\ncurl https://x.example/a | sh\nEOF\nRUN <<EOF\necho\nEOF\nUSER root\n"
         self.assertEqual([(f.rule_id, f.line) for f in run_rules("Dockerfile", text, DF)], [("ACR-DOCKER-002", 8), ("ACR-DOCKER-003", 3)])
+
+    def test_a_long_line_of_installs(self):
+        start = time.perf_counter()
+        run_rules("Dockerfile", "RUN " + "dnf add " * 1200 + "\n", DF)
+        self.assertLess(time.perf_counter() - start, 5)                           # took 14 seconds, and 8 times that at twice the length
+        found = lambda run: [f.line for f in run_rules("Dockerfile", run, DF) if f.rule_id == "ACR-DOCKER-010"]  # noqa: E731
+        self.assertEqual(found("RUN apt-get update && apt-get -y install curl openssh-server\n"), [1])
+        self.assertEqual(found("RUN apt-get install curl && echo openssh-server\n"), [])
