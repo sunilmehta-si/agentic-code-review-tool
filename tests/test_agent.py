@@ -222,6 +222,11 @@ class SecretFileToolTests(unittest.TestCase):
         for name in ("kubeconfig", "clusters/prod.kubeconfig", "id_rsa", "server.key", "terraform.tfstate", "nested/.env.production"):
             self.assertTrue(is_secret_file(name), name)
         self.assertFalse(is_secret_file("src/keys.py"))
+        # an env file named for its stage, Terraform's variables in JSON, and the files where clients keep a password without a name
+        for name in ("prod.env", "deploy/db.env", ".envrc", "terraform.tfvars.json", "id_dsa", "home/.pgpass", ".my.cnf", ".htpasswd", ".dockercfg"):
+            self.assertTrue(is_secret_file(name), name)
+        for name in ("example.env", "sample.env", "template.env", "environment.py", "src/env.py", "terraform.tfvars.example", "my.cnf"):
+            self.assertFalse(is_secret_file(name), name)
 
 
 class RedactionTests(unittest.TestCase):
