@@ -213,6 +213,18 @@ class RayAuthDisabled(unittest.TestCase):
             self.assertNotIn("ACR-AI-020", ids("Dockerfile", "FROM x:1\n" + src, {"dockerfile"}), src)
 
 
+class KeyInTheBrowser(unittest.TestCase):
+    def found(self, src, path="src/client.ts"):
+        return [f.line for f in run_rules(path, src, {"app", "lang:typescript"}) if f.rule_id == "ACR-AI-006"]
+
+    def test_a_message_or_a_test_that_names_the_flag_exposes_no_key(self):
+        self.assertEqual(self.found('throw new Error(\n  "browser use is off; " +\n    "set dangerouslyAllowBrowser: true only if you accept that",\n);\n'), [])
+        used = "const c = new OpenAI({ apiKey, dangerouslyAllowBrowser: true });\n"
+        self.assertEqual(self.found(used, "test/create.test.ts"), [])
+        self.assertEqual(self.found(used), [1])
+        self.assertEqual(self.found('const k = process.env["NEXT_PUBLIC_OPENAI_API_KEY"];\nconst v = `Bearer ${import.meta.env.VITE_OPENAI_API_KEY}`;\n'), [1, 2])
+
+
 class PromptLogging(unittest.TestCase):
     def found(self, line, path="a.py"):
         kinds = {"app", "ai-code", "lang:python" if path.endswith(".py") else "lang:javascript"}

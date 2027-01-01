@@ -195,8 +195,13 @@ def _limited_elsewhere(text: str, call: re.Match[str], args: str, assigned: dict
       fix="Call the model from your server. Never ship provider keys in client bundles or NEXT_PUBLIC_/VITE_ variables.",
       references=[OWASP_LLM])
 def key_in_browser(path, text, lines):
-    pat = re.compile(r"dangerouslyAllowBrowser\s*:\s*true|\b(NEXT_PUBLIC|VITE|REACT_APP)_(OPENAI|ANTHROPIC|GEMINI|GROQ|MISTRAL)\w*KEY")
-    yield from line_matches(key_in_browser.info, path, lines, pat)
+    if is_test(path):      # a test that sets the flag runs in Node with a made-up key
+        return
+    pat = re.compile(r"(?P<flag>dangerouslyAllowBrowser\s*:\s*true)|\b(NEXT_PUBLIC|VITE|REACT_APP)_(OPENAI|ANTHROPIC|GEMINI|GROQ|MISTRAL)\w*KEY")
+    strings = _string_spans(path, text)
+    # an SDK's own error message names the flag; a variable is often named in quotes: process.env["VITE_OPENAI_API_KEY"]
+    used = {_line(text, m.start()): m.start() for m in pat.finditer(text) if not (m.group("flag") and _within(strings, m.start()))}
+    yield from _report_spans(key_in_browser.info, path, text, lines, used.values(), "")
 
 
 STRING_LITERAL = re.compile(r"""(?<![\w"'])([fF][rR]?|[rR][fF])?("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(`(?:[^`\\]|\\.)*`)""")
