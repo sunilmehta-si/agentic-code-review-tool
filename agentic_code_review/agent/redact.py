@@ -79,6 +79,11 @@ ACCOUNT_PASSWORD = re.compile(r"""(?m)([\w.-]{1,64}:)([^\s"'|:]+)(?=["']?[ \t]{0
 # runs nothing, and -p3306:3306 is a port that docker publishes.
 MYSQL_PASSWORD = re.compile(r"""((?<![\w.@-])(?<!lib/)(?:mysql(?:dump|admin|import|check|show|slap|sh)?|mariadb(?:-\w{1,20})?)["']?[ \t,](?:[^\n;&|\\]|\\\r?\n|\\){0,200}?"""
                             r"""(?<=[\s"'])-p["']?)([^\s"'\\,]+)""")
+# Other commands whose option for the password does not name it: curl -u user:VALUE, docker login -p VALUE, sshpass -p VALUE
+# and redis-cli -a VALUE.
+COMMAND_PASSWORD = re.compile(r"""((?<![\w.@/-])(?:curl[ \t](?:[^\n;|\\]|\\\r?\n|\\){0,200}?(?<=\s)(?:-u[ \t]{0,20}|--user[ \t=]{1,20})["']?[^\s:"'$]{1,100}:"""
+                              r"""|(?:docker|podman|buildah|nerdctl|helm|oras)[ \t](?:registry[ \t])?login[ \t](?:[^\n;&|\\]|\\\r?\n|\\){0,200}?(?<=\s)-p[ \t=]{0,20}["']?"""
+                              r"""|sshpass[ \t]{1,20}-p[ \t]{0,20}["']?|redis-cli[ \t](?:[^\n;&|\\]|\\\r?\n|\\){0,200}?(?<=\s)-a[ \t]{1,20}["']?))([^\s"'\\]+)""")
 PORTS = re.compile(r"[\d.:]*:\d+(/\w+)?")
 # An entry with the name in one field and the value in the next, in YAML, JSON or Terraform: a container's env in a
 # Kubernetes manifest, an ECS task or a Helm values file. The value follows on the same line or on the next one.
@@ -286,7 +291,7 @@ def redact(text: str) -> str:
         value = m.group(2)
         plain = NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or FORMAT_FIELD.fullmatch(value) or PORTS.fullmatch(value)
         return m.group(0) if plain else m.group(1) + "[REDACTED]"
-    text = MYSQL_PASSWORD.sub(_command, text)
+    text = COMMAND_PASSWORD.sub(_command, MYSQL_PASSWORD.sub(_command, text))
     text = OPTION_VALUE.sub(_option, ACCOUNT_PASSWORD.sub(_account, text))
     text = ENV_STYLE.sub(_env, ENV_LEGACY.sub(_env_legacy, _redact_entries(_redact_secrets(text))))
     return UNQUOTED.sub(_unquoted, QUOTED_NAME.sub(_value, GENERIC_TO_MASK.sub(_value, text)))

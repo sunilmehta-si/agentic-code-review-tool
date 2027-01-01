@@ -531,6 +531,16 @@ class UnquotedValuesTests(unittest.TestCase):
                      "ssh ops@mysql.internal -p2222", "apt-get install mysql-client; make -pq1", "the mysql server; see ssh -p2222"):
             self.assertEqual(redact(line), line)
 
+    def test_the_password_of_curl_docker_login_sshpass_and_redis_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("curl -fsS -u admin:%s https://nexus.example.com/a", "RUN curl -s \\\n  --user 'ci:%s' https://a.example", "docker login -u ci -p %s ghcr.io",
+                     "helm registry login r.example -u ci -p '%s'", "sshpass -p %s ssh ops@host", "sshpass -p'%s' scp a b:", "redis-cli -h cache -a %s ping"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('curl -u "$NEXUS_USER:$NEXUS_PW1" https://a.example', "curl -u admin https://a.example:8443/v2", "curl --user-agent=probe:v2 https://a.example", "curl -u ci:${{ secrets.PW }} https://a.example",
+                     "docker login -u ci --password-stdin ghcr.io", 'docker login -u ci -p "$TOKEN1" ghcr.io', "docker run -p 8080:80 login-app2", "sshpass -e ssh ops@host1",
+                     "sshpass -f pw.txt ssh ops@host1", "redis-cli -h cache2 ping", "redis-cli --scan; ls -a dir2", "docker run -u 1000:1000 curl:8.1", "date -u +%H:%M:%S1"):
+            self.assertEqual(redact(line), line)
+
     def test_the_default_of_an_environment_variable_is_masked(self):
         from agentic_code_review.agent.redact import redact
         for line in ('pw = os.getenv("DB_PASSWORD", "%s")', "os.environ.get('API_KEY', '%s'),", '+x = os.getenv(\n+    "API_KEY",\n+    "%s",\n+)',
