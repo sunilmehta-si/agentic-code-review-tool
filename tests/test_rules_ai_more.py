@@ -310,6 +310,14 @@ class ModelLoading(unittest.TestCase):
         self.assertEqual(found('"""Never hand an agent ShellTool() or set auto_approve=True."""\n'), [])
         self.assertEqual(found("tools = [ShellTool()]\nagent = Agent(auto_approve=True)\n"), [1, 2])
 
+    def test_dangerous_tools_named_on_a_later_line_of_the_call(self):
+        found = lambda src: [(f.line, f.end_line) for f in run_rules("a.py", src, self.AI) if f.rule_id == "ACR-AI-003"]  # noqa: E731
+        self.assertEqual(found('tools = load_tools(\n    ["serpapi",\n     "terminal"],\n    llm=llm,\n)\n'), [(1, 3)])
+        self.assertEqual(found('tools = load_tools(names(llm), extra=["python_repl"])\n'), [(1, None)])
+        for src in ('tools = load_tools(\n    [\n        "serpapi",\n        # "terminal",\n    ],\n)\nshell = ["bash"]\n', '"""load_tools(["terminal"])"""\n',
+                    'def load_tools(names=("terminal",)):\n    pass\n'):
+            self.assertEqual(found(src), [], src)
+
 
 class SystemPromptBuiltFromValues(unittest.TestCase):
     AI = {"app", "lang:python", "ai-code"}

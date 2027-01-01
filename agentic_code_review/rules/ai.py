@@ -97,8 +97,31 @@ def excessive_agency(path, text, lines):
     pat = re.compile(r"allow_dangerous_(code|requests|deserialization)\s*=\s*True|\b(ShellTool|PythonREPLTool|BashProcess|PythonAstREPLTool|TerminalTool)\(|dangerouslyAllowCommands|auto_approve\s*=\s*True|human_in_the_loop\s*=\s*False")
     yield from _code_matches(excessive_agency.info, path, text, lines, pat)
     # load_tools(["terminal", "python_repl", ...]) hands the agent a shell or an interpreter by name.
-    by_name = re.compile(r"""load_tools\([^)]*["'](terminal|python_repl|shell|bash|requests_all|requests_post)["']""")
-    yield from line_matches(excessive_agency.info, path, lines, by_name)
+    by_name = re.compile(r"""["'](terminal|python_repl|shell|bash|requests_all|requests_post)["']""")
+    for start, call in _outer_calls(path, text, re.compile(r"(?<!def )load_tools\(")):
+        if name := by_name.search(call):
+            for f in _report_spans(excessive_agency.info, path, text, lines, [start], ""):
+                last = _line(text, start + name.start())
+                f.end_line = last if last > f.line else None
+                yield f
+
+
+def _outer_calls(path: str, text: str, pattern: re.Pattern[str]):
+    """(position, text) of each call that `pattern` opens, over as many lines as it takes, its comments blanked. One inside
+    another is part of that one, and a string that shows a call makes none."""
+    strings, end = None, 0
+    for m in pattern.finditer(text):
+        if m.start() < end:
+            continue
+        strings = _string_spans(path, text) if strings is None else strings
+        if not _within(strings, m.start()):
+            call = _bracketed(text, m.start(), "(")
+            end = m.start() + len(call)
+            yield m.start(), COMMENT_IN_CALL.sub(lambda c: " " * len(c.group()), call)
+
+
+# A comment on a line of its own, or after the comma or bracket that ends a line of the call.
+COMMENT_IN_CALL = re.compile(r"(?m)(?:^|(?<=[,(\[{]))[ \t]*(?:#|//)[^\n]*$")
 
 
 @rule("ACR-AI-004", "Untrusted model code or weights loaded (LLM03 Supply Chain)", Severity.HIGH, "ai-security", AI,
