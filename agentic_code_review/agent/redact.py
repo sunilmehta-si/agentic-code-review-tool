@@ -55,6 +55,14 @@ FORMAT_FIELD = re.compile(r"\{[^{}]*\}|%\(?\w*\)?[sd]")
 # follows the = is the value itself; ENV NAME value is the Dockerfile's older form.
 ENV_STYLE = re.compile(r"""(?<![\w.-])([A-Z][A-Z0-9_]*)=([^\s'"]+)""")
 ENV_LEGACY = re.compile(r"(?im)^([+ -]?[ \t]*ENV[ \t]+)(\w+)([ \t]+)(\S.*?)[ \t]*$")
+# The value a program falls back to: os.getenv("DB_PASSWORD", "..."), ENV.fetch("API_KEY", "..."), System.getenv()
+# .getOrDefault("API_KEY", "..."), config("SECRET_KEY", default="..."), and process.env.API_KEY || "...".
+ENV_DEFAULT = re.compile(r"""(?i)((?:env\w{0,30}(?:\(\))?(?:\.\w{1,30})?|\bconfig)\([\s+-]{0,80}["']([\w.-]{1,100})["'][ \t]{0,20},[\s+-]{0,80}"""
+                         r"""(?:default[ \t]{0,5}=[ \t]{0,5})?(["']))([^"'\s]+)(?=\3)""")
+ENV_OR = re.compile(r"""(?i)((?:\benv(?:iron)?(?:\.get\(|\.|\[)|getenv\()["']?(\w{1,100})["']?[)\]]?[ \t]{0,20}(?:\|\||\?\?|\bor\b)[ \t]{0,20}(["'`]))([^"'`\s]+)(?=\3)""")
+# What says that there is no secret, and a word for the secret; and names of settings about one.
+NO_DEFAULT = re.compile(r"(?i)none|null|unset|undefined|missing|empty|dummy|test|unused|n/?a|nan|no(t)?(key|token|set)|password|secret|token")
+ABOUT_A_SECRET = re.compile(r"(?i)(namespace|unit|weight|seconds|resource|(password|token)_key)$")
 # Any other `name: value` or `name=value` (a YAML key, a properties file, a command-line option). In code the same shape
 # holds a variable, a type or a call, so only a value that looks like a credential is masked: see _credential_like.
 UNQUOTED = re.compile(r"""(?im)(?<![\w.-])([a-z0-9_.-]{0,80}(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
@@ -231,6 +239,14 @@ def redact(text: str) -> str:
         if NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or not env_secret(name, value):
             return m.group(0)
         return f"{name}=[REDACTED]{m.group(2)[len(value):]}"
+
+    def _default(m: re.Match) -> str:
+        name, value = m.group(2), m.group(4)
+        plain = (NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or NO_DEFAULT.fullmatch(value)
+                 or SLUG_VALUE.match(value) or NAME_OR_URL_VALUE.match(value))
+        named = env_secret(name, re.sub(r"[-+.]", "", value)) and not REFERENCE_NAME.search(name) and not ABOUT_A_SECRET.search(name)
+        return m.group(1) + "[REDACTED]" if named and not plain else m.group(0)
+    text = ENV_OR.sub(_default, ENV_DEFAULT.sub(_default, text))
 
     def _env_legacy(m: re.Match) -> str:
         value = m.group(4).strip("\"'")

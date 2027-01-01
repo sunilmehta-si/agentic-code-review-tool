@@ -521,6 +521,23 @@ class UnquotedValuesTests(unittest.TestCase):
                      'echo "app:$APP_PW" | chpasswd', "useradd -m -s /bin/bash app", "--api-key API_KEY_2024", "--token /run/secrets/token1"):
             self.assertEqual(redact(line), line)
 
+    def test_the_default_of_an_environment_variable_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ('pw = os.getenv("DB_PASSWORD", "%s")', "os.environ.get('API_KEY', '%s'),", '+x = os.getenv(\n+    "API_KEY",\n+    "%s",\n+)',
+                     'SECRET_KEY = config("SECRET_KEY", default="%s")', 'System.getenv().getOrDefault("DB_PASSWORD", "%s");',
+                     'getEnv("DB_PASSWORD", "%s")', "ENV.fetch('API_TOKEN', '%s')", 'const k = process.env.API_KEY || "%s";',
+                     "process.env['API_KEY'] ?? '%s'", 'os.environ.get("API_KEY") or "%s"', 'os.getenv("API_KEY") or "%s"', 'ENV["API_TOKEN"] || "%s"'):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        self.assertEqual(redact('os.getenv("DB_PASSWORD", "postgres")'), 'os.getenv("DB_PASSWORD", "[REDACTED]")')    # as in an env file
+        self.assertEqual(redact('os.getenv("DB_PASSWORD", "123456")'), 'os.getenv("DB_PASSWORD", "[REDACTED]")')
+        for line in ('os.getenv("DB_PASSWORD", "")', 'os.getenv("LOG_FORMAT", "json-lines2")', 'os.getenv("API_TOKEN_URL", "https://a.example/t1")',
+                     'os.getenv("MAX_TOKENS", "4096")', 'os.getenv("API_KEY", "not-needed")', 'os.getenv("API_KEY", "${OTHER_KEY1}")',
+                     'os.getenv("DB_PASSWORD", default)', 'os.getenv("API_KEY", "EMPTY")', "process.env.API_KEY || 'none'",
+                     'process.env.API_KEY || config.apiKey2', 'raise KeyError("API_KEY", "missing1")', 'choices = [("PASSWORD", "password-v2")]',
+                     'os.getenv("ALLOW_EMPTY_PASSWORD", "yes")', 'os.getenv("SECONDS_PER_TOKEN", "0.02")', 'os.getenv("S3_CREDENTIALS_SECRET", "seaweedfs-s3-creds")',
+                     'LoadEnv("BASIC_AUTH_PASSWORD_KEY", "password1")', 't.Setenv("TOKEN_WEIGHT", "-1")', 'env("ARM_TOKEN_SCOPE", "https://a.example")'):
+            self.assertEqual(redact(line), line)
+
     def test_the_value_beside_a_name_field_is_masked(self):
         from agentic_code_review.agent.redact import redact
         for entry in ("+        - name: DB_PASSWORD\n+          value: %s\n", "- name: API_KEY\n  value: \"%s\"\n",
