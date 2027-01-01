@@ -30,6 +30,13 @@ QUOTED_NAME = re.compile(r"""(?i)(['"](?=[a-z0-9_.-]+""" + _AFTER_NAME + r"""['"
 # an annotation or in a shell command.
 ESCAPED_QUOTES = re.compile(r"""(?i)((?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[a-z0-9_.-]{0,80}(?:\\+["'])?\]?[ \t]{0,20}"""
                             r"""(?::=|=>|[:=])[ \t]{0,20}\\+["'])([^\s"'\\]{8,})(?=\\+["'])""")
+# The same with a prefix on the string, as Python writes bytes, raw and formatted ones: PASSWORD = b"...". The colon may be
+# an annotation's.
+_SECRET_WORD = r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"
+PREFIXED = re.compile(r"""(?i)(""" + _SECRET_WORD + r"""[a-z0-9_.-]{0,80})(["']?\]?[ \t]{0,20}(?::[ \t]{0,20}[a-z][\w.\[\]| ]{0,40})?[:=][ \t]{0,20})"""
+                      r"""(br|rb|fr|rf|[bfru])(["'])([^"'\s]{8,})(?=\4)""")
+# What a raw string is mostly for: a regular expression.
+REGEX = re.compile(r"\\[wdsbWDSB.]|\[[^\[\]]+\]|\{\d|\(\?|[\w.)][*+]|^\^|\$$")
 # Values that are plainly not a secret. Stricter than the rules' PLACEHOLDER, which leaves out any value with "test" or
 # "sample" somewhere in it: there a miss is a finding not reported, here it is a password sent to the model provider.
 NOT_A_VALUE = re.compile(r"(?i)\$\{[^}]*\}|\$\([^)]*\)|\$\w+|\{\{.*\}\}|<[^>]*>|%\(?\w+\)?s?|change-?me|placeholder|your[_-][a-z_-]+|x{4,}|\*{4,}")
@@ -196,6 +203,17 @@ def redact(text: str) -> str:
         return m.group(0)[:start] + "[REDACTED]" + m.group(0)[end:]
 
     text = ESCAPED_QUOTES.sub(lambda m: m.group(0) if NOT_A_VALUE.fullmatch(m.group(2)) else m.group(1) + "[REDACTED]", text)
+
+    def _prefixed(m: re.Match) -> str:
+        name, prefix, value = m.group(1), m.group(3).lower(), m.group(5)
+        if "f" in prefix:                        # what is between the fields is written in the code; "secret:{name}" labels a field
+            parts = [part for part in FORMAT_FIELD.split(value) if len(part) >= 8 and part[-1] not in ":=/"]
+            plain = "{" in "".join(parts) or not any(_credential_like(name, part) for part in parts)
+        else:
+            plain = bool(NOT_A_VALUE.fullmatch(value) or "r" in prefix and REGEX.search(value))
+        plain = plain or name.lower().startswith(("tokeniz", "tokenis"))
+        return m.group(0) if plain else "".join(m.groups()[:4]) + "[REDACTED]"
+    text = PREFIXED.sub(_prefixed, text)
 
     def _url(m: re.Match) -> str:
         value = m.group(2)

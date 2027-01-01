@@ -473,6 +473,18 @@ class RedactedValuesTests(unittest.TestCase):
         for line in (r'"pass' + r'word = \"${DB_PASSWORD}\"\n"', r'"tok' + r'en = \"<your-token>\"\n"', r'"print(\"pass' + r'word:\", x)\n"'):
             self.assertEqual(redact(line), line)
 
+    def test_bytes_raw_and_formatted_strings(self):
+        from agentic_code_review.agent.redact import redact
+        value = "Gr3atest" + "#Pass99"
+        for line in ('PASS' + 'WORD = b"%s"', "db_sec" + "ret = r'%s'", 'tok' + 'en: bytes = rb"%s"', 'tok' + 'en = f"%s"', 'cfg["api_' + 'key"] = B"%s"',
+                     'f(tok' + 'en=f"{env}%s", x=1)'):
+            want = line.replace("{env}", "") if "{env}" in line else line
+            self.assertEqual(redact(line % value), want % "[REDACTED]", line)
+        for line in ('token = f"{prefix}-{suffix}"', "token = f\"{cfg['token']}\"", 'token = f"Bearer {token}"', 'secret_name = f"{app}-db-credentials"',
+                     'token_re = r"[A-Za-z0-9_-]{20,}"', r'token = r"\bsk-\w+"', 'password = b"${DB_PASSWORD}"', "token = b''", 'token_source = f"k8s_namespace:{namespace}/secret:{k8s_secret_name}"', '"tokenizer.json": b"kokoro-tokenizer"',
+                     'token_url = f"https://{host}/oauth2/token"', 'token = fb["abcdefgh1"]', 'token_count = f"{used}/{limit}"'):
+            self.assertEqual(redact(line), line)
+
     def test_a_name_that_repeats_its_word_takes_no_time_to_speak_of(self):
         from agentic_code_review.agent.redact import redact
         for line in ("token." * 100_000, '"' + "token." * 20_000, '"token"' + " " * 60_000):     # were over 7 seconds
