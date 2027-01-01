@@ -208,6 +208,12 @@ class SecretsInheritedAboveUses(unittest.TestCase):
         self.assertEqual(found(src, "ACR-GHA-008"),
                          [(7, "MEDIUM", "'other-org/ci/.github/workflows/release.yml@v1' receives every secret in this repository.")])
 
+    def test_inherit_in_quotes_is_the_same_word(self):
+        src = "on: push\njobs:\n  release:\n    uses: other-org/ci/.github/workflows/release.yml@v1\n    secrets: %s\n"
+        for value in ("'inherit'", '"inherit"', "inherit", "'inherit'  # all of them"):
+            self.assertEqual([line for line, *_ in found(src % value, "ACR-GHA-008")], [5], value)
+        self.assertEqual(found(src % "inherited", "ACR-GHA-008"), [])
+
 
 class ActorBotCheck(unittest.TestCase):
     def wf(self, trigger, cond):

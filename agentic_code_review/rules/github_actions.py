@@ -330,7 +330,7 @@ def _job_uses(lines: list[str], line: int, indent: int) -> str:
 def secrets_inherit(path, text, lines):
     info = secrets_inherit.info
     for i, line in enumerate(lines, start=1):
-        m = re.match(r"^(\s*)secrets\s*:\s*inherit\b", line)
+        m = re.match(r"^(\s*)secrets\s*:\s*([\"']?)inherit\2\s*(#.*)?$", line)
         if not m:
             continue
         uses = _job_uses(lines, i, len(m.group(1)))
