@@ -617,6 +617,16 @@ class CallsWithoutAnEnd(unittest.TestCase):
         self.assertEqual([f.line for f in run_rules("a.py", "\n\n  \n\teval = f\neval(x)\n", {"app", "lang:python"})], [])
         self.assertEqual([f.line for f in run_rules("a.py", "\n\n  \n\teval_ = f\neval(x)\n", {"app", "lang:python"})], [5])
 
+    def test_a_name_looked_for_between_others(self):
+        for text in ("for requests " * 800 + "\n", "def f(a,\n" * 30_000, "from hashlib import (\n" * 10_000):
+            start = time.perf_counter()
+            run_rules("a.py", text, {"app", "lang:python"})
+            self.assertLess(time.perf_counter() - start, 8, text[:20])            # together they took half a minute
+        found = lambda src: [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-021"]  # noqa: E731
+        for src in ("for i, requests in enumerate(all_):\n    requests.get(i)\n", "def f(a, requests=None):\n    requests.get(a)\n", "requests: dict = {}\nrequests.get(a)\n"):
+            self.assertEqual(found(src), [], src)                                 # a dict of that name
+        self.assertEqual(found("for url in requests_to_make:\n    requests.get(url)\n"), [2])
+
     def test_what_a_call_holds_is_still_found(self):
         nested = "x.run(" * 300 + "a" + ")" * 299 + ", debug=True)\n"
         found = lambda src: [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id in ("ACR-APP-006", "ACR-APP-021")]  # noqa: E731

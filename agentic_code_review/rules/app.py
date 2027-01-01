@@ -293,7 +293,7 @@ def _imported(text: str, module: str) -> tuple[set[str], dict[str, str]]:
             words = part.split()
             if words[:1] == [module] and len(words) == 3 and words[1] == "as":
                 modules.add(words[2])
-    for m in re.finditer(rf"^[ \t]*from[ \t]+{re.escape(module)}[ \t]+import[ \t]*(\([^)]*\)|[^\n#;]+)", text, re.M):
+    for m in re.finditer(rf"^[ \t]*from[ \t]+{re.escape(module)}[ \t]+import[ \t]*(\([^()]*\)|[^\n#;]+)", text, re.M):
         for part in re.sub(r"#[^\n]*|[()\\]", "", m.group(1)).split(","):
             words = part.split()
             if words and words[-1].isidentifier():
@@ -349,7 +349,7 @@ def _rebound_builtins(text: str) -> set[str]:
     names = {m.group(1) or m.group(2) for m in
              re.finditer(r"^(?![ \t]+(?:async\s+)?def\s+\w+\s*\(\s*(?:self|cls)\b)[ \t]*(?:async\s+)?def\s+(eval|exec)\b"
                          r"|^[ \t]*(eval|exec)\s*=[^=]", text, re.MULTILINE)}
-    for m in re.finditer(r"^[ \t]*(?:from\s+[\w.]+\s+)?import\s*(\([^)]*\)|(?:[^\n\\]|\\.)*)", text, re.MULTILINE | re.DOTALL):
+    for m in re.finditer(r"^[ \t]*(?:from\s+[\w.]+\s+)?import\s*(\([^()]*\)|(?:[^\n\\]|\\.)*)", text, re.MULTILINE | re.DOTALL):
         for item in re.sub(r"#[^\n]*|[()\\]", "", m.group(1)).split(","):
             bound = item.split(";")[0].split()             # name, or name as other
             names |= {"eval", "exec"} & set(bound[-1:])
@@ -903,6 +903,14 @@ def go_http_no_timeout(path, text, lines):
     yield from _report_spans(go_http_no_timeout.info, path, text, lines, sorted(spans), "")
 
 
+def _loops_over_requests(line: str) -> bool:
+    """for requests in batches: and for i, requests in enumerate(batches):"""
+    if "requests" not in line or not (loop := re.search(r"\bfor\s", line)):
+        return False
+    within = [m.start() for m in re.finditer(r"\bin\b", line)]
+    return bool(within) and any(loop.end() <= m.start() < within[-1] for m in re.finditer(r"\brequests\b", line))
+
+
 @rule("ACR-APP-021", "Python HTTP request sent without a timeout", Severity.LOW, "app-security", PY,
       fix="Pass `timeout=` (seconds, or a (connect, read) pair) to every `requests` call and to `urlopen`; both "
           "default to waiting forever.",
@@ -917,7 +925,8 @@ def py_http_no_timeout(path, text, lines):
                       r"|(?<![\w.])(?<!def )urlopen\(")
     strings = _python_strings(text)
     # A dict of the name, such as a container's resource requests, has a get method as well.
-    dict_ = re.search(r"\brequests\s*(?::[^=\n]+)?=(?!=)|\bfor\s[^\n]*\brequests\b[^\n]*\bin\b|\bdef\s+\w+\([^)]*\brequests\b", text) \
+    dict_ = (re.search(r"\brequests\s*(?::[^=\n]+)?=(?!=)", text) or any(_loops_over_requests(line) for line in lines)
+             or any(re.search(r"\brequests\b", m.group()) for m in re.finditer(r"\bdef\s+\w+\([^()]*", text))) \
         and not re.search(r"^[ \t]*(?:import\s[^\n]*|from\s[^\n]*\bimport\s[^\n]*)\brequests\b", text, re.M)
     spans = [m.start() for m in call.finditer(text)
              if not (dict_ and m.group(1)) and not TIMEOUT_SET.search(_own_arguments(text, m.start()))
