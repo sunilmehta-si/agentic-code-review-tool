@@ -87,7 +87,7 @@ def to_markdown(result: ReviewResult, threshold: Severity | None = Severity.HIGH
     lines = [f"## Agentic code review · {status}", "",
              " · ".join(f"{ICON[s]} {counts[s]} {s.label()}" for s in counts if s != Severity.INFO), "",
              *_by_area(shown),
-             f"Reviewed **{len(result.file_kinds)}** changed file(s). Scanners run: "
+             f"Reviewed **{len(result.file_kinds)}** {'' if result.full else 'changed '}file(s). Scanners run: "
              f"{', '.join(result.scanners_run) or 'built-in rules only'}."]
     if result.ai_summary:
         lines += ["", f"**AI reviewer:** {result.ai_summary}"]
@@ -125,7 +125,7 @@ def to_markdown(result: ReviewResult, threshold: Severity | None = Severity.HIGH
             for f in blocking:
                 lines += [f"#### `{f.path}:{f.line}`", comment_body(f), ""]
             lines.append("</details>")
-    lines += ["", f"<sub>agentic-code-review-tool v{__version__} · only changed lines are reviewed</sub>"]
+    lines += ["", f"<sub>agentic-code-review-tool v{__version__} · {'every line is' if result.full else 'only changed lines are'} reviewed</sub>"]
     return "\n".join(lines)
 
 
@@ -260,7 +260,7 @@ def to_junit(result: ReviewResult, threshold: Severity | None = Severity.HIGH) -
     suite = ET.Element("testsuite", name="agentic-code-review", tests=str(max(1, len(shown))), failures=str(len(failing)),
                        errors=str(len(result.scanners_failed)), skipped="0")
     if not shown:
-        ET.SubElement(suite, "testcase", classname="acr", name="No findings on the changed lines")
+        ET.SubElement(suite, "testcase", classname="acr", name=f"No findings {'in the files reviewed' if result.full else 'on the changed lines'}")
     for f in shown:
         case = ET.SubElement(suite, "testcase", classname=f.path, name=f"{f.rule_id} line {f.line}: {f.title}")
         text = comment_body(f)

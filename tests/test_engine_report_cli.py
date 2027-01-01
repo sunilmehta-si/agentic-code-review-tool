@@ -83,6 +83,15 @@ class ReportTests(unittest.TestCase):
         md = report.to_markdown(review(root, use_scanners=False))
         self.assertIn("**By area:** Containers 3 · App code 1", md)
 
+    def test_an_audit_of_every_file_is_not_called_a_review_of_the_change(self):
+        root = git_repo({"README.md": "x\n"})
+        for full, said in ((True, ("Reviewed **1** file(s).", "every line is reviewed</sub>", "No findings in the files reviewed")),
+                           (False, ("Reviewed **0** changed file(s).", "only changed lines are reviewed</sub>", "No findings on the changed lines"))):
+            result = review(root, full=full, use_scanners=False)
+            text = report.to_markdown(result) + report.to_junit(result)
+            for part in said:
+                self.assertIn(part, text)
+
     def test_false_positives_hidden_from_reports(self):
         root = git_repo({"README.md": "x\n"})
         (root / "Dockerfile").write_text("FROM python:latest\nUSER 1000\n")
