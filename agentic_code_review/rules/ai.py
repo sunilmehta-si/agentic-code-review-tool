@@ -5,6 +5,7 @@ They only run on files that import an LLM/agent library (see classify.AI_IMPORT_
 """
 from __future__ import annotations
 
+import bisect
 import re
 
 from ..models import Severity
@@ -320,6 +321,7 @@ def _training_steps(text: str) -> set[int]:
     """The lines that set max_steps for a training run, not for an agent."""
     out, around = set(), []                             # around: the calls that the position is inside, innermost last
     calls = [(a, b) for a, b in _structure(text)[0].items() if text[a] == "(" and b][::-1]
+    options = [m.start() for m in TRAINING_OPTION.finditer(text)]
     for m in re.finditer(r"\bmax_steps\s*=\s*(?:-1|None)", text):
         while calls and calls[-1][0] < m.start():
             while around and around[-1][1] <= calls[-1][0]:
@@ -329,9 +331,10 @@ def _training_steps(text: str) -> set[int]:
             around.pop()
         if around:
             start, end = around[-1]
-            training = TRAINING_CALL.search(text[max(0, start - 80):start]) or TRAINING_OPTION.search(text[start:end])
+            training = TRAINING_CALL.search(text[max(0, start - 80):start]) \
+                or bisect.bisect_left(options, start) < bisect.bisect_left(options, end)
         else:
-            training = TRAINING_OPTION.search(text)
+            training = options
         if training:
             out.add(_line(text, m.start()))
     return out

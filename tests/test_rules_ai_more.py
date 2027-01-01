@@ -1,3 +1,4 @@
+import time
 import unittest
 
 from agentic_code_review.rules.base import run_rules
@@ -74,6 +75,12 @@ class StepLimits(unittest.TestCase):
 
     def lines(self, src):
         return [f.line for f in run_rules("run.py", src, self.AI) if f.rule_id == "ACR-AI-009"]
+
+    def test_thousands_of_them_in_one_file(self):
+        for src in ("max_steps=-1\n" * 20_000, "f(" * 500 + "max_steps=-1, " + ")\nf(max_steps=-1, a=1)\n" * 12_000):
+            start = time.perf_counter()
+            self.lines(src)
+            self.assertLess(time.perf_counter() - start, 8)                       # the first took 27 seconds
 
     def test_max_steps_of_a_training_run_is_not_an_agents(self):
         for src in ("args = TrainingArguments(\n    output_dir=out,\n    max_steps=-1,\n)\n", "SFTConfig(output_dir=d, max_steps=-1)\n",
