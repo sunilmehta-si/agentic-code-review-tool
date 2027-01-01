@@ -33,6 +33,16 @@ class CallsWithoutAnOutputLimit(unittest.TestCase):
             self.assertEqual(self.lines(src, "web/chat.ts"), [1], src)
             self.assertEqual(self.lines(src.replace("contents }", "contents, config: { maxOutputTokens: 5 } }"), "web/chat.ts"), [], src)
 
+    def test_sample_code_in_a_javascript_string_makes_no_call(self):
+        call = "client.chat.completions.create({ model, messages })"
+        for src in ("export const sample = `import OpenAI from \"openai\";\n// it's the client's\nconst r = await %s;\n`;\n", "const s = 'await %s';\n",
+                    "const code = (uri: string) => `connect(\"${uri}\");\nawait %s;`;\n", "/* it's */ x.replace(/`/g, '') + `await %s`;\n"):
+            self.assertEqual(self.lines(src % call, "web/docs.tsx"), [], src)
+        for src, line in (("const q = `it's ${topic}`;\nawait %s;\n", 2), ("const a = `${await %s}`;\n", 1), ("// don't use `\nconst r = await %s;\n", 2),
+                          ("const p = a.replace(/[`'\"]/g, '');\nawait %s;\n", 2), (r"const quoted = (t) => { return /[\"`]/.test(t); };" + "\nawait %s;\n// `\n", 2),
+                          ("const t = `${f({ a: `b` })}`;\nawait %s;\n", 2)):
+            self.assertEqual(self.lines(src % call, "web/chat.ts"), [line], src)
+
     def test_a_function_named_like_the_call_is_not_one(self):
         self.assertEqual(self.lines("class Fake:\n    def generate_content(self, prompt):\n        return prompt\n"), [])
         self.assertEqual(self.lines("  async generateContent(prompt: string) {\n", "web/chat.ts"), [])

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
-from .app import _bracketed, _code_matches, _line, _python_strings, _report_spans, _string_end, _structure, _within
+from .app import _bracketed, _code_matches, _line, _python_strings, _report_spans, _string_end, _string_spans, _structure, _within
 from .base import is_test, line_matches, make, rule
 
 AI = ["ai-code"]
@@ -149,11 +149,11 @@ def unbounded(path, text, lines):
     call = re.compile(r"(?<!\.threads)\.(chat\.completions|completions|messages|responses)\.(create|stream|parse)\("
                       r"|\.generate_content(_stream|_async)?\(|\.generateContent(Stream)?\(")
     limit = OUTPUT_LIMIT
-    strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
+    strings = _string_spans(path, text)
     reported, assigned = set(), {}
     for m in call.finditer(text):
         if _within(strings, m.start()):
-            continue                                       # a docstring that shows the call
+            continue                                       # a docstring, or a page's sample code, that shows the call
         # at most 40 lines: a lone bracket in a prompt's text leaves the call without an end
         args = "\n".join(_bracketed(text, m.end() - 1, "(").split("\n")[:40])
         line = _line(text, m.start())

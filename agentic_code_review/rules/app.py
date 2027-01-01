@@ -679,6 +679,69 @@ def _python_strings(text: str) -> list[tuple[int, int]]:
         return []
 
 
+JS_FILES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+# A comment, a string on one line, or a character that changes what the ones after it mean.
+JS_TOKEN = re.compile(r"""//[^\n]*|[/"'`{}]""")
+JS_STRING = {q: re.compile(rf"{q}(?:[^{q}\\\n]|\\[\s\S])*{q}") for q in "\"'"}
+# After one of these, or return, a slash opens a regular expression, whose quotes are text; after a name or a ) it divides.
+JS_REGEX = re.compile(r"(?:(?<=[(,=:\[!&|?;])|(?<=\breturn))\s{0,20}/(?![*/])(?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.){1,200}\]){1,200}/")
+JS_TEMPLATE = re.compile(r"\\[\s\S]|`|\$\{")
+
+
+@functools.lru_cache(maxsize=2)
+def _js_strings(text: str) -> list[tuple[int, int]]:
+    """Character spans of the string and template literals of a JavaScript or TypeScript file, without the code in a
+    template's ${...}; none if a template never closes, since then the file was not read right."""
+    spans: list[tuple[int, int]] = []
+    templates: list[int] = []                           # for each ${ that is open, the braces open around it
+    unclosed = {'"': 0, "'": 0}                         # up to where a quote is known to open nothing
+    i = braces = 0
+    while m := JS_TOKEN.search(text, i):
+        i, char = m.start(), m.group()
+        if char == "/":
+            if text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                i = end + 2 if end >= 0 else len(text)
+            else:
+                spaces = len(text[max(0, i - 20):i]) - len(text[max(0, i - 20):i].rstrip())
+                regex = JS_REGEX.match(text, i - spaces)
+                i = regex.end() if regex else i + 1
+        elif char in unclosed:
+            string = JS_STRING[char].match(text, i) if i >= unclosed[char] else None
+            if string:
+                spans.append(string.span())
+            elif i >= unclosed[char]:
+                line_end = text.find("\n", i)
+                unclosed[char] = line_end if line_end >= 0 else len(text)
+            i = string.end() if string else i + 1
+        elif char == "{":
+            i, braces = i + 1, braces + 1
+        elif char == "`" or char == "}" and templates and templates[-1] == braces - 1:
+            if char == "}":
+                braces = templates.pop()
+            start = i                                   # of a piece of a template's text, up to its end or the next ${
+            i += 1
+            while (m := JS_TEMPLATE.search(text, i)) and m.group()[0] == "\\":
+                i = m.end()
+            if not m:
+                return []
+            i = m.end()
+            spans.append((start, i))
+            if m.group() == "${":
+                templates.append(braces)
+                braces += 1
+        elif char == "}":
+            i, braces = i + 1, max(0, braces - 1)
+        else:
+            i = m.end()
+    return spans if not templates else []
+
+
+def _string_spans(path: str, text: str) -> list[tuple[int, int]]:
+    """Where a Python, JavaScript or TypeScript file has string literals. Code that one shows is not run."""
+    return _python_strings(text) if path.endswith((".py", ".pyi")) else _js_strings(text) if path.endswith(JS_FILES) else []
+
+
 @functools.lru_cache(maxsize=2)
 def _line_breaks(text: str) -> list[int]:
     return [m.start() for m in re.finditer("\n", text)]
