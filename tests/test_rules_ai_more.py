@@ -242,8 +242,18 @@ class PromptLogging(unittest.TestCase):
                      'logger.info("prompt has %d characters", len(prompt))', 'logger.info("tokens", completion.usage)',
                      'logger.info("done"); send(prompt)'):
             self.assertFalse(self.found(line), line)
-        for line in ("console.log('messages sent')", "console.log(`prompt of ${prompt.length}`)"):
+        for line in ("console.log('messages sent')", "console.log(`prompt of ${prompt.length}`)", "console.log({ model, prompt: prompt.length })"):
             self.assertFalse(self.found(line, "a.js"), line)
+
+    def test_a_call_over_several_lines(self):
+        for src in ('logger.info(\n    "Sending to %s: %s",\n    url,\n    prompt,\n)', 'logger.warning(\n    f"ignored, it isn\'t used: {prompt}"\n)',
+                    'log.debug(\n    "got %s",  # don\'t keep\n    pick(messages),\n)'):
+            self.assertTrue(self.found(src), src)
+        self.assertTrue(self.found("console.log(\n  'prompt',\n  { model, messages },\n);", "a.ts"))
+        for src in ('logger.info(\n    "prompt has %d characters",\n    len(prompt),\n)', 'logger.info(\n    "done",\n    # prompt,\n)\nsend(\n    prompt)',
+                    'logger.warning(\n    f"Adjusting max_tokens to {available_tokens_for_completion}."\n)', '"""\nlogger.info(\n    prompt)\n"""',
+                    'logger.info(\n    "request",\n    extra={"messages": n, "prompt": completion.usage},\n)'):
+            self.assertFalse(self.found(src), src)
 
 
 class OutputUsedAsCode(unittest.TestCase):

@@ -245,11 +245,24 @@ def prompt_logging(path, text, lines):
     completion's usage is the metadata the fix asks for."""
     call = re.compile(r"\b(logger|logging|log|console)\.(info|debug|warning|warn|log|error)\(")
     size = re.compile(r"\blen\([^()]*\)|[\w.]+\.length\b")
-    logged = re.compile(r"\b(\w+_)?(prompt|messages|completion|llm_response|model_output)\b(?!\.(usage|id|model|created)\b|\(|\s*=[^=])")
+    # a name such as available_tokens_for_completion holds a count
+    value = re.compile(r"\b(?!\w*tokens?_)(\w+_)?(prompt|messages|completion|llm_response|model_output)\b(?!\.(usage|id|model|created)\b|\(|\s*=[^=])")
+
+    def logged(arguments: str) -> bool:
+        if not path.endswith((".py", ".pyi")):
+            arguments = re.sub(r"(?<=[{,])\s*\w+\s*:", "", arguments)          # a key of an object, { prompt: n }
+        return bool(value.search(size.sub("", arguments)))
+
     for f in line_matches(prompt_logging.info, path, lines, call):
         code = _without_text(lines[f.line - 1])
-        if any(logged.search(size.sub("", _bracketed(code, m.start(), "("))) for m in call.finditer(code)):
+        if any(logged(arguments) for _, arguments in _outer_calls("", code, call)):
             yield f
+    # The same over several lines; not one with a triple-quoted text in it, or one that never closes.
+    for start, whole in _outer_calls(path, text, call):
+        if "\n" in whole and whole.endswith(")") and '"""' not in whole and "'''" not in whole and logged(_without_text(whole)):
+            for f in _report_spans(prompt_logging.info, path, text, lines, [start], ""):
+                f.end_line = f.line + whole.count("\n")
+                yield f
 
 
 @rule("ACR-AI-008", "Secret or credential placed in a system prompt (LLM07 System Prompt Leakage)", Severity.HIGH,
