@@ -35,6 +35,7 @@ ESCAPED_QUOTES = re.compile(r"""(?i)((?:password|passwd|secret|token|api[_-]?key
 _SECRET_WORD = r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"
 PREFIXED = re.compile(r"""(?i)(""" + _SECRET_WORD + r"""[a-z0-9_.-]{0,80})(["']?\]?[ \t]{0,20}(?::[ \t]{0,20}[a-z][\w.\[\]| ]{0,40})?[:=][ \t]{0,20})"""
                       r"""(br|rb|fr|rf|[bfru])(["'])([^"'\s]{8,})(?=\4)""")
+PREFIXED_QUOTE = re.compile(r"""(?i)[bfru]["']""")
 # A value between three quotes, which the patterns above see as an empty string and what follows it.
 TRIPLE_QUOTED = re.compile(r"""(?i)(""" + _SECRET_WORD + r"""[a-z0-9_.-]{0,80})(["']?\]?[ \t]{0,20}(?::[ \t]{0,20}[a-z][\w.\[\]| ]{0,40})?[:=][ \t]{0,20})"""
                            r"""(""\"|''')([^"'\s]{8,})(?=\3)""")
@@ -238,7 +239,9 @@ def redact(text: str) -> str:
         start, end = m.start(3) - m.start(0), m.end(3) - m.start(0)
         return m.group(0)[:start] + "[REDACTED]" + m.group(0)[end:]
 
-    text = ESCAPED_QUOTES.sub(lambda m: m.group(0) if NOT_A_VALUE.fullmatch(m.group(2)) else m.group(1) + "[REDACTED]", text)
+    # These three look far ahead after each "token" or "secret"; a text without the quotes they end in is not searched.
+    if "\\\"" in text or "\\'" in text:
+        text = ESCAPED_QUOTES.sub(lambda m: m.group(0) if NOT_A_VALUE.fullmatch(m.group(2)) else m.group(1) + "[REDACTED]", text)
 
     def _prefixed(m: re.Match) -> str:
         name, prefix, value = m.group(1), m.group(3).lower(), m.group(5)
@@ -249,12 +252,14 @@ def redact(text: str) -> str:
             plain = bool(NOT_A_VALUE.fullmatch(value) or "r" in prefix and REGEX.search(value))
         plain = plain or name.lower().startswith(("tokeniz", "tokenis"))
         return m.group(0) if plain else "".join(m.groups()[:4]) + "[REDACTED]"
-    text = PREFIXED.sub(_prefixed, text)
+    if PREFIXED_QUOTE.search(text):
+        text = PREFIXED.sub(_prefixed, text)
 
     def _triple(m: re.Match) -> str:
         plain = NOT_A_LITERAL.match(m.group(4)) or NOT_A_VALUE.fullmatch(m.group(4)) or not _credential_like(m.group(1), m.group(4))
         return m.group(0) if plain else "".join(m.groups()[:3]) + "[REDACTED]"
-    text = TRIPLE_QUOTED.sub(_triple, text)
+    if '"""' in text or "'''" in text:
+        text = TRIPLE_QUOTED.sub(_triple, text)
 
     def _whole(m: re.Match) -> str:
         quote, value = m.group(2)[0], m.group(2)[1:-1]
