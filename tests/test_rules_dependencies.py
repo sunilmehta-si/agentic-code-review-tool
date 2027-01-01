@@ -1,4 +1,5 @@
 import json
+import time
 import unittest
 
 from agentic_code_review.rules import base
@@ -165,6 +166,12 @@ class NpmGitDependencyRule(unittest.TestCase):
                 '      "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz",\n'
                 '      "integrity": "sha512-XI5MPzVNApjAyhQzphX8BkmKsKUxD4LdyK24iZeQEYvSwnx6YQ2MWJYwpFQqUNmO9lY+QKqRkmBqD8+ZB2P/bw=="\n'
                 '    }\n  }\n}\n')
+
+    def test_a_lock_without_the_braces_of_its_packages(self):
+        start = time.perf_counter()
+        found = ids("package-lock.json", '"resolved": "git://github.com/a/b",\n' * 12_000, LOCK)
+        self.assertLess(time.perf_counter() - start, 12)                          # took 20 seconds, and four times that at twice the size
+        self.assertEqual(set(found), {"ACR-DEP-004"})
 
     def test_git_and_github_tarball_sources_without_a_hash_are_flagged(self):
         self.assertIn("ACR-DEP-004", ids("web/package-lock.json", self.GIT, LOCK))
