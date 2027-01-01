@@ -326,6 +326,19 @@ class DiffFileTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()):
             self.assertEqual(main(["review", "--diff-file", "-", "--all"]), 2)
 
+    def test_an_empty_diff_file_name_is_not_a_review_of_the_working_tree(self):
+        # --diff-file "$PATCH" with the variable unset: the clean checkout was compared with HEAD and passed
+        import contextlib
+        import io
+
+        from agentic_code_review.cli import main
+        from tests.helpers import git_repo
+        root = git_repo({"a.py": "x = 1\n"})
+        for name in ("", " "):
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(["review", "--root", str(root), "--no-scanners", "--diff-file", name]), 2)
+            self.assertEqual((out.getvalue(), "--diff-file is empty" in err.getvalue()), ("", True))
+
 
 class ComposeClassificationTests(unittest.TestCase):
     def test_compose_file_names(self):

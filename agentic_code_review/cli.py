@@ -243,6 +243,9 @@ def _cmd_review(args: argparse.Namespace) -> int:
         # An unset CI variable: the clean checkout would be reviewed against HEAD, find nothing and pass.
         print("acr: --base is empty; pass the branch to compare with, e.g. --base origin/main.", file=sys.stderr)
         return 2
+    if args.diff_file is not None and not args.diff_file.strip():                     # the same mistake
+        print("acr: --diff-file is empty; pass the path of a unified diff, or - for stdin.", file=sys.stderr)
+        return 2
     if args.head and not args.base:
         # Without --base there is no range: the working tree would be reviewed and --head quietly ignored.
         print("acr: --head needs --base (review base...head), e.g. --base origin/main --head HEAD.", file=sys.stderr)
