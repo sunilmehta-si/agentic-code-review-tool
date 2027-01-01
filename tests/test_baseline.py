@@ -97,6 +97,28 @@ class MergedFindingTests(unittest.TestCase):
         code, out = run(root, "review", "--all")                                               # --no-scanners, as the hook
         self.assertEqual((code, json.loads(out)["findings"]), (0, []))
 
+    def test_a_new_finding_is_not_hidden_by_an_accepted_one_on_its_line(self):
+        from agentic_code_review import baseline
+        from agentic_code_review.engine import ReviewResult, dedupe
+        from agentic_code_review.models import Finding, Severity
+        root = git_repo({"requirements.txt": "requests==2.0\n"})
+        cve = Finding("trivy:CVE-2026-1", "a hole", Severity.CRITICAL, "requirements.txt", 1, "trivy", "dependency", fingerprint="a" * 24)
+        ours = Finding("ACR-DEP-005", "a git ref", Severity.HIGH, "requirements.txt", 1, "acr", "dependency", fingerprint="b" * 24)
+        lint = Finding("semgrep:pin", "not pinned", Severity.LOW, "requirements.txt", 1, "semgrep", "dependency", fingerprint="c" * 24)
+
+        def left(*known, count=1):
+            merged = []
+            copies = [Finding(**f.__dict__) for f in (cve, ours, lint)]
+            result = ReviewResult(dedupe(copies, merged), {}, {}, merged=merged, occurrences={f.fingerprint: 1 for f in copies})
+            suppressed = baseline.apply(root, result, {f.fingerprint: count for f in known})
+            return suppressed, [(f.rule_id, f.detail) for f in result.findings]
+        also = "Also reported by semgrep (semgrep:pin)."
+        self.assertEqual(left(cve), (1, [("ACR-DEP-005", also)]))                    # the scanner was there, the rule is new
+        self.assertEqual(left(cve, ours), (1, [("semgrep:pin", "")]))
+        self.assertEqual(left(cve, ours, lint), (1, []))
+        self.assertEqual(left(cve, count=None), (1, []))           # an entry of a version that did not list merged findings
+        self.assertEqual(left(ours), (0, [("trivy:CVE-2026-1", f"Also reported by acr (ACR-DEP-005). {also}")]))
+
 
 class CopiesOfOneLine(unittest.TestCase):
     """Two lines with the same text in a file have the same fingerprint, so an entry says how many it stands for."""
