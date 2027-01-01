@@ -318,6 +318,16 @@ class StagesNamedLikeTheirImage(unittest.TestCase):
         self.assertEqual(self.found("FROM golang AS golang\nRUN go build\nFROM golang\nUSER 1\n"), [1])
         self.assertEqual(self.found("FROM golang:1.25 AS golang\nFROM golang AS test\nFROM test\nUSER 1\n"), [])
 
+    def test_an_image_named_by_a_build_argument(self):
+        for text in ("ARG TAG=latest\nFROM python:${TAG}\n", "ARG BASE=python\nFROM $BASE AS run\n", 'ARG REG="docker.io/library" TAG=latest\nFROM ${REG}/python:${TAG}\n',
+                     "ARG TAG\nFROM python:${TAG:-latest}\n", "ARG REG\nFROM ${REG}/python:latest\n"):
+            self.assertEqual(self.found(text), [text.count("\n")], text)
+        self.assertEqual(self.found("ARG V=latest\nARG BASE=python:${V}\nFROM \\\n  ${BASE}\n"), [3])
+        for text in ("ARG TAG=3.12\nFROM python:${TAG}\n", "ARG TAG\nFROM python:${TAG}\n", "ARG BASE\nFROM $BASE\n", "ARG BASE=undefined\nFROM $BASE\n",
+                     "ARG BASE=build\nFROM golang:1.27 AS build\nFROM $BASE\n", "FROM golang:1.27\nARG TAG=latest\nFROM python:${TAG}\n",
+                     "ARG BASE=python@sha256:" + "a" * 64 + "\nFROM $BASE\n"):
+            self.assertEqual(self.found(text), [], text)
+
 
 class CopiedCredentials(unittest.TestCase):
     def test_the_json_form_of_copy_is_read(self):

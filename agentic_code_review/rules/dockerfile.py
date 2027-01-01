@@ -76,20 +76,34 @@ def _starts(lines: list[str]) -> set[int]:
       fix="Pin the base image to a version and, ideally, a digest: FROM python:3.12-slim@sha256:...", references=[CIS])
 def base_pin(path, text, lines):
     info = base_pin.info
-    stages, starts = set(), _starts(lines)
-    for i, line in enumerate(lines, start=1):
-        m = re.match(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
-        if not m or i not in starts:
+    stages, args = set(), {}
+    for start, _end, text in _instructions(lines):
+        if not stages and (m := re.match(r"ARG\s+(.*)", text, re.I)):            # one above the first FROM is for the FROMs
+            args |= {name: _filled(value.strip("\"'"), args) for name, value in re.findall(r"""(?<!\S)(\w+)=("[^"]*"|'[^']*'|\S*)""", m.group(1))}
+        m = re.match(r"FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", text, re.I)
+        if not m:
             continue
-        ref, alias = m.group(1), m.group(2)
-        built = ref.lower() in stages                  # by a stage above: in FROM golang AS golang the first is the image
-        if alias:
-            stages.add(alias.lower())
-        if built or ref.lower() == "scratch" or "@sha256:" in ref or "$" in ref:
+        ref, image, alias = m.group(1), _filled(m.group(1), args), m.group(2)
+        built = image.lower() in stages                # by a stage above: in FROM golang AS golang the first is the image
+        stages.add((alias or "").lower())
+        if built or image.lower() == "scratch" or "@sha256:" in image or NO_IMAGE.fullmatch(image):
             continue
-        name = ref.rsplit("/", 1)[-1]
-        if ":" not in name or name.endswith(":latest"):
-            yield make(info, path, i, f"'{ref}' can change between builds.")
+        name = image.rsplit("/", 1)[-1]
+        if name.endswith(":latest") or ":" not in name and "$" not in image:
+            yield make(info, path, start, f"'{ref}' can change between builds." if image == ref else
+                       f"'{ref}' is '{image}' unless the build sets it, and that can change between builds.")
+
+
+# What an argument says when the build has to set it: ARG BASE_IMAGE=undefined.
+NO_IMAGE = re.compile(r"undefined|unset|none|null|invalid|required|missing|placeholder|change[_-]?me", re.I)
+# $NAME, ${NAME} or ${NAME:-default}.
+VARIABLE = re.compile(r"\$(?:\{(\w+)(?::?-([^{}]*))?\}|(\w+))")
+
+
+def _filled(text: str, args: dict[str, str]) -> str:
+    """The text with the defaults of the build arguments in it put in; one without a default stays as it is. Cut at the
+    length of a long image name: ARG A=$A$A doubles on every line."""
+    return VARIABLE.sub(lambda m: args.get(m.group(1) or m.group(3)) or m.group(2) or args.get(m.group(1) or m.group(3), m.group(0)), text)[:500]
 
 
 @rule("ACR-DOCKER-002", "Image runs as root (no USER instruction)", Severity.MEDIUM, "container", DF,
