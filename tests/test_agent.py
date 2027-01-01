@@ -521,6 +521,16 @@ class UnquotedValuesTests(unittest.TestCase):
                      'echo "app:$APP_PW" | chpasswd', "useradd -m -s /bin/bash app", "--api-key API_KEY_2024", "--token /run/secrets/token1"):
             self.assertEqual(redact(line), line)
 
+    def test_the_password_of_a_mysql_command_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("mysql -u root -p%s app < dump.sql", "  - mysqldump -h db -p'%s' app", "RUN mysql -uroot \\\n  -p\"%s\" -e 'select 1'",
+                     'test: ["CMD", "mysqladmin", "ping", "-uroot", "-p%s"]', "/usr/bin/mariadb-dump -p%s app", "run: mysqladmin ping -p%s && echo up"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ("mysql -u root -p app1", "mysql -p$MYSQL_PW app1", 'mysql -p"${MYSQL_PW}" app', "docker run --name mysql -p3306:3306 mysql:8.4",
+                     "docker run --name mysql -p127.0.0.1:3306:3306/tcp mysql:8", "mysql --port=3307 --protocol=tcp", "mkdir /var/lib/mysql -pv2",
+                     "ssh ops@mysql.internal -p2222", "apt-get install mysql-client; make -pq1", "the mysql server; see ssh -p2222"):
+            self.assertEqual(redact(line), line)
+
     def test_the_default_of_an_environment_variable_is_masked(self):
         from agentic_code_review.agent.redact import redact
         for line in ('pw = os.getenv("DB_PASSWORD", "%s")', "os.environ.get('API_KEY', '%s'),", '+x = os.getenv(\n+    "API_KEY",\n+    "%s",\n+)',

@@ -75,6 +75,11 @@ OPTION_VALUE = re.compile(r"""(?i)(?<![\w-])(--?[\w-]{0,40}(?:password|passwd|se
 # The password of an account in an image, which ACR-DOCKER-013 reports: echo "root:VALUE" | chpasswd, useradd -p VALUE.
 ACCOUNT_PASSWORD = re.compile(r"""(?m)([\w.-]{1,64}:)([^\s"'|:]+)(?=["']?[ \t]{0,40}\|[ \t]{0,40}(?:sudo[ \t]+)?chpasswd\b)"""
                               r"""|(\b(?:useradd|usermod|adduser)\b[^\n#;&|]{0,200}?[ \t](?:-p|--password)[ \t=]{1,40}["']?)([^\s"']+)""")
+# mysql, mysqldump and mysqladmin take the password right after -p. A directory of that name (/var/lib/mysql) or a host of it
+# runs nothing, and -p3306:3306 is a port that docker publishes.
+MYSQL_PASSWORD = re.compile(r"""((?<![\w.@-])(?<!lib/)(?:mysql(?:dump|admin|import|check|show|slap|sh)?|mariadb(?:-\w{1,20})?)["']?[ \t,](?:[^\n;&|\\]|\\\r?\n|\\){0,200}?"""
+                            r"""(?<=[\s"'])-p["']?)([^\s"'\\,]+)""")
+PORTS = re.compile(r"[\d.:]*:\d+(/\w+)?")
 # An entry with the name in one field and the value in the next, in YAML, JSON or Terraform: a container's env in a
 # Kubernetes manifest, an ECS task or a Helm values file. The value follows on the same line or on the next one.
 _VALUE_FIELD = r"""["']?value["']?[ \t]{0,40}[:=][ \t]{0,40})("[^"\r\n]*"|'[^'\r\n]*'|[^\s'",}\]|>][^\s,}\]]*)"""
@@ -276,6 +281,12 @@ def redact(text: str) -> str:
     def _account(m: re.Match) -> str:
         before, value = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
         return m.group(0) if NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) else before + "[REDACTED]"
+
+    def _command(m: re.Match) -> str:
+        value = m.group(2)
+        plain = NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or FORMAT_FIELD.fullmatch(value) or PORTS.fullmatch(value)
+        return m.group(0) if plain else m.group(1) + "[REDACTED]"
+    text = MYSQL_PASSWORD.sub(_command, text)
     text = OPTION_VALUE.sub(_option, ACCOUNT_PASSWORD.sub(_account, text))
     text = ENV_STYLE.sub(_env, ENV_LEGACY.sub(_env_legacy, _redact_entries(_redact_secrets(text))))
     return UNQUOTED.sub(_unquoted, QUOTED_NAME.sub(_value, GENERIC_TO_MASK.sub(_value, text)))
