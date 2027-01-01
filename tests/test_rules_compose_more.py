@@ -1,3 +1,4 @@
+import time
 import unittest
 
 from agentic_code_review.rules.base import run_rules
@@ -106,6 +107,14 @@ class ComposeImagePin(unittest.TestCase):
         for image in ("nginx:${TAG:-1.29}", "nginx:${TAG}", "${IMAGE}", "${IMAGE:-nginx:1.29}", "${IMAGE:?set it}", "${REGISTRY:-docker.io}/nginx:1.29",
                       "nginx:${TAG:-latest}@sha256:" + "a" * 64):
             self.assertEqual(self.found(f"services:\n  a:\n    image: {image}\n"), [], image)
+
+
+class LongFiles(unittest.TestCase):
+    def test_thousands_of_lines_at_one_indentation(self):
+        for line in ("    image: nginx:1.29\n", "    image: nginx\n", "    target: 6379\n"):
+            start = time.perf_counter()
+            run_rules("compose.yaml", "services:\n  a:\n" + line * 15_000, C)
+            self.assertLess(time.perf_counter() - start, 10, line)                 # took a minute
 
 
 class ComposeHostMount(unittest.TestCase):
