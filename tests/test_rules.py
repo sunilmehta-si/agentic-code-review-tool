@@ -351,6 +351,15 @@ class AgentSettingsAllowRule(unittest.TestCase):
         self.assertEqual(ids(".claude/settings.json", ok, {"agent-settings"}), [])
         self.assertEqual(ids(".claude/settings.json", "{not json", {"agent-settings"}), [])
 
+    def test_a_risky_command_in_any_spelling(self):
+        found = lambda entry: ids(".claude/settings.json", json.dumps({"permissions": {"allow": [entry]}}), {"agent-settings"})   # noqa: E731
+        for entry in ("Bash(curl*)", "Bash(curl *)", "Bash(cu*)", "Bash(/usr/bin/curl:*)", "Bash(/bin/rm -rf:*)", "Bash(python3.12:*)", "Bash(sudo*)",
+                      "Bash(PYTHONPATH=. python:*)", "Bash(**)"):
+            self.assertEqual(found(entry), ["ACR-AI-011"], entry)
+        for entry in ("Bash(shellcheck:*)", "Bash(shellcheck*)", "Bash(rmdir*)", "Bash(npm run curl:*)", "Bash(./scripts/node:*)", "Bash(CURL=1 make:*)",
+                      "Bash(git*)", "Bash(pytest*)", "Bash(/opt/app/run.sh:*)", "Bash(cat*)"):
+            self.assertEqual(found(entry), [], entry)
+
 
 class McpAutoApproveRule(unittest.TestCase):
     def test_auto_approval_and_trust(self):
