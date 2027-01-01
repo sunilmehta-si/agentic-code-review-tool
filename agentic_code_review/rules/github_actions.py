@@ -126,7 +126,7 @@ def _starts_on(text: str, *events: str) -> bool:
     if triggers := _triggers(_load(text)):
         return any(event in triggers for event in events)
     names = "|".join(events)
-    return bool(re.search(rf"^\s*(-\s*)?({names})\s*(:|$)|^on\s*:[^\n]*\b({names})\b", text, re.M))
+    return bool(re.search(rf"^[ \t]*(-[ \t]*)?({names})\s*(:|$)|^on\s*:[^\n]*\b({names})\b", text, re.M))
 
 
 # A pull request's code, as a ref to check out.
@@ -238,7 +238,7 @@ def permissions(path, text, lines):
     info = permissions.info
     write_all = list(line_matches(info, path, lines, re.compile(r"^\s*permissions\s*:\s*['\"]?write-all\b")))
     yield from write_all
-    if not write_all and not re.search(r"^\s*permissions\s*:", text, re.M):
+    if not write_all and not re.search(r"^[ \t]*permissions\s*:", text, re.M):
         yield make(info, path, 1, "No permissions block, so the token gets the repository default (often read/write).",
                    severity=Severity.LOW)
 

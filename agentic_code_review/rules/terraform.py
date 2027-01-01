@@ -313,7 +313,7 @@ def module_pin(path, text, lines):
         if ref or s.startswith(("git::", "github.com", "git@")):
             pinned = bool(ref and ref.group(1)) and not MOVING_REF.fullmatch(ref.group(1))
         else:
-            version = re.search(r'^\s*version\s*=\s*("(?P<range>[^"]*)")?', block, re.M)
+            version = re.search(r'^[ \t]*version\s*=\s*("(?P<range>[^"]*)")?', block, re.M)
             pinned = bool(version) and not OPEN_RANGE.fullmatch(version.group("range") or "=")
             if version and not pinned:
                 yield make(info, path, start, f"Module '{s}' takes the newest version there is: '{version.group('range')}' has no upper bound.")
@@ -424,7 +424,7 @@ def iam_access_key(path, text, lines):
     for start, end, header in _blocks(lines):
         if re.match(r'^resource\s+"aws_iam_access_key"', header):
             body = "\n".join(lines[start - 1:end])
-            how = "encrypted with a PGP key" if re.search(r"^\s*pgp_key\s*=", body, re.M) else "in plain text"
+            how = "encrypted with a PGP key" if re.search(r"^[ \t]*pgp_key\s*=", body, re.M) else "in plain text"
             yield make(info, path, start, f"The secret is stored in the Terraform state {how}.")
 
 

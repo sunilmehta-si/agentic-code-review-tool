@@ -348,8 +348,8 @@ def _rebound_builtins(text: str) -> set[str]:
     A method of that name is only reached through its object, and `from pkg.eval import run` binds run."""
     names = {m.group(1) or m.group(2) for m in
              re.finditer(r"^(?![ \t]+(?:async\s+)?def\s+\w+\s*\(\s*(?:self|cls)\b)[ \t]*(?:async\s+)?def\s+(eval|exec)\b"
-                         r"|^\s*(eval|exec)\s*=[^=]", text, re.MULTILINE)}
-    for m in re.finditer(r"^\s*(?:from\s+[\w.]+\s+)?import\s*(\([^)]*\)|(?:[^\n\\]|\\.)*)", text, re.MULTILINE | re.DOTALL):
+                         r"|^[ \t]*(eval|exec)\s*=[^=]", text, re.MULTILINE)}
+    for m in re.finditer(r"^[ \t]*(?:from\s+[\w.]+\s+)?import\s*(\([^)]*\)|(?:[^\n\\]|\\.)*)", text, re.MULTILINE | re.DOTALL):
         for item in re.sub(r"#[^\n]*|[()\\]", "", m.group(1)).split(","):
             bound = item.split(";")[0].split()             # name, or name as other
             names |= {"eval", "exec"} & set(bound[-1:])
@@ -393,7 +393,7 @@ def _calls_to(text: str, module: str, functions: tuple[str, ...], *usual: str):
     return re.finditer(pattern, text)
 
 
-RUAMEL = re.compile(r"""^\s*yaml\s*=\s*(\w+\.)*YAML\((?![^)\n]*["']unsafe["'])""", re.M)
+RUAMEL = re.compile(r"""^[ \t]*yaml\s*=\s*(\w+\.)*YAML\((?![^)\n]*["']unsafe["'])""", re.M)
 
 
 @rule("ACR-APP-005", "TLS certificate verification disabled", Severity.MEDIUM, "app-security", PY + JS + GO,
@@ -918,7 +918,7 @@ def py_http_no_timeout(path, text, lines):
     strings = _python_strings(text)
     # A dict of the name, such as a container's resource requests, has a get method as well.
     dict_ = re.search(r"\brequests\s*(?::[^=\n]+)?=(?!=)|\bfor\s[^\n]*\brequests\b[^\n]*\bin\b|\bdef\s+\w+\([^)]*\brequests\b", text) \
-        and not re.search(r"^\s*(?:import\s[^\n]*|from\s[^\n]*\bimport\s[^\n]*)\brequests\b", text, re.M)
+        and not re.search(r"^[ \t]*(?:import\s[^\n]*|from\s[^\n]*\bimport\s[^\n]*)\brequests\b", text, re.M)
     spans = [m.start() for m in call.finditer(text)
              if not (dict_ and m.group(1)) and not TIMEOUT_SET.search(_own_arguments(text, m.start()))
              and not (m.group().endswith("urlopen(") and _third_is_timeout(_own_arguments(text, m.start())))

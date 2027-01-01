@@ -609,6 +609,14 @@ class CallsWithoutAnEnd(unittest.TestCase):
             run_rules(path, call * 6000, {"app", "lang:go" if path.endswith(".go") else "lang:python"})
             self.assertLess(time.perf_counter() - start, 5, call)              # requests.get took over 20 s
 
+    def test_a_file_of_empty_lines(self):
+        for path, head, kind in (("a.py", "", "lang:python"), (".github/workflows/a.yml", "on: push\njobs: [\n", "github-actions")):
+            start = time.perf_counter()
+            run_rules(path, head + "\n" * 60_000, {"app", kind})
+            self.assertLess(time.perf_counter() - start, 8, path)                 # took 40 seconds and more
+        self.assertEqual([f.line for f in run_rules("a.py", "\n\n  \n\teval = f\neval(x)\n", {"app", "lang:python"})], [])
+        self.assertEqual([f.line for f in run_rules("a.py", "\n\n  \n\teval_ = f\neval(x)\n", {"app", "lang:python"})], [5])
+
     def test_what_a_call_holds_is_still_found(self):
         nested = "x.run(" * 300 + "a" + ")" * 299 + ", debug=True)\n"
         found = lambda src: [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id in ("ACR-APP-006", "ACR-APP-021")]  # noqa: E731
