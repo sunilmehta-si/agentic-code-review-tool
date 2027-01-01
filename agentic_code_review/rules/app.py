@@ -430,15 +430,28 @@ def debug_on(path, text, lines):
 def weak_hash(path, text, lines):
     """Go: md5.New(), md5.Sum(...), sha1.New(), sha1.Sum(...). Tests hash fixtures and are skipped; a cache key or an
     ETag built with md5 is reported like Python's, since the rule cannot tell it from a signature."""
-    pat = re.compile(r"hashlib\.(md5|sha1)\(|createHash\(\s*['\"](md5|sha1)['\"]|\b(md5|sha1)\.(New|Sum)\(")   # acr:ignore[ACR-APP-007]
+    if path.endswith((".py", ".pyi")):
+        yield from _weak_python_hash(path, text, lines)
+        return
     if path.endswith(".go") and _is_test(path):
         return
+    pat = re.compile(r"createHash\(\s*['\"](md5|sha1)['\"]|\b(md5|sha1)\.(New|Sum)\(")   # acr:ignore[ACR-APP-007]
+    yield from _code_matches(weak_hash.info, path, text, lines, pat)
+
+
+WEAK_HASH_NAME = re.compile(r"""\(\s*(?:name\s*=\s*)?["'](?:md5|sha-?1)["']""", re.I)
+
+
+def _weak_python_hash(path, text, lines):
+    """hashlib.md5(...), the same by the name the file imported it under, and hashlib.new("md5", ...)."""
+    calls = [m.start() for m in _calls_to(text, "hashlib", ("md5", "sha1"))]
+    calls += [m.start() for m in _calls_to(text, "hashlib", ("new",)) if WEAK_HASH_NAME.match(text, m.end() - 1)]
+    strings = _python_strings(text) if calls else []
     # Python's own way to say a digest is a cache key or a checksum, not security: hashlib.md5(data, usedforsecurity=False)
-    starts = [_line(text, m.start()) for m in re.finditer(r"hashlib\.(?:md5|sha1)(?=\()", text)
-              if not re.search(r"\busedforsecurity\s*=\s*False\b", _bracketed(text, m.end(), "("))]
-    for f in _code_matches(weak_hash.info, path, text, lines, pat):
-        if "hashlib." not in lines[f.line - 1] or f.line in starts:
-            yield f
+    used = [pos for pos in sorted(calls) if not _within(strings, pos)
+            and not re.search(r"\busedforsecurity\s*=\s*False\b", _bracketed(text, pos, "("))]
+    first = {_line(text, pos): pos for pos in reversed(used)}                       # one finding for a line
+    yield from _report_spans(weak_hash.info, path, text, lines, sorted(first.values()), "")
 
 
 @rule("ACR-APP-008", "JWT accepted without verifying its signature or expiry", Severity.CRITICAL, "app-security", PY + JS + GO,

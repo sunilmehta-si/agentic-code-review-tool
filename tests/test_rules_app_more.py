@@ -301,6 +301,15 @@ class HashDeclaredNotForSecurity(unittest.TestCase):
         self.assertEqual(self.found("a = hashlib.sha1(x)\nb = hashlib.md5(y, usedforsecurity=False)\n"), [1])
         self.assertEqual(self.found("a = hashlib.md5(x); b = other(y, usedforsecurity=False)\n"), [1])
 
+    def test_a_hash_by_its_name_in_a_string_or_by_an_imported_name(self):
+        for src in ('import hashlib\nsig = hashlib.new("md5", pw)\n', "import hashlib\nsig = hashlib.new(name='SHA1')\n", "from hashlib import md5\nsig = md5(pw)\n",
+                    "from hashlib import sha256, sha1 as digest\nsig = digest(pw)\n", "import hashlib as h\nsig = h.md5(pw)\n", 'from hashlib import new\nsig = new("md5")\n'):
+            self.assertEqual(self.found(src), [2], src)
+        for src in ('import hashlib\nsig = hashlib.new("sha256", pw)\n', 'import hashlib\nsig = hashlib.new("md5", pw, usedforsecurity=False)\n', "import hashlib\nsig = hashlib.new(algorithm)\n",
+                    "from hashlib import sha256\nsig = sha256(pw)\n", "def md5(path):\n    return read(path)\nsum_ = md5(p)\n", "from hashlib import md5\n\nDOC = 'md5(x)'\n",
+                    "from hashlib import md5\nkey = md5(x, usedforsecurity=False)\n"):
+            self.assertEqual(self.found(src), [], src)
+
 
 class BracketsInsideStrings(unittest.TestCase):
     def found(self, src, rule_id, path="job.py", kind="lang:python"):
