@@ -75,7 +75,7 @@ ABOUT_A_SECRET = re.compile(r"(?i)(namespace|unit|weight|seconds|resource|(passw
 # Any other `name: value` or `name=value` (a YAML key, a properties file, a command-line option). In code the same shape
 # holds a variable, a type or a call, so only a value that looks like a credential is masked: see _credential_like.
 UNQUOTED = re.compile(r"""(?im)(?<![\w.-])([a-z0-9_.-]{0,80}(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
-                      r"""[a-z0-9_.-]{0,80})(["']?[ \t]*[:=][ \t]*)([^\s'"`,;(){}\[\]\\]{8,})(?=$|[\s,;)\]}\\])""")
+                      r"""[a-z0-9_.-]{0,80})(["']?[ \t]*[:=][ \t]*)([^\s'"`,;(){}\[\]\\]{8,})(?=$|[\s,;)\]}\\"'])""")
 # An option and its value as two words, or as two items of a list: --password VALUE, ["--token", "VALUE"], what
 # ACR-MCP-002 reports among a server's arguments.
 OPTION_VALUE = re.compile(r"""(?i)(?<![\w-])(--?[\w-]{0,40}(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))"""
@@ -293,6 +293,8 @@ def redact(text: str) -> str:
     def _unquoted(m: re.Match) -> str:
         # `--ServerApp.token= --ip=0.0.0.0` sets an empty token: what follows the space is the next option
         next_option = m.group(2)[-1].isspace() and m.group(3).startswith("-")
+        # and ${TOKEN:+GPU_TARGET="$TOKEN"} sets another variable when there is a token
+        next_option = next_option or re.fullmatch(r"\+\w+=", m.group(3))
         return m.group(1) + m.group(2) + "[REDACTED]" if _credential_like(m.group(1), m.group(3)) and not next_option else m.group(0)
 
     def _option(m: re.Match) -> str:

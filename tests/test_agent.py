@@ -533,6 +533,16 @@ class UnquotedValuesTests(unittest.TestCase):
                      'echo "app:$APP_PW" | chpasswd', "useradd -m -s /bin/bash app", "--api-key API_KEY_2024", "--token /run/secrets/token1"):
             self.assertEqual(redact(line), line)
 
+    def test_a_value_that_ends_where_a_string_does_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ('curl -H "X-Api-Key: %s" https://api.example.com', "curl -H 'PRIVATE-TOKEN: %s' https://gitlab.example", 'dsn = "Server=db;Password=%s"',
+                     '"args": ["--token=%s"]', 'headers = ["X-Auth-Token: %s"]'):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('curl -H "X-Api-Key: $API_KEY1" https://api.example.com', 'scopes = ["token:read-org2", "secret:db-creds-v2"]', 'log("api_key: %s", key1)',
+                     'f"password={password1}"', 'env ${TOKEN:+GPU_TARGET="$TOKEN"} run', '"--token=${TOKEN_1}"', 'raise ValueError("password: required")', 'url = "https://a.example/?token="',
+                     '"--token-url=https://login.example.com/v2"', '"--max-tokens=4096000000"', '"--password-file=/run/secrets/db1"'):
+            self.assertEqual(redact(line), line)
+
     def test_the_password_of_a_mysql_command_is_masked(self):
         from agentic_code_review.agent.redact import redact
         for line in ("mysql -u root -p%s app < dump.sql", "  - mysqldump -h db -p'%s' app", "RUN mysql -uroot \\\n  -p\"%s\" -e 'select 1'",
