@@ -128,6 +128,20 @@ class AiImportDetectionTests(unittest.TestCase):
             self.assertNotIn("dockerfile", kinds(path, ""), path)
 
 
+class LongFileClassificationTests(unittest.TestCase):
+    """Every file of a pull request is classified, whatever is in it, up to 1 MB."""
+
+    def test_a_file_of_empty_lines_or_of_lists_that_never_close(self):
+        import time
+        for text in ("\n" * 100_000, "from a import (\n" * 30_000):
+            start = time.perf_counter()
+            self.assertNotIn("ai-code", kinds("a.py", text))
+            self.assertLess(time.perf_counter() - start, 5, text[:5])              # the first took 19 seconds
+        for text in ("\n\n  from openai import OpenAI\n", "from langchain import (  # noqa\n    hub,\n)\n", "from google import (\n    genai,\n)\n"):
+            self.assertIn("ai-code", kinds("a.py", text), text)
+        self.assertIn("ai-code", kinds("a.ts", "\n\n  import 'openai'\n"))
+
+
 class StagedModeTests(unittest.TestCase):
     def test_only_staged_content_is_reviewed(self):
         import subprocess
