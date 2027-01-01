@@ -409,6 +409,25 @@ class ContextLineTests(unittest.TestCase):
         self.assertEqual([(f.path, f.line) for f in review(root, use_scanners=False).findings], [("new.py", 2)])
 
 
+class NoCommitYetTests(unittest.TestCase):
+    def test_every_file_of_a_new_repository_is_new(self):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from agentic_code_review.agent.run import build_request
+        from agentic_code_review.engine import review
+        root = Path(tempfile.mkdtemp(prefix="acr-test-"))
+        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+        (root / "a.py").write_text("x = 1\nos.system(cmd)\n")
+        (root / "b.py").write_text("os.popen(cmd)\n")
+        subprocess.run(["git", "-C", str(root), "add", "a.py"], check=True)
+        result = review(root, use_scanners=False)
+        self.assertEqual([(f.path, f.line) for f in result.findings], [("a.py", 2), ("b.py", 1)])
+        for line in ("+os.system(cmd)", "+os.popen(cmd)"):
+            self.assertIn(line, build_request(result, root))
+
+
 class NotAGitRepositoryTests(unittest.TestCase):
     """A source export or an unpacked release has no .git; `--all` reviews it, and the other modes say why they cannot."""
 

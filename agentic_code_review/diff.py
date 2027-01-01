@@ -159,12 +159,18 @@ def changed_files(root: Path, base: str | None, head: str | None, staged: bool =
     return _changed_files(root, base, head, staged)
 
 
+def _last_commit(root: Path) -> str:
+    """HEAD, or the empty tree in a repository without a commit yet, where git knows no HEAD and every file is new."""
+    born = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "HEAD"], capture_output=True).returncode == 0
+    return "HEAD" if born else _git(root, "hash-object", "-t", "tree", os.devnull).strip()
+
+
 def _changed_files(root: Path, base: str | None, head: str | None, staged: bool) -> dict[str, ChangedFile]:
     if staged:
         return parse_unified_diff(_git(root, *LINES, "--cached"))
     if base:
         return parse_unified_diff(_range_diff(root, base, head, LINES))
-    files = parse_unified_diff(_git(root, *LINES, "HEAD"))
+    files = parse_unified_diff(_git(root, *LINES, _last_commit(root)))
     # Untracked files count as fully added in workspace mode.
     for path in _untracked(root):
         p = root / path
@@ -231,7 +237,7 @@ def unified_text(root: Path, base: str | None, head: str | None, staged: bool = 
         return _git(root, *DIFF, "--cached", "-U3")
     if base:
         return _range_diff(root, base, head, (*DIFF, "-U3"))
-    text = _git(root, *DIFF, "-U3", "HEAD")
+    text = _git(root, *DIFF, "-U3", _last_commit(root))
     for path in _untracked(root):
         p = root / path
         try:
