@@ -599,6 +599,17 @@ class UnquotedValuesTests(unittest.TestCase):
                       "- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: {name: db, key: password}\n"):
             self.assertEqual(redact(entry), entry)
 
+    def test_a_token_scheme_a_triple_quoted_string_and_cdata_are_masked(self):
+        from agentic_code_review.agent.redact import redact
+        long = self.VALUE * 3
+        for line in ('curl -H "Authorization: token %s" https://api.github.example/user', "headers = {'Authorization': 'Token %s'}", "Authorization: ApiKey %s"):
+            self.assertEqual(redact(line % long), line % "[REDACTED]")
+        for line in ('pass' + 'word = """%s"""', "API_TOK" + "EN: str = '''%s'''", "<password><![CDATA[%s]]></password>"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('headers = {"Authorization": f"token {github_token_for_ci}"}', 'Authorization: token $GITHUB_TOKEN_FOR_CI_RUNS', "Authorization: key-rotation-is-documented-here",
+                     'the authorization token internationalization-v2', 'password = """', 'token = """${API_TOKEN_1}"""', "<password><![CDATA[${DB_PASSWORD_1}]]></password>"):
+            self.assertEqual(redact(line), line)
+
     def test_a_password_in_xml_is_masked(self):
         from agentic_code_review.agent.redact import redact
         for line in ("+      <password>%s</password>", "<ns:apiKey>%s</ns:apiKey>", '<add key="DbPassword" value="%s" />', "<db.password>%s</db.password>",

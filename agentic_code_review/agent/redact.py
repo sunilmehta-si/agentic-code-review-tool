@@ -35,6 +35,9 @@ ESCAPED_QUOTES = re.compile(r"""(?i)((?:password|passwd|secret|token|api[_-]?key
 _SECRET_WORD = r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"
 PREFIXED = re.compile(r"""(?i)(""" + _SECRET_WORD + r"""[a-z0-9_.-]{0,80})(["']?\]?[ \t]{0,20}(?::[ \t]{0,20}[a-z][\w.\[\]| ]{0,40})?[:=][ \t]{0,20})"""
                       r"""(br|rb|fr|rf|[bfru])(["'])([^"'\s]{8,})(?=\4)""")
+# A value between three quotes, which the patterns above see as an empty string and what follows it.
+TRIPLE_QUOTED = re.compile(r"""(?i)(""" + _SECRET_WORD + r"""[a-z0-9_.-]{0,80})(["']?\]?[ \t]{0,20}(?::[ \t]{0,20}[a-z][\w.\[\]| ]{0,40})?[:=][ \t]{0,20})"""
+                           r"""(""\"|''')([^"'\s]{8,})(?=\3)""")
 # What a raw string is mostly for: a regular expression.
 REGEX = re.compile(r"\\[wdsbWDSB.]|\[[^\[\]]+\]|\{\d|\(\?|[\w.)][*+]|^\^|\$$")
 # A whole quoted value with a space or the other kind of quote in it, which the patterns above stop at. Under such a name
@@ -55,7 +58,8 @@ KEY_TEXT = re.compile(r"[A-Za-z0-9+/=]{16}")
 # ConfigMap), and the token or encoded user:password after Bearer or Basic (what ACR-MCP-002 reports in a header).
 # docker://alpine:3.20@sha256:... is an image's tag and digest.
 URL_PASSWORD = re.compile(r"""(://[^/\s:@'"]*:)([^/\s@'"]+)(?=@)(?!@sha\d+:)""")
-AUTH_SCHEME = re.compile(r"(?i)\b((?:bearer|basic)[ \t]+)([A-Za-z0-9._~+/=-]{16,})")
+# GitHub and others take "token" or "ApiKey" for the scheme: too common a word in a sentence to count outside the header.
+AUTH_SCHEME = re.compile(r"""(?i)(\b(?:bearer|basic)[ \t]+|\bauthorization["']?[ \t]{0,20}[:=][ \t]{0,20}["']?(?:token|api-?key)[ \t]{1,20})([A-Za-z0-9._~+/=-]{16,})""")
 # Put into the string by the program, not written in it: {password}, %s, %(pw)s.
 FORMAT_FIELD = re.compile(r"\{[^{}]*\}|%\(?\w*\)?[sd]")
 
@@ -104,7 +108,7 @@ VALUE_LINE = re.compile(r"(?i)([+ -]?[ \t]*" + _VALUE_FIELD)
 # name="password" value="..."/> of a Spring or Hibernate file, <entry key="password">...</entry> of Java's properties; and an
 # element of that name, <password>...</password>, as in Maven's settings.xml.
 XML_ATTRIBUTES = re.compile(r"""(?i)(\b(?:name|key)\s{0,20}=\s{0,20}["']([\w.:-]{1,100})["'](?:\s{1,80}value\s{0,20}=\s{0,20}["']|[ \t]{0,20}>))([^"'<>\s]+)(?=["'<])""")
-XML_ELEMENT = re.compile(r"(?i)(<([\w.:-]{0,80}" + _SECRET_WORD + r"[\w.:-]{0,80})>)([^<>\s]+)(?=</)")
+XML_ELEMENT = re.compile(r"(?i)(<([\w.:-]{0,80}" + _SECRET_WORD + r"[\w.:-]{0,80})>(?:<!\[CDATA\[)?)([^<>\s]+?)(?=(?:\]\]>)?</)")
 # Every value of a Kubernetes Secret, whatever its key is called: ACR-K8S-011 reports them all. The lines may be a diff's.
 DOCUMENT_START = re.compile(r"[+ -]?---(\s|$)|diff --git ")
 SECRET_KIND = re.compile(r"""[+ -]?kind:[ \t]*["']?Secret["']?[ \t]*(#.*)?\r?""")
@@ -246,6 +250,11 @@ def redact(text: str) -> str:
         plain = plain or name.lower().startswith(("tokeniz", "tokenis"))
         return m.group(0) if plain else "".join(m.groups()[:4]) + "[REDACTED]"
     text = PREFIXED.sub(_prefixed, text)
+
+    def _triple(m: re.Match) -> str:
+        plain = NOT_A_LITERAL.match(m.group(4)) or NOT_A_VALUE.fullmatch(m.group(4)) or not _credential_like(m.group(1), m.group(4))
+        return m.group(0) if plain else "".join(m.groups()[:3]) + "[REDACTED]"
+    text = TRIPLE_QUOTED.sub(_triple, text)
 
     def _whole(m: re.Match) -> str:
         quote, value = m.group(2)[0], m.group(2)[1:-1]
