@@ -92,6 +92,15 @@ class ComposeImagePin(unittest.TestCase):
         src = ("services:\n  a:\n    image: &app apache/airflow:3.1.0\n  b:\n    image: *app\n  c:\n    image: &db postgres\n")
         self.assertEqual(self.found(src), [(7, "Image 'postgres' can change between pulls.")])
 
+    def test_a_variable_s_default_is_the_image_when_nothing_sets_it(self):
+        for image in ("nginx:${TAG:-latest}", "nginx:${TAG-latest}", "${IMAGE:-nginx}", "'${IMAGE:-xprobe/xinference:latest}'",
+                      "${REGISTRY:-docker.io}/team/nginx:${TAG:-latest}", "${IMAGE:-nginx:${TAG:-latest}}", "${REGISTRY}/nginx:latest"):
+            src = f"services:\n  a:\n    image: {image}\n"
+            self.assertEqual(self.found(src), [(3, f"Image '{image.strip(chr(39))}' can change between pulls.")], image)
+        for image in ("nginx:${TAG:-1.29}", "nginx:${TAG}", "${IMAGE}", "${IMAGE:-nginx:1.29}", "${IMAGE:?set it}", "${REGISTRY:-docker.io}/nginx:1.29",
+                      "nginx:${TAG:-latest}@sha256:" + "a" * 64):
+            self.assertEqual(self.found(f"services:\n  a:\n    image: {image}\n"), [], image)
+
 
 class ComposeHostMount(unittest.TestCase):
     def found(self, body):

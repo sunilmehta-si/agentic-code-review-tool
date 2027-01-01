@@ -55,6 +55,17 @@ def _has_sibling(lines: list[str], line: int, key: str) -> bool:
     return False
 
 
+DEFAULT = re.compile(r"\$\{\w+:?-([^{}]*)\}")
+
+
+def _with_defaults(value: str) -> str:
+    """The value as it is when nothing sets its variables: nginx:${TAG:-latest} is nginx:latest. A default may hold
+    another variable with one of its own."""
+    for _ in range(3):
+        value = DEFAULT.sub(r"\1", value)
+    return value
+
+
 @rule("ACR-COMPOSE-003", "Compose image not pinned (latest or no tag)", Severity.MEDIUM, "container", COMPOSE,
       fix="Pin each image to a version tag, ideally with its digest (image: postgres:16.4@sha256:...).",
       references=[COMPOSE_REF])
@@ -63,8 +74,9 @@ def compose_image_pin(path, text, lines):
     pat = re.compile(r"""^\s*image\s*:\s*(?:&\S+\s+)?['"]?([^'"\s#]+)""")          # &name: a YAML anchor on the value
     for f in line_matches(info, path, lines, pat):
         ref = pat.match(lines[f.line - 1]).group(1)
-        name = ref.rsplit("/", 1)[-1]
-        if "@sha256:" in ref or "$" in ref or ref.startswith("*") or (":" in name and not name.endswith(":latest")):
+        image = _with_defaults(ref)
+        name = image.rsplit("/", 1)[-1]
+        if "@sha256:" in ref or ref.startswith("*") or not name.endswith(":latest") and (":" in name or "$" in image):
             continue
         if _has_sibling(lines, f.line, "build"):       # the name this service's own build is tagged with
             continue
