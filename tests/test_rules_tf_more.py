@@ -1,3 +1,4 @@
+import time
 import unittest
 
 from agentic_code_review.rules.base import run_rules
@@ -376,3 +377,19 @@ class PolicyStatements(unittest.TestCase):
         src = ('resource "aws_sqs_queue_policy" "x" {\n  policy = <<POLICY\n{\n  "Statement": [{\n    "Effect": "Allow",\n'
                '    "Principal": {\n      "AWS": "*"\n    },\n    "Action": "*"\n  }]\n}\nPOLICY\n}\n')
         self.assertEqual(found(src, "ACR-TF-009") + found(src, "ACR-TF-004"), [(7, ""), (9, "")])
+
+
+class LongFiles(unittest.TestCase):
+    """A pull request's file is read whatever is in it, up to 1 MB."""
+
+    def test_thousands_of_statements_and_lists_without_an_end(self):
+        group = 'resource "aws_security_group" "a" {\n'
+        for text in ('Action = "*"\n' * 20_000, "{ actions = [\n" * 20_000, '"Principal": "*",\n' * 20_000, group + "ingress = [\n" * 20_000,
+                     group + "egress {\n}\n" * 10_000 + "}\n"):
+            start = time.perf_counter()
+            run_rules("main.tf", text, TF)
+            self.assertLess(time.perf_counter() - start, 10, text[:50])            # took minutes
+
+    def test_a_file_that_ends_inside_a_statement(self):
+        for effect, lines in (("Allow", [3]), ("Deny", [])):
+            self.assertEqual(found(f'statement {{\n  effect = "{effect}"\n  actions = ["*"]\n', "ACR-TF-004"), [(n, "") for n in lines], effect)
