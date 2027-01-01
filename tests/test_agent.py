@@ -626,6 +626,13 @@ class AnswerChecksTests(unittest.TestCase):
         self.answer({"verdicts": ["x", {"id": 0, "verdict": "confirmed", "explanation": "e", "fix": ""}], "new_findings": None})
         self.assertEqual(self.result.findings[0].ai_verdict, "confirmed")
 
+    def test_a_line_or_an_id_written_as_text_is_read_and_a_number_too_long_is_not(self):
+        issue = {"path": "Dockerfile", "severity": "high", "category": "container", "title": "t", "explanation": "", "fix": ""}
+        self.assertEqual(self.answer({"verdicts": [{"id": "9" * 5000, "verdict": "false_positive"}, {"id": "0", "verdict": "confirmed"}]}),
+                         ["confirmed", None])
+        self.answer({"new_findings": [{**issue, "line": line} for line in ("2", " 3 ", True, "-1", "9" * 5000)]})
+        self.assertEqual([f.line for f in self.result.findings if f.tool == "agent"], [2, 3])
+
     def test_any_failure_of_the_ai_step_leaves_the_review(self):
         class Broken:
             def review(self, message, tools):
