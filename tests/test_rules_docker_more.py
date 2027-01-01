@@ -354,6 +354,28 @@ class AddRemoteUrl(unittest.TestCase):
         self.assertTrue(self.found("ADD --chown=app:app https://example.com/tool.tgz /opt/"))
         self.assertTrue(self.found("ADD --checksum= https://example.com/tool.tgz /opt/"))
 
+    def test_the_url_in_each_form_of_the_instruction(self):
+        found = lambda text: [f.line for f in run_rules("Dockerfile", f"FROM debian:13\n{text}\nUSER 1\n", DF) if f.rule_id == "ACR-DOCKER-004"]  # noqa: E731
+        url = "https://example.com/tool.tgz"
+        for text, line in ((f'ADD ["{url}", "/opt/"]', 2), (f"ADD --chown=app \\\n    {url} \\\n    /opt/", 3), (f'ADD "{url}" /opt/', 2), (f"ADD a.txt {url} /opt/", 2),
+                           (f"ONBUILD ADD {url} /opt/", 2)):
+            self.assertEqual(found(text), [line], text)
+        for text in (f"RUN cat > /f <<EOF\nADD {url} /opt/\nEOF", f"ADD --checksum=sha256:{'a' * 64} \\\n    {url} /opt/", f"ADD <<EOF /etc/motd\nsee {url} for help\nEOF",
+                     "ADD mirror/https://x /opt/", 'ADD ["a.txt", "/opt/"]'):
+            self.assertEqual(found(text), [], text)
+
+
+class CopyFromAnImage(unittest.TestCase):
+    def found(self, text):
+        return [f.line for f in run_rules("Dockerfile", text, DF) if f.rule_id == "ACR-DOCKER-011"]
+
+    def test_the_image_on_a_continuation_line(self):
+        self.assertEqual(self.found("FROM debian:13\nCOPY --link \\\n    --from=ghcr.io/astral-sh/uv \\\n    /uv /bin/\nONBUILD COPY --from=busybox /bin/sh /s\n"), [3, 5])
+
+    def test_a_stage_named_on_a_continuation_line_and_a_file_written_by_a_heredoc(self):
+        self.assertEqual(self.found("FROM golang:1.27 \\\n    AS build\nFROM debian:13\nCOPY --from=build /app /app\n"), [])
+        self.assertEqual(self.found("FROM debian:13\nRUN cat > Dockerfile.out <<EOF\nCOPY --from=busybox /bin/sh /s\nEOF\n"), [])
+
 
 class NonrootBaseImage(unittest.TestCase):
     def test_the_rule_runs_on_a_distroless_nonroot_image(self):

@@ -168,8 +168,15 @@ def curl_pipe(path, text, lines):
       fix="Use COPY for local files; for remote files, download with checksum verification in a RUN step.",
       references=[CIS])
 def add_url(path, text, lines):
-    # ADD --checksum=sha256:... fails the build when the download differs, which is the verification the fix asks for.
-    yield from line_matches(add_url.info, path, lines, re.compile(r"^\s*ADD\s+((?!--checksum=\S)--\S+\s+)*https?://", re.I))
+    for start, end, text in _instructions(lines):
+        m = re.match(r"(?:ONBUILD\s+)?ADD\s+(?P<flags>(?:--\S+\s+)*)(?P<paths>.*)", text, re.I)
+        # ADD --checksum=sha256:... fails the build when the download differs, which is the verification the fix asks for.
+        if not m or re.search(r"--checksum=\S", m.group("flags"), re.I) or HEREDOC.search(lines[start - 1]):      # a file written here
+            continue
+        # Any source, bare or in quotes, also in the JSON form, ADD ["https://...", "/opt/"]. The last path is the target.
+        sources = re.findall(r"[^\s\"',\[\]]+", m.group("paths"))[:-1]
+        if url := next((s for s in sources if re.match(r"https?://", s, re.I)), None):
+            yield make(add_url.info, path, next((i for i in range(start, end + 1) if url in lines[i - 1]), start))
 
 
 SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN(?!IZ)|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)
@@ -320,11 +327,13 @@ def ssh_in_image(path, text, lines):
       references=[CIS])
 def copy_from_pin(path, text, lines):
     info = copy_from_pin.info
-    stages = {m.group(1).lower() for l in lines for m in [re.match(r"^\s*FROM\s+(?:--platform=\S+\s+)?\S+\s+AS\s+(\S+)", l, re.I)] if m}
-    for i, line in enumerate(lines, start=1):
-        m = re.match(r"^\s*COPY\s+(?:--[\w-]+(?:=\S+)?\s+)*--from=(\S+)", line, re.I)
+    instructions = list(_instructions(lines))
+    stages = {m.group(1).lower() for *_, text in instructions if (m := re.match(r"FROM\s+(?:--\S+\s+)*\S+\s+AS\s+(\S+)", text, re.I))}
+    for start, end, text in instructions:
+        m = re.match(r"(?:ONBUILD\s+)?COPY\s+(?:--(?!from=)\S+\s+)*--from=(\S+)", text, re.I)
         if not m:
             continue
+        i = next((i for i in range(start, end + 1) if "--from=" in lines[i - 1].lower()), start)
         ref = m.group(1).strip("\"'")
         if ref.lower() in stages or ref.isdigit() or "@sha256:" in ref or "$" in ref:
             continue
