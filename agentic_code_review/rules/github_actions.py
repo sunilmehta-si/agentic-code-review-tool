@@ -23,6 +23,8 @@ UNTRUSTED = re.compile(r"\bgithub\.event\.(issue|pull_request|comment|review|rev
 # The base branch of a pull request is one of the repository's own branches, chosen from a list, not typed by the
 # author; KServe's workflows merge it in a run step, and that is not an injection.
 BASE_REF = re.compile(r"\bgithub\.event\.pull_request\.base\.(ref|sha)\b")
+# The event printed whole, or one object of it, with every title and body it holds.
+WHOLE_EVENT = re.compile(r"\btoJSON\(\s*github(?:\.event(?:\.(?:issue|pull_request|comment|review|discussion|head_commit|commits|workflow_run))?)?\s*\)", re.I)
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}")
 # What an expression uses without printing it: the arguments of a check, both sides of a comparison, what ! negates, and
 # the condition of `condition && value`.
@@ -50,9 +52,15 @@ def _printed(expression: str) -> str:
     return expression
 
 
+def _dotted(expression: str) -> str:
+    """The expression with each github.event['issue'] written as github.event.issue, which is the same field."""
+    return re.sub(r"(?<=[\w\])*])\[\s*'([\w-]+)'\s*\]", r".\1", expression)
+
+
 def _untrusted(text: str) -> bool:
     """Whether a ${{ }} in `text` prints something an outsider wrote."""
-    return any(UNTRUSTED.search(_printed(BASE_REF.sub("''", m.group(1)))) for m in EXPRESSION.finditer(text))
+    return any(UNTRUSTED.search(_printed(WHOLE_EVENT.sub("github.head_ref", BASE_REF.sub("''", _dotted(m.group(1))))))
+               for m in EXPRESSION.finditer(text))
 
 
 def _run_block_lines(lines: list[str]) -> set[int]:
@@ -123,6 +131,9 @@ def _starts_on(text: str, *events: str) -> bool:
 
 # A pull request's code, as a ref to check out.
 PR_CODE = r"github\.(event\.pull_request\.(head\.(sha|ref)|merge_commit_sha)|head_ref|event\.workflow_run\.head_(sha|branch))"
+# The same in a script: what fills the workspace, not a fetch or a diff, and not a new branch that only takes the name.
+PR_CHECKOUT = re.compile(r"(?:^|[;&|(]|\brun\s*:\s*['\"]?)\s*(?:(?:if|then|do|!|sudo)\s+)*(?:gh\s+pr\s+checkout\b"
+                         r"|git\s+(?:checkout|switch|merge|pull|reset)\s[^\n;&|]*?(?<!-[bBcC] )['\"]?\$\{\{\s*" + PR_CODE + ")")
 REF_INPUT = re.compile(r"^\s*(?:-\s+)?ref\s*:\s*['\"]?\$\{\{(.*?)\}\}")
 # Conditions that keep a fork's code out: the unprivileged event, or a head in this very repository.
 NO_FORK = re.compile(r"event_name\s*==\s*'pull_request'|full_name\s*==\s*github\.repository\b|github\.repository\s*==\s*[\w.]*full_name")
@@ -150,6 +161,8 @@ def prt_checkout(path, text, lines):
     info = prt_checkout.info
     found = [make(info, path, i) for i, line in enumerate(lines, start=1)
              if not line.lstrip().startswith("#") and not ignored(line, info.rule_id) and (pat.search(line) or _checks_out_pr(line))]
+    found += [make(info, path, start) for start, _, command in _commands(lines)
+              if PR_CHECKOUT.search(command) and not ignored(lines[start - 1], info.rule_id)]
     refs = {f.line for f in found if "repository" not in lines[f.line - 1].split(":", 1)[0]}
     # One checkout that names both the fork and its head is one finding, at the ref.
     yield from (f for f in found if f.line in refs or not refs & set(range(f.line - 4, f.line + 5)))
@@ -252,8 +265,8 @@ def _command_before(line: str, pos: int) -> tuple[str, str]:
 @rule("ACR-GHA-005", "Secret printed to the workflow log", Severity.HIGH, "ci-cd", GHA,
       fix="Never echo secrets. Pass them via env: to the single step that needs them.", references=[HARDENING])
 def secret_echo(path, text, lines):
-    pat = re.compile(r"\b(?:echo|printf|cat)\b[^\n]*\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)")
-    secret = re.compile(r"\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)")
+    secret = re.compile(r"\$\{\{\s*secrets(?:\.|\[\s*')(?!GITHUB_TOKEN\b)")
+    pat = re.compile(r"\b(?:echo|printf|cat)\b[^\n]*" + secret.pattern)
     for f in line_matches(secret_echo.info, path, lines, pat):
         line = lines[f.line - 1]
         # Only what echo, printf or cat is given is printed: in `echo deploying && curl -H "${{ secrets.X }}" ...` the
@@ -371,28 +384,14 @@ def all_secrets(path, text, lines):
       references=[HARDENING])
 def workflow_curl_pipe(path, text, lines):
     info = workflow_curl_pipe.info
-    run_lines = _run_block_lines(lines)
-    pat = REMOTE_SCRIPT
-    i = 1
-    while i <= len(lines):
-        line = lines[i - 1]
-        if i not in run_lines or line.lstrip().startswith("#"):
-            i += 1
-            continue
-        if pat.search(line):
-            yield make(info, path, i)
-            i += 1
-            continue
-        # A shell command continued with backslashes: curl -fsSL https://x/install.sh \ then | bash on the next line.
-        end, joined = i, line
-        while lines[end - 1].rstrip().endswith("\\") and end + 1 in run_lines and end < len(lines):
-            end += 1
-            joined = joined.rstrip()[:-1] + " " + lines[end - 1].strip()
-        if end > i and pat.search(joined) and not any(pat.search(lines[k - 1]) for k in range(i + 1, end + 1)):
-            f = make(info, path, i)
+    for start, end, command in _commands(lines):
+        alone = [i for i in range(start, end + 1) if REMOTE_SCRIPT.search(lines[i - 1]) and not lines[i - 1].lstrip().startswith("#")]
+        yield from (make(info, path, i) for i in alone)
+        # One command over several lines: curl -fsSL https://x/install.sh \ then | bash on the next line, or the | first.
+        if not alone and end > start and REMOTE_SCRIPT.search(command):
+            f = make(info, path, start)
             f.end_line = end
             yield f
-        i = end + 1 if end > i else i + 1
 
 
 @rule("ACR-GHA-013", "Container action not pinned to an image digest", Severity.MEDIUM, "ci-cd", GHA,

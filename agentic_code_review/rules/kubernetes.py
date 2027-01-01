@@ -295,9 +295,18 @@ def _load(text: str) -> list[dict] | None:
     Loader.add_constructor("tag:yaml.org,2002:seq", _construct_sequence)
     try:
         docs = [d for d in yaml.load_all(text, Loader) if isinstance(d, dict)]  # noqa: S506 (a SafeLoader)  acr:ignore[ACR-APP-004]
-        return [d for doc in docs for d in [doc, *(filter(_map, _seq(doc.get("items"))) if doc.get("kind") == "List" else ())]]
+        return [d for doc in docs for d in [doc, *_items(doc)]]
     except (yaml.YAMLError, ValueError, RecursionError):
         return None
+
+
+def _items(doc: dict) -> list[dict]:
+    """The objects a `kind: List` holds, or a list named after its kind (ClusterRoleList), whose items may leave it out."""
+    kind = str(doc.get("kind"))
+    items = [i for i in _seq(doc.get("items")) if _map(i)] if kind.endswith("List") else []
+    for item in items if kind != "List" else ():
+        item.setdefault("kind", kind.removesuffix("List"))
+    return items
 
 
 def _map(value) -> dict:
@@ -496,8 +505,13 @@ NOT_LITERAL = re.compile(r"\{\{|\$\{|<[a-z][\w .-]*>|(?<!ex)CHANGE|REPLACE|^ENC\
 ENCODED_PLACEHOLDER = re.compile(rb"\s*(<[^<>\n]+>|\$\{\w+\}|(change|replace)[ _-]?(me|this|with)[\w .-]*)\s*", re.I)
 
 
+# A value that is nothing but kustomize's $(DB_PASSWORD) or envsubst's $DB_PASSWORD. A password can start with a $ too,
+# and one with a small letter in it is taken for that.
+WHOLE_VARIABLE = re.compile(r"\s*\$(\(\w+\)|[A-Z_][A-Z0-9_]*)\s*")
+
+
 def _literal(value) -> bool:
-    return value not in (None, "") and not NOT_LITERAL.search(str(value))
+    return value not in (None, "") and not NOT_LITERAL.search(str(value)) and not WHOLE_VARIABLE.fullmatch(str(value))
 
 
 def _encoded_placeholder(value) -> bool:
@@ -589,7 +603,8 @@ def allow_all_ingress(path, text, lines):
     info = allow_all_ingress.info
     for doc in _docs(text, {"NetworkPolicy"}):
         spec = _map(doc.get("spec"))
-        empty = [r for r in _seq(spec.get("ingress")) if r == {} or r is None]
+        # An empty from: is no from: at all, which is everyone; a rule that lists ports is about those ports.
+        empty = [r for r in _seq(spec.get("ingress")) if r is None or isinstance(r, dict) and not r.get("from") and not r.get("ports")]
         if empty:
             yield make(info, path, _at_item(spec, "ingress", empty[0]),
                        f"NetworkPolicy '{_map(doc.get('metadata')).get('name', '')}' admits traffic from every pod and namespace.")

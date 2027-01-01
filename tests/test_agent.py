@@ -288,6 +288,17 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(sent[0]["category"], "app-security")
         self.assertIn("argument list", sent[0]["rule_fix"])
 
+    def test_a_credential_quoted_in_a_scanners_message_is_masked(self):
+        from agentic_code_review.agent.run import build_request
+        from agentic_code_review.engine import ReviewResult
+        from agentic_code_review.models import Finding, Severity
+        value = "Sup3rS3cret" + "Pw99"
+        found = Finding("semgrep:hardcoded", f'connect(pass{""}word="{value}") uses a literal', Severity.HIGH, "a.py", 1, "semgrep",
+                        detail=f"Value of DB_PASS{''}WORD={value}", fix="Use a secret.")
+        request = build_request(ReviewResult([found], {}, {}), git_repo({"a.py": "x\n"}), full=True)
+        self.assertNotIn(value, request)
+        self.assertEqual(request.count("[REDACTED]"), 2)
+
     def test_a_byte_that_is_not_utf_8_does_not_keep_the_request_from_being_sent(self):
         from agentic_code_review.agent.run import build_request
         root = git_repo({"app.py": "x = 1\n"})
@@ -453,6 +464,14 @@ class RedactedValuesTests(unittest.TestCase):
         for line in ('{"pass' + 'word": "${DB_PASSWORD}"}', 'tok' + 'en = "<your-token>"', '"sec' + 'ret": "changeme"'):
             self.assertEqual(redact(line), line)  # a reference or a placeholder tells the reviewer there is no secret here
 
+    def test_values_whose_quotes_are_escaped(self):
+        from agentic_code_review.agent.redact import redact
+        value = "Gr3atest" + "#Pass99"
+        for line in (r'"source": ["pass' + r'word = \"%s\"\n",', r'config: "{\"api_' + r'key\":\"%s\", \"a\": 1}"',
+                     r'"cfg[\"tok' + r'en\"] = \"%s\"\n"', r"echo '{\"client_sec" + r"ret\": \"%s\"}'"):
+            self.assertEqual(redact(line % value), line % "[REDACTED]")
+        for line in (r'"pass' + r'word = \"${DB_PASSWORD}\"\n"', r'"tok' + r'en = \"<your-token>\"\n"', r'"print(\"pass' + r'word:\", x)\n"'):
+            self.assertEqual(redact(line), line)
 
     def test_a_name_that_repeats_its_word_takes_no_time_to_speak_of(self):
         from agentic_code_review.agent.redact import redact
@@ -478,6 +497,48 @@ class UnquotedValuesTests(unittest.TestCase):
             self.assertEqual(out, line % "[REDACTED]", line)                     # and nothing else on the line changes
         self.assertEqual(redact("+      - POSTGRES_PASS" + "WORD=postgres"), "+      - POSTGRES_PASS" + "WORD=[REDACTED]")
         self.assertEqual(redact("docker run -e (API_K" + "EY=%s), then" % self.VALUE), "docker run -e (API_K" + "EY=[REDACTED]), then")
+
+    def test_the_value_that_follows_an_option_or_sets_an_account_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ('"args": ["-y", "pkg@1.0.0", "--api-key", "%s"]', '+  "--token",\n+  "%s"\n', "- --db-password\n- %s\n", "mytool --password %s -v",
+                     "mytool --client-secret '%s'", 'RUN echo "root:%s" | chpasswd', "RUN echo app:%s | sudo chpasswd",
+                     "RUN useradd -m -p '%s' app", "RUN usermod --password=%s app"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('"args": ["--token", "${GITHUB_TOKEN}", "--api-key", "$API_KEY"]', "tool --token --output=report-2.json", "Pass --token authentication on",
+                     "docker login --username ci --password-stdin registry-2.example.com", "tool --password $PW1 -v", "mkdir -p /srv/app2",
+                     'echo "app:$APP_PW" | chpasswd', "useradd -m -s /bin/bash app", "--api-key API_KEY_2024", "--token /run/secrets/token1"):
+            self.assertEqual(redact(line), line)
+
+    def test_the_value_beside_a_name_field_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for entry in ("+        - name: DB_PASSWORD\n+          value: %s\n", "- name: API_KEY\n  value: \"%s\"\n",
+                      "- name: DB_PASSWORD\r\n  value: '%s'\r\n", '{"name": "API_TOKEN", "value": "%s"}', "- {name: API_TOKEN, value: %s}",
+                      'env {\n  name  = "DB_PASSWORD"\n  value = "%s"\n}'):
+            self.assertEqual(redact(entry % self.VALUE), entry % "[REDACTED]", entry)
+        changed = "   - name: DB_PASSWORD\n-    value: %s\n+    value: %s\n"
+        self.assertEqual(redact(changed % (self.VALUE, "N3w" + self.VALUE)), changed % ("[REDACTED]", "[REDACTED]"))
+        for entry in ("- name: DB_PASSWORD_FILE\n  value: /run/secrets/db\n", "- name: LOG_LEVEL\n  value: debug-verbose1\n",
+                      "- name: DB_PASSWORD\n  value: ${DB_PASSWORD}\n", "- name: MAX_TOKENS\n  value: \"4096\"\n",
+                      "- name: DB_PASSWORD\n  value: {{ .Values.password }}\n", "- name: DB_PASSWORD\n  value: \"\"\n",
+                      "- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: {name: db, key: password}\n"):
+            self.assertEqual(redact(entry), entry)
+
+    def test_every_value_of_a_kubernetes_secret_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        manifest = ("apiVersion: v1\nkind: Secret\nmetadata:\n  name: app-db\nstringData:\n  dsn: %s\n  config.ini: |\n    [db]\n    pw %s\n"
+                    "  url: ${DB_URL}\ndata:\n  license.lic: %s\ntype: Opaque\n")
+        want = manifest.replace("    [db]\n    pw %s", "    [REDACTED]\n    [REDACTED]").replace("%s", "[REDACTED]")
+        text = manifest % ((self.VALUE,) * 3)
+        config = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: Secret\ndata:\n  mode: strict2\n"
+        self.assertEqual(redact(text), want)
+        self.assertEqual(redact(config + "---\n" + text + "---\n" + config), config + "---\n" + want + "---\n" + config)
+        def diff(body):
+            return "--- /dev/null\n+++ b/s.yaml\n@@ -0,0 +1,13 @@\n" + "".join(f"+{line}\n" for line in body.splitlines()) + "--- a/app.py\n"
+        self.assertEqual(redact(diff(text)), diff(want))
+        import time
+        started = time.perf_counter()
+        redact("kind: Secret\ndata:\n  a: b" + " " * 60_000 + "x\n")             # a line a change can bring: 17 s once
+        self.assertLess(time.perf_counter() - started, 2)
 
     def test_settings_references_and_code_are_left_to_read(self):
         from agentic_code_review.agent.redact import redact

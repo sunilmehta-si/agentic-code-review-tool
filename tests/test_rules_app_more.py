@@ -52,6 +52,66 @@ class JavaScriptExec(unittest.TestCase):
         self.assertEqual(ids("a.py", "exec('x = ' + src)\n", {"app", "lang:python"}), ["ACR-APP-003"])
 
 
+class GoContextArguments(unittest.TestCase):
+    def found(self, body):
+        src = f"package a\n\nfunc f() {{\n{body}\n}}\n"
+        return [(f.rule_id, f.line) for f in run_rules("svc/a.go", src, {"app", "lang:go"}) if f.rule_id in ("ACR-APP-001", "ACR-APP-002")]
+
+    def test_a_statement_after_any_context(self):
+        for ctx in ("ctx", "context.Background()", "r.Context()", "c.Request.Context()", "s.ctx"):
+            for body in (f'db.QueryContext({ctx}, "SELECT * FROM t WHERE id = "+id)', f'conn.Exec({ctx}, fmt.Sprintf("DROP TABLE %s", t))',
+                         f'tx.QueryRow({ctx},\n\tfmt.Sprintf("SELECT %s FROM t", c))'):
+                self.assertEqual(self.found(body), [("ACR-APP-001", 4)], body)
+            self.assertEqual(self.found(f'db.QueryContext({ctx}, "SELECT * FROM t WHERE id = $1", a+b)'), [])
+
+    def test_a_statement_written_as_several_literals(self):
+        for body in ('db.Exec("CREATE TABLE t (" +\n\t"id int)")', 'db.QueryRow("SELECT a " + "FROM t WHERE id = $1", id)',
+                     "db.Query(`SELECT a ` +\n\t`FROM t`)", 'db.Query("SELECT a FROM t WHERE id = $1", a+b)'):
+            self.assertEqual(self.found(body), [], body)
+        for body in ('db.Exec("DROP TABLE " + name)', 'db.Query("SELECT a " +\n\t"FROM t WHERE id = " + id)', "db.Query(`SELECT a FROM t WHERE id = ` + id)"):
+            self.assertEqual(self.found(body), [("ACR-APP-001", 4)], body)
+
+    def test_a_shell_after_any_context(self):
+        for ctx in ("ctx", "context.Background()", "r.Context()", "s.ctx"):
+            self.assertEqual(self.found(f'exec.CommandContext({ctx}, "bash", "-c", script)'), [("ACR-APP-002", 4)], ctx)
+            self.assertEqual(self.found(f'exec.CommandContext({ctx}, "bash", "-c", "ls /tmp")'), [], ctx)
+            self.assertEqual(self.found(f'exec.CommandContext({ctx}, name, "-c", script)'), [], ctx)
+        self.assertEqual(self.found('exec.Command(\n\t"sh", "-c",\n\tfmt.Sprintf("rm -rf %s", dir))'), [("ACR-APP-002", 4)])
+
+
+class BlockComments(unittest.TestCase):
+    def found(self, path, src):
+        return [f.line for f in run_rules(path, src, kinds(path, src)) if f.rule_id != "ACR-INTERNAL"]
+
+    def test_code_shown_in_a_comment_runs_nothing(self):
+        self.assertEqual(self.found("a.js", "/**\n * Never call eval(body) here.\n * @example\n * exec(`ls ${dir}`)\n */\nexport const a = 1\n"), [])
+        self.assertEqual(self.found("a.go", 'package a\n\n/*\nUse tls.Config{InsecureSkipVerify: true} in tests:\n  db.Query("SELECT " + x)\n*/\nvar a = 1\n'), [])
+        wrapped = ("import OpenAI from 'openai';\n\n/**\n * const r = await client.chat.completions.create({\n *   model: 'gpt-4o',\n * });\n */\n"
+                   "export function wrap(client: OpenAI) {}\n")
+        self.assertEqual(self.found("wrap.ts", wrapped), [])
+
+    def test_code_after_or_between_comments_is_read(self):
+        self.assertEqual(self.found("a.js", "/* eslint-disable */\neval(body)\n/* a\n b */\neval(body)\n"), [2, 5])
+        self.assertEqual(self.found("a.js", "/* now */ eval(body)\n/* a\n */ eval(body)\n"), [1, 3])
+        self.assertEqual(self.found("a.js", "/* never closed\neval(body)\n"), [2])
+
+
+class JavaScriptExecOverLines(unittest.TestCase):
+    def found(self, src):
+        return [(f.line, f.end_line) for f in run_rules("build.js", src, {"app", "lang:javascript"}) if f.rule_id == "ACR-APP-002"]
+
+    def test_the_command_on_a_line_below_the_call(self):
+        self.assertEqual(self.found("execSync(\n  `git clone ${url} ${dir}`,\n  { stdio: 'inherit' },\n);\n"), [(1, 2)])
+        self.assertEqual(self.found("child_process.exec(\n  'git clone ' + url,\n  done,\n);\n"), [(1, 2)])
+        self.assertEqual(self.found("exec(`\n  cd ${dir}\n  make\n`);\n"), [(1, 2)])
+        self.assertEqual(self.found("exec(`ls ${dir}`);\n"), [(1, None)])
+
+    def test_a_command_with_no_value_in_it(self):
+        for src in ("execSync(\n  `git status`,\n  { cwd: `${root}/x` },\n);\n", "execSync(\n  'make',\n  { env: a + b },\n);\n",
+                    "// execSync(\n//  `ls ${dir}`)\n", "pattern.exec(\n  `${a}`)\n"):
+            self.assertEqual(self.found(src), [], src)
+
+
 class Deserialisation(unittest.TestCase):
     def lines(self, src):
         return [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-004"]
@@ -130,6 +190,37 @@ class SqlInAStringWithQuotes(unittest.TestCase):
                           ("a.go", 'package a\n\nfunc f() { db.Query(fmt.Sprintf("SELECT count(*) FROM %s", t)) }\n')):
             self.assertIn("ACR-APP-001", ids(name, src, kinds(name, src)), src)
 
+    def test_a_row_of_question_marks_is_the_parameterised_form(self):
+        safe = ("db.execute(f'SELECT * FROM t WHERE id IN ({placeholders})', ids)\n", 'db.execute(\n    "SELECT a "\n    f"FROM t WHERE id IN ({id_placeholders})",\n    ids)\n',
+                "db.execute(f\"DELETE FROM t WHERE id IN ({','.join('?' * len(ids))})\", ids)\n", "db.execute(f\"DELETE FROM t WHERE id IN ({', '.join(['%s'] * n)})\", ids)\n",
+                "db.execute(f\"DELETE FROM t WHERE id IN ({','.join('?' for _ in ids)})\", ids)\n")
+        built = ("db.execute(f'SELECT * FROM {table} WHERE id IN ({placeholders})', ids)\n", "db.execute(f\"DELETE FROM t WHERE id IN ({','.join(ids)})\")\n",
+                 "db.execute(f'SELECT * FROM t WHERE id IN ({placeholders})' + order, ids)\n", "db.execute(f'SELECT * FROM t WHERE {placeholders_or_all}')\n")
+        for src in safe:
+            self.assertEqual(self.found("store.py", src), [], src)
+        for src in built:
+            self.assertEqual(len(self.found("store.py", src)), 1, src)
+        go = "package a\n\nfunc f() {{ db.Query({}, args...) }}\n"
+        for call, want in (("`SELECT a FROM t WHERE id IN (`+placeholders+`)`", 0), ('fmt.Sprintf("SELECT a FROM t WHERE id IN (%s)", placeholders)', 0),
+                           ("`SELECT a FROM `+table+` WHERE id IN (`+placeholders+`)`", 1), ('fmt.Sprintf("SELECT a FROM %s WHERE id IN (%s)", t, placeholders)', 1)):
+            self.assertEqual(ids("a.go", go.format(call), {"app", "lang:go"}).count("ACR-APP-001"), want, call)
+
+    def test_a_data_frame_or_a_command_line_is_not_sql(self):
+        for name, src in (("a.py", 'df.query(f"price > {low} and region == \'{region}\'")\n'),
+                          ("a.py", 'frame.query(f"{column} in @names")\n'),
+                          ("a.py", 'df.query("score >= %s" % cutoff)\n'),
+                          ("a.py", 'result = cmd.execute(\n    f"kubectl get pods -n {ns} "\n    f"--limit={n} -o json"\n)\n'),
+                          ("a.py", 'cmd.execute(f"{runtime} --version", check=False)\n'), ("a.py", 'cmd.execute(f"{kubectl} create ns {ns}")\n'),
+                          ("a.js", "request.get(url).query(`appNamespace=${ns}`)\n")):
+            self.assertNotIn("ACR-APP-001", ids(name, src, kinds(name, src)), src)
+
+    def test_a_statement_of_any_kind_is_still_sql(self):
+        for name, src in (("a.py", 'cur.execute(f"PRAGMA table_info({t})")\n'), ("a.py", 'cur.execute(f"-- totals\\n  show columns from {t}")\n'),
+                          ("a.py", 'cur.execute(f"{cte} SELECT 1")\n'), ("a.py", 'cur.execute(f"{base} {condition}")\n'),
+                          ("a.py", 'cur.execute(f"""\n    ALTER TABLE {t} ADD c int\n""")\n'), ("a.py", 'client.query(f"{q} limit {n}")\n'),
+                          ("a.py", 'duck.query(f"(select * from {t})")\n'), ("a.js", 'knex.raw("lower(" + column + ")")\n')):
+            self.assertIn("ACR-APP-001", ids(name, src, kinds(name, src)), src)
+
     def test_a_value_joined_to_sql_that_holds_a_quote_is_reported(self):
         # the textbook case: the statement's own ' closed the string for the rule, and nothing after it looked like a join
         for src in ("""cur.execute("SELECT * FROM users WHERE name = '" + name + "'")\n""",
@@ -144,6 +235,17 @@ class SqlInAStringWithQuotes(unittest.TestCase):
         self.assertEqual(self.found("store.py", 'cur.execute(\n    f"SELECT * FROM users WHERE id = {uid}"\n)\n'), [(1, 2)])
         self.assertEqual(self.found("store.py", 'cur.execute("""\n    SELECT * FROM users\n    WHERE id = %s\n""" % uid)\n'), [(1, 4)])
         self.assertEqual(self.found("store.py", 'cur.execute(\n    "SELECT * FROM users "\n    "WHERE id = " + uid\n)\n'), [(1, 3)])
+
+    def test_a_template_literal_however_it_is_written(self):
+        for src, at in (("db.query(`SELECT * FROM users WHERE id = ${id}`)\n", (1, None)),
+                        ("await db.query(\n  `SELECT * FROM users WHERE id = ${id}`,\n)\n", (1, 2)),
+                        ("await db.query(`\n  SELECT *\n  FROM users\n  WHERE name = '${name}'\n`)\n", (1, 4)),
+                        ("const rows = await pool.query<User[]>(`SELECT * FROM users WHERE id = ${id}`)\n", (1, None)),
+                        ("await conn.execute(`DELETE FROM users WHERE id = ${id}`)\n", (1, None))):
+            self.assertEqual(self.found("store.js", src), [at], src)
+        for src in ("await db.query(`\n  SELECT *\n  FROM users\n  WHERE id = $1\n`, [id])\nconst s = `${id}`\n",
+                    "await db.query(\n  // `SELECT ${x}`\n  sql, [id])\n", "client.query(`\n  up{job=\"${job}\"}\n`)\n"):
+            self.assertEqual(self.found("store.js", src), [], src)
 
     def test_a_percent_or_a_quote_inside_the_statement_is_not_formatting(self):
         for src in ("""cur.execute("SELECT * FROM users WHERE name LIKE '%admin%'")\n""",
@@ -274,6 +376,43 @@ class TlsVerification(unittest.TestCase):
             self.assertEqual(self.found(src), [1], src)
         for src in ("configuration.verify_ssl = True\n", "no_verify_ssl = False\n", "verify_signature = False\n"):
             self.assertEqual(self.found(src), [], src)
+
+    def test_the_standard_librarys_way_to_check_no_certificate(self):
+        for src in ("ctx.verify_mode = ssl.CERT_NONE\n", 'urllib3.PoolManager(cert_reqs="CERT_NONE")\n', "ssl.wrap_socket(s, cert_reqs=ssl.CERT_NONE)\n",
+                    "ctx.verify_mode = CERT_NONE\n"):
+            self.assertEqual(self.found(src), [1], src)
+        self.assertEqual(self.found("pool = urllib3.PoolManager(\n    cert_reqs=ssl.CERT_NONE,\n)\nconn.cert_reqs = 'CERT_NONE'\n"), [2, 4])
+        # a client that OpenAPI generates picks the value by its own setting, which is on unless somebody turns it off
+        for src in ("if cfg.verify_ssl:\n    cert_reqs = ssl.CERT_REQUIRED\nelse:\n    cert_reqs = ssl.CERT_NONE\n", "ctx.verify_mode = ssl.CERT_REQUIRED\n", "if ctx.verify_mode == ssl.CERT_NONE:\n    raise ValueError\n", '"""verify_mode = ssl.CERT_NONE"""\n'):
+            self.assertEqual(self.found(src), [], src)
+
+
+class CorsWildcard(unittest.TestCase):
+    def test_a_quoted_star_in_javascript(self):
+        for origin, loose in (("'*'", True), ('"*"', True), ("true", True), ("'https://app.example.com'", False), ("trueOrigin", False)):
+            for src in (f"app.use(cors({{ origin: {origin}, credentials: true }}));\n", f"cors({{\n  credentials: true,\n  origin: {origin}\n}})\n"):
+                self.assertEqual("ACR-APP-009" in ids("server.js", src, {"app", "lang:javascript"}), loose, src)
+        self.assertNotIn("ACR-APP-009", ids("server.js", "app.use(cors({ origin: '*' }));\n", {"app", "lang:javascript"}))
+
+
+class PathsJoinedFromTheRequest(unittest.TestCase):
+    def found(self, src, path="v.py", lang="python"):
+        return "ACR-APP-013" in ids(path, src + "\n", {"app", f"lang:{lang}"})
+
+    def test_a_name_joined_to_a_directory_is_still_the_requests(self):
+        for src in ('open(os.path.join(UPLOADS, request.args["name"]))', 'return send_file(os.path.join(app.root_path, "files", request.args.get("name")))',
+                    'os.remove(os.path.join(UPLOADS, request.form["name"]))'):
+            self.assertTrue(self.found(src), src)
+        for src in ("fs.readFile(path.join(dir, req.params.name), cb);", "res.sendFile(path.resolve(root, req.query.file));",
+                    "res.download(path.join(__dirname, 'files', req.params.name));"):
+            self.assertTrue(self.found(src, "r.js", "javascript"), src)
+
+    def test_a_name_that_is_cleaned_or_is_not_the_requests(self):
+        for src in ('open(os.path.join(UPLOADS, secure_filename(request.args["name"])))', 'open(os.path.join(UPLOADS, name)).read(request.args["n"])',
+                    'send_file(os.path.join(UPLOADS, name), download_name=request.args["as"])'):
+            self.assertFalse(self.found(src), src)
+        self.assertFalse(self.found("fs.readFile(path.join(dir, path.basename(req.params.name)), cb);", "r.js", "javascript"))
+        self.assertFalse(self.found("res.sendFile(path.join(dir, 'index.html'), req.query.o);", "r.js", "javascript"))
 
 
 class PredictableSecrets(unittest.TestCase):

@@ -64,6 +64,22 @@ class ExpressionsThatPrintUntrustedText(unittest.TestCase):
                            "(startsWith(github.ref, 'refs/') && github.head_ref) || 'main'"):
             self.assertEqual(len(self.found(expression)), 1, expression)
 
+    def test_a_field_named_in_brackets(self):
+        for expression in ("github.event.issue['title']", "github['event']['issue']['title']", "github['head_ref']",
+                           "github.event['pull_request'].head['ref']", "toJSON(github.event['comment']['body'])"):
+            self.assertEqual(len(self.found(expression)), 1, expression)
+        for expression in ("github.event.issue['number']", "github['event']['issue']['title'] == 'x'", "matrix.os['title']",
+                           "github.event['pull_request']['base']['ref']"):
+            self.assertEqual(self.found(expression), [], expression)
+
+    def test_the_whole_event_holds_the_text_too(self):
+        for expression in ("toJSON(github.event)", "toJson( github )", "toJSON(github.event.issue)", "toJSON(github.event.pull_request)",
+                           "toJSON(github['event'])"):
+            self.assertEqual(len(self.found(expression)), 1, expression)
+        for expression in ("toJSON(github.event.issue.number)", "toJSON(github.event.inputs)", "toJSON(github.repository)", "toJSON(matrix)",
+                           "contains(toJSON(github.event), 'x')", "toJSON(github.event) != '{}'"):
+            self.assertEqual(self.found(expression), [], expression)
+
     def test_a_comparison_or_a_check_prints_true_or_false(self):
         for expression in ("github.event.issue.title == 'x'", "'x' != github.event.issue.title", "github.head_ref == github.ref_name",
                            "contains(github.event.issue.title, 'x')", "startsWith(toJSON(github.event.comment.body), '/run')",
@@ -172,6 +188,10 @@ class MovingGitInstall(unittest.TestCase):
         self.assertEqual(self.lines(f"pip install --no-cache-dir \\\n  git+https://github.com/o/a@{self.SHA} \\\n  git+https://github.com/o/r@main\npytest"), [9])
         self.assertEqual(self.lines("cargo install \\\n  --git https://github.com/o/r \\\n  --locked"), [8])
         self.assertEqual(self.lines(f"pip install \\\n  git+https://github.com/o/r@{self.SHA}\necho git+https://github.com/o/r"), [])
+
+    def test_pip_named_after_its_python(self):
+        self.assertEqual(self.lines("pip3.12 install git+https://github.com/o/r@main"), [7])
+        self.assertEqual(self.lines(f"pip3.12 install git+https://github.com/o/r@{self.SHA}"), [])
 
     def test_cargos_rev_counts_wherever_it_is(self):
         for script in (f"cargo install --rev {self.SHA} --git https://github.com/o/r", f"cargo install --git https://github.com/o/r --rev={self.SHA}",
@@ -337,6 +357,28 @@ class PrivilegedCheckoutForms(unittest.TestCase):
         self.assertEqual([line for line, *_ in found(self.wf(with_), "ACR-GHA-001")], [10])
 
 
+class PrivilegedCheckoutInAScript(unittest.TestCase):
+    """The PR's code gets into the workspace through a command as well as through actions/checkout."""
+
+    def lines(self, command, on="issue_comment"):
+        return [line for line, *_ in found(f"on: [{on}]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n"
+                                           f"          set -e\n          {command}\n          npm ci\n", "ACR-GHA-001")]
+
+    def test_a_command_that_puts_the_pull_requests_code_in_the_workspace(self):
+        for command in ("gh pr checkout ${{ github.event.issue.number }}", "cd src && gh pr checkout \"$PR\"", "if ! gh pr checkout $PR; then exit 1; fi",
+                        "git checkout ${{ github.event.pull_request.head.sha }}", "git fetch origin && git checkout -q \"${{ github.head_ref }}\"",
+                        "git reset --hard ${{ github.event.workflow_run.head_sha }}", "git checkout -b work origin/${{ github.head_ref }}",
+                        "git merge ${{ github.event.pull_request.head.sha }}"):
+            self.assertEqual(self.lines(command), [8], command)
+        self.assertEqual(self.lines("gh pr checkout 12", "pull_request"), [])
+
+    def test_other_commands_and_other_refs(self):
+        for command in ("echo \"use gh pr checkout 12 to try it\"", "# gh pr checkout $PR", "gh pr diff $PR", "git checkout ${{ github.event.pull_request.base.sha }}",
+                        "git checkout -b ${{ github.head_ref }}", "git diff origin/main ${{ github.event.pull_request.head.sha }}", "git checkout main",
+                        "gh pr checkout $PR  # acr:ignore[ACR-GHA-001]"):
+            self.assertEqual(self.lines(command), [], command)
+
+
 class PrivilegedCheckoutOnACondition(unittest.TestCase):
     """ref: with the PR's code behind a condition or built by format() checks out the same code."""
 
@@ -415,12 +457,37 @@ class SecretPrinted(unittest.TestCase):
             self.assertIn("ACR-GHA-005", ids(".github/workflows/x.yml", self.wf(cmd), {"github-actions"}), cmd)
 
 
+class SecretNamedInBrackets(unittest.TestCase):
+    def found(self, cmd):
+        return [line for line, *_ in found(f"permissions: {{}}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: {cmd}\n",
+                                           "ACR-GHA-005")]
+
+    def test_a_secret_named_in_brackets_is_a_secret(self):
+        self.assertEqual(self.found("echo ${{ secrets['DEPLOY_KEY'] }}"), [7])
+        self.assertEqual(self.found("make && echo \"${{ secrets['KEY'] }}\" | tee key.txt"), [7])
+
+    def test_the_same_exceptions_hold(self):
+        for cmd in ("echo ${{ secrets['GITHUB_TOKEN'] }}", "echo ${{ secrets['KEY'] }} | base64 -d > key.pem",
+                    "echo start; ./deploy.sh ${{ secrets['KEY'] }}"):
+            self.assertEqual(self.found(cmd), [], cmd)
+
+
 class RemoteScriptOverLines(unittest.TestCase):
     def test_a_download_piped_to_a_shell_on_the_next_line_is_reported_once(self):
         wf = ("permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
               "          curl -fsSL https://get.example.com/install.sh \\\n            | bash -s -- --yes\n          make\n")
         found = [(f.rule_id, f.line, f.end_line) for f in run_rules(".github/workflows/x.yml", wf, {"github-actions"})]
         self.assertEqual(found, [("ACR-GHA-012", 8, 9)])
+
+    def test_a_pipe_at_the_end_of_the_line_goes_on_with_the_next(self):
+        wf = ("permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
+              "          curl -fsSL https://get.example.com/install.sh |\n            bash -s -- --yes\n          make\n")
+        found = [(f.rule_id, f.line, f.end_line) for f in run_rules(".github/workflows/x.yml", wf, {"github-actions"})]
+        self.assertEqual(found, [("ACR-GHA-012", 8, 9)])
+        for step in ("curl -fsSL https://x/list |\n            sort\n          bash build.sh", "curl -fsSL https://x/list ||\n            bash fallback.sh",
+                     "curl -fsSL https://x/a -o a\n          bash a"):
+            quiet = wf.replace("curl -fsSL https://get.example.com/install.sh |\n            bash -s -- --yes", step)
+            self.assertEqual(ids(".github/workflows/x.yml", quiet, {"github-actions"}), [], step)
 
     def test_a_download_saved_to_a_file_over_two_lines_is_quiet(self):
         wf = ("permissions: {}\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"

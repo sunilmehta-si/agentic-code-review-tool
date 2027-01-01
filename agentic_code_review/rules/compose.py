@@ -27,13 +27,14 @@ def compose_privileged(path, text, lines):
           "and a socket proxy with an allow-list if a tool truly needs the Docker API.",
       references=["https://docs.docker.com/engine/security/#docker-daemon-attack-surface"])
 def compose_host_mount(path, text, lines):
-    host = r"(/|(/var/run/docker\.sock|/run/docker\.sock|/run/containerd/containerd\.sock|/etc|/root|/home|/proc|/sys)/?)"
+    # The directory the socket is in brings the socket with it.
+    host = r"(/|(/var/run/docker\.sock|/run/docker\.sock|(/var)?/run|/run/containerd/containerd\.sock|/etc|/root|/home|/proc|/sys)/?)"
     # The source may be a variable's default: ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock.
     host = rf"""['"]?(\$\{{\w+:?-{host}\}}|{host})"""
     # source:target. A path alone is a place in the container (an anonymous volume, a tmpfs), not on the host.
     # The short form is an item of a block list or of a list on one line: volumes: [./data:/data, /:/host].
     pat = re.compile(rf"""^\s*-\s*{host}:|^\s*volumes\s*:\s*\[\s*([^\]#]*,\s*)?{host}:"""
-                     rf"""|^\s*(-\s+)?source\s*:\s*{host}['"]?\s*(#.*)?$""")
+                     rf"""|^\s*(-\s+)?source\s*:\s*{host}['"]?\s*(#.*)?$|^\s*-\s*\{{([^#]*,)?\s*source\s*:\s*{host}['"]?\s*[,}}]""")
     yield from line_matches(compose_host_mount.info, path, lines, pat)
 
 
@@ -108,6 +109,8 @@ def _published(item: str) -> tuple[str, range]:
 
 def _long_port(lines: list[str], i: int) -> list[str]:
     """The long syntax (target:, published:, host_ip: on lines of their own) at its target: line, as a short entry."""
+    if flow := re.match(r"^\s*-\s*\{(.*)\}\s*(#.*)?$", lines[i - 1]):                    # or {target: 6379, published: 6379}
+        return _short(dict(re.findall(r"(?:^|,)\s*(target|published|host_ip)\s*:\s*['\"]?([^\s'\",]+)", flow.group(1))))
     if not re.match(r"^\s*(-\s+)?target\s*:\s*['\"]?\d+['\"]?\s*(#.*)?$", lines[i - 1]):
         return []
     indent = [len(l) - len(l.lstrip(" -")) if l.strip() and not l.lstrip().startswith("#") else None for l in lines]
@@ -117,7 +120,11 @@ def _long_port(lines: list[str], i: int) -> list[str]:
     while end + 1 < len(lines) and indent[end + 1] in (None, indent[i - 1]) and not lines[end + 1].lstrip().startswith("-"):
         end += 1
     entry = dict(re.findall(r"^[\s-]*(target|published|host_ip)\s*:\s*['\"]?([^\s'\"#]+)", "\n".join(lines[start:end + 1]), re.M))
-    return [f"{entry.get('host_ip', '0.0.0.0')}:{entry['published']}:{entry['target']}"] if "published" in entry else []
+    return _short(entry)
+
+
+def _short(entry: dict[str, str]) -> list[str]:
+    return [f"{entry.get('host_ip', '0.0.0.0')}:{entry['published']}:{entry['target']}"] if {"published", "target"} <= entry.keys() else []
 
 
 @rule("ACR-COMPOSE-005", "Compose service adds a dangerous Linux capability", Severity.HIGH, "container", COMPOSE,

@@ -286,6 +286,18 @@ class DependabotCooldownRule(unittest.TestCase):
         self.assertIn("waits 3 days", found[0].detail)
         self.assertIn("waits 1 day;", self.findings(UPDATES + "    cooldown:\n      default-days: 1\n")[0].detail)
 
+    def test_a_cooldown_for_some_packages_leaves_the_rest_without_one(self):
+        some = UPDATES + "    cooldown:\n      default-days: 14\n      include:\n        - requests\n        - boto*\n"
+        found = self.findings(some)
+        self.assertEqual([f.line for f in found], [3])
+        self.assertIn("has a cooldown for requests, boto* only", found[0].detail)
+        # every package, or every one the update is allowed to touch
+        for more in ("        - '*'\n", "    allow:\n      - dependency-name: boto3\n      - dependency-name: requests\n"):
+            self.assertEqual(self.findings(some + more), [], more)
+        self.assertEqual(len(self.findings(some + "    allow:\n      - dependency-name: flask\n")), 1)
+        # what an entry leaves out by name is its own decision
+        self.assertEqual(self.findings(UPDATES + "    cooldown:\n      default-days: 14\n      exclude: [our-lib]\n"), [])
+
     def test_a_short_level_is_flagged_even_with_a_long_default(self):
         text = UPDATES + "    cooldown:\n      default-days: 14\n      semver-patch-days: 0\n"
         self.assertEqual(len(self.findings(text)), 1)

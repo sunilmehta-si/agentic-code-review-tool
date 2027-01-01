@@ -41,7 +41,9 @@ def _instructions(lines: list[str]):
                 if end is None:                  # no such line: a shift ($((1<<N))), not a heredoc
                     continue
                 body = [b.strip() for b in lines[i + 1:end]]
-                text = text.replace(m.group(0), "", 1) + " ; " + " ; ".join(b for b in body if b and not b.startswith("#"))
+                script = " ; ".join(b for b in body if b and not b.startswith("#"))
+                # a line that ends in a backslash or a pipe goes on with the next
+                text = text.replace(m.group(0), "", 1) + " ; " + re.sub(r"\\ ; |(?<=\|) ; ", " ", script)
                 i = end
         yield start + 1, i + 1, text
         i += 1
@@ -130,16 +132,20 @@ def root_user(path, text, lines):
 
 # A downloaded script run without being saved and checked first; shared with the workflow rule ACR-GHA-012:
 # - piped into a shell, also through sudo with options (sudo -E bash, sudo -H sh) or env VAR=x, each by its name or
-#   its full path (| /bin/bash, | /usr/bin/env bash);
+#   its full path (| /bin/bash, | /usr/bin/env bash), and after filters that pass the text on (| sed 's|a|b|' | bash);
 # - piped into an interpreter that reads its program from stdin (python3 -, bare perl), but not `| python -m json.tool`
 #   or `| python3 -c '...'`, which only read the download as data;
-# - a shell given the download as a file or a -c string: bash <(curl ...), sh -c "$(curl ...)".
+# - a shell given the download as a file or a -c string: bash <(curl ...), sh -c "$(curl ...)";
+# - read into the shell that is running: source <(curl ...), . <(curl ...), eval "$(curl ...)".
 BIN = r"(?:[\w./-]{0,80}/)?"      # bounded, so a long run of slashes is not scanned again from each download
+FILTER = (r"\s*(?:sudo\s+)?" + BIN + r"(?:sed|awk|tr|grep|egrep|head|tail|cut|cat|tee|gunzip|zcat|gzip|base64|envsubst|dos2unix)\b"
+          r"(?:[^|&;\n\"']|\"[^\"\n]*\"|'[^'\n]*')*\|")
 REMOTE_SCRIPT = re.compile(
-    r"\b(curl|wget)\b[^|\n]*\|\s*(" + BIN + r"sudo\s+(-[ugCDhpTr]\s+\S+\s+|-\S+\s+)*)?(" + BIN + r"env\s+(\w+=\S*\s+)*)?"
+    r"\b(curl|wget)\b[^|\n]*\|(?:" + FILTER + r"){0,5}\s*(" + BIN + r"sudo\s+(-[ugCDhpTr]\s+\S+\s+|-\S+\s+)*)?(" + BIN + r"env\s+(\w+=\S*\s+)*)?"
     + BIN + r"((ba|z|da|k)?sh\b|(python[\d.]*|perl|ruby|node)(\s+-(\s|$)|\s*($|[;&|)])))"
-    r"|\b(ba|z|da|k)?sh\s+(-\w+\s+)*<\(\s*(curl|wget)\b"
-    r"|\b(ba|z|da|k)?sh\s+(-\w+\s+)*-c\s+[\"']?\$\(\s*(curl|wget)\b")
+    r"|(?<![\w.-])(ba|z|da|k)?sh\s+(-\w+\s+)*<\(\s*(curl|wget)\b"        # not diff install.sh <(curl ...)
+    r"|(?<![\w.-])(ba|z|da|k)?sh\s+(-\w+\s+)*-c\s+[\"']?\$\(\s*(curl|wget)\b"
+    r"|(?<![\w./-])(source|\.)\s+<\(\s*(curl|wget)\b|\beval\s+[\"']?\$\(\s*(curl|wget)\b")
 
 
 @rule("ACR-DOCKER-003", "Remote script piped straight into a shell", Severity.HIGH, "container", DF,
@@ -346,8 +352,8 @@ NPM_SCOPED = re.compile(r"@[\w.-]+/[\w.-]+(@\S+)?")      # @scope/package, not a
 # The rest of a command, up to a &, | or ; that no quotes hold ("tomli==2.2.1 ; python_version < '3.11'").
 ARGUMENTS = r"""(?:(?<=[\s=])"[^"]*"|(?<=[\s=])'[^']*'|[^&|;])*"""
 # pip's own options may stand before the command, each with a value or without: pip --no-cache-dir --timeout 60 install.
-# Their number is bounded, or a long line of "pip -q pip -q" would be read to its end from each pip.
-PIP_INSTALL = r"\bpip3?(?:\s+-[^\s&|;]+(?:\s+(?!install\b)[^\s&|;-][^\s&|;]*)?){0,20}\s+install\b"
+# Their number is bounded, or a long line of "pip -q pip -q" would be read to its end from each pip. pip3.12 is Python 3.12's.
+PIP_INSTALL = r"\bpip(?:3(?:\.\d+)?)?(?:\s+-[^\s&|;]+(?:\s+(?!install\b)[^\s&|;-][^\s&|;]*)?){0,20}\s+install\b"
 UNPINNED_INSTALL = re.compile(
     rf"{PIP_INSTALL}(?P<pip>{ARGUMENTS})|\bnpm\s+(install|i|add)\b(?P<npm>{ARGUMENTS})|\bgo\s+install\s+(?P<go>\S+@(latest|main|master))")
 

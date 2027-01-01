@@ -143,6 +143,30 @@ class StagedModeTests(unittest.TestCase):
         result = review(root, staged=True, use_scanners=False)
         self.assertEqual([(f.path, f.line) for f in result.findings], [("app.py", 2)])
 
+    def test_scanners_that_read_other_text_than_what_is_staged_are_said_to(self):
+        import io
+        import subprocess
+        from contextlib import redirect_stderr
+        from unittest import mock
+
+        from agentic_code_review.engine import review
+        from agentic_code_review.scanners.tools import Scanner
+        from tests.helpers import git_repo
+        root = git_repo({"app.py": "x = 1\n", "other.py": "x = 1\n"})
+        (root / "app.py").write_text("x = 2\n")
+        subprocess.run(["git", "-C", str(root), "add", "app.py"], check=True)
+        (root / "other.py").write_text("x = 3\n")                             # not staged, so not part of the review
+
+        def said(**kw):
+            fake = Scanner("semgrep", "semgrep", frozenset({"app"}), lambda root, files: [])
+            with redirect_stderr(io.StringIO()) as err, mock.patch("agentic_code_review.engine.available_scanners", return_value=[fake]):
+                review(root, staged=True, **kw)
+            return err.getvalue()
+        self.assertEqual(said(), "")
+        (root / "app.py").write_text("x = 2\ny = 3\n")
+        self.assertIn("1 staged file(s) have edits that are not staged", said())
+        self.assertEqual(said(use_scanners=False), "")
+
     def test_staged_conflicts_with_base(self):
         import io
         from contextlib import redirect_stderr
@@ -280,6 +304,14 @@ class DiffFileTests(unittest.TestCase):
         code, said = run(patch.replace("b/a.py", "new/a.py").encode())       # diff -ru old new
         self.assertEqual(code, 2)
         self.assertIn("none of its files is under --root", said)
+        for data, why in (("diff --cc a.py\nindex 1,2..3\n--- a/a.py\n+++ b/a.py\n@@@ -1,1 -1,1 +1,2 @@@\n  x = 1\n++os.system(cmd)\n", "a merge"),
+                          ("diff -r old/a.py new/a.py\n1a2\n> os.system(cmd)\n", "not a unified diff"),
+                          ("diff -rc old/a.py new/a.py\n*** old/a.py\n--- new/a.py\n***************\n*** 1 ****\n--- 1,2 ----\n  x = 1\n+ os.system(cmd)\n",
+                           "not a unified diff")):
+            code, said = run(data.encode())                                  # each passed as a change without findings
+            self.assertEqual(code, 2, data)
+            self.assertIn(why, said)
+        self.assertEqual(run((patch + "@@ -7,0 +8 @@\n+@@@ -1\n").encode()), (1, ""))      # an added line that looks like one
         # Nothing changed, a change of mode, a file that is gone, and one missing file among others are still reviewed.
         for data in ("", "\n", "diff --git a/a.py b/a.py\nold mode 100644\nnew mode 100755\n",
                      "--- a/b.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"):
@@ -479,6 +511,21 @@ class GitDiffSettingsTests(unittest.TestCase):
         want = [[("b/app.py", 2)]] * 2
         for config in (("diff.mnemonicPrefix", "true"), ("diff.noprefix", "true"), ("diff.external", "true")):
             self.assertEqual(self.found(*config), want, config)
+
+    def test_a_copy_of_a_file_is_a_new_file(self):
+        import subprocess
+
+        from agentic_code_review.engine import review
+        from tests.helpers import git_repo
+        body = "x = 1\n" * 9 + "os.system(cmd)\n"
+        root = git_repo({"app.py": body, "moved.py": body.replace("x", "y")})
+        for command in (("config", "diff.renames", "copies"), ("mv", "moved.py", "new.py")):
+            subprocess.run(["git", "-C", str(root), *command], check=True)
+        (root / "copy.py").write_text(body)
+        (root / "app.py").write_text(body + "x = 2\n")                         # git looks for the source among changed files
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        found = [(f.path, f.line) for f in review(root, use_scanners=False, staged=True).findings]
+        self.assertEqual(found, [("copy.py", 10)])                             # and a file that only moved still is none
 
     def test_a_piped_diff_with_mnemonic_prefixes(self):
         body = "--- {}\n+++ w/app.py\n@@ -1,0 +2 @@\n+os.system(cmd)\n"

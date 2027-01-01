@@ -64,6 +64,12 @@ class ComposePublishedPorts(unittest.TestCase):
         self.assertEqual(self.found("    ports:\n      - target: 80\n        published: 8080\n      - name: db\n        target: 5432\n"
                                     "        published: \"5432\"\n        protocol: tcp\n"), [(8, "PostgreSQL (port 5432)")])
 
+    def test_the_long_syntax_on_one_line(self):
+        for item in ("{target: 6379, published: 6379}", "{ published: '16379', target: 6379, protocol: tcp }", "{target: 6379, published: 1, host_ip: 0.0.0.0}"):
+            self.assertEqual(self.found(f"    ports:\n      - {item}\n"), [(5, "Redis (port 6379)")], item)
+        for item in ("{target: 6379}", "{target: 6379, published: 6379, host_ip: 127.0.0.1}", "{target: 8080, published: 6379}"):
+            self.assertEqual(self.found(f"    ports:\n      - {item}\n"), [], item)
+
     def test_loopback_unpublished_and_other_ports_are_quiet(self):
         for body in ('    ports: ["127.0.0.1:6379:6379"]\n', "    ports:\n      - ${BIND:-127.0.0.1}:6379:6379\n",
                      "    ports:\n      - ${BIND}:6379:6379\n", "    ports:\n      - 6379\n", "    expose: ['6379']\n",
@@ -101,6 +107,18 @@ class ComposeHostMount(unittest.TestCase):
                      "    volumes:\n      - \"/etc/:/host/etc:ro\"\n", "    volumes:\n      - /:/host\n",
                      "    volumes:\n      - source: /  # the whole node\n        target: /host\n        type: bind\n"):
             self.assertTrue(self.found(body), body)
+
+    def test_the_whole_run_directory_holds_the_socket(self):
+        for source in ("/var/run", "/run", "/var/run/"):
+            self.assertTrue(self.found(f"    volumes:\n      - {source}:/var/run:ro\n"), source)
+        for source in ("/var/run/app", "/run/postgresql", "./run"):
+            self.assertFalse(self.found(f"    volumes:\n      - {source}:/var/run\n"), source)
+
+    def test_the_long_syntax_on_one_line(self):
+        for item in ("{type: bind, source: /, target: /host}", "{ source: '/var/run/docker.sock', type: bind, target: /s }", "{type: bind, target: /h, source: /etc}"):
+            self.assertTrue(self.found(f"    volumes:\n      - {item}\n"), item)
+        for item in ("{type: bind, source: ./etc, target: /etc}", "{type: volume, source: data, target: /root}", "{type: bind, source: /etc/app, target: /etc/app}"):
+            self.assertFalse(self.found(f"    volumes:\n      - {item}\n"), item)
 
     def test_volumes_written_as_a_list_on_one_line(self):
         for body in ("    volumes: [/var/run/docker.sock:/var/run/docker.sock]\n",

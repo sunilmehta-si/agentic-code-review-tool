@@ -12,11 +12,31 @@ import re
 import tokenize
 
 from ..models import Severity
-from .base import ignored, is_test, line_matches, make, rule
+from .base import LINE_FILTERS, ignored, is_test, line_matches, make, rule
 
 PY = ["lang:python"]
 JS = ["lang:javascript", "lang:typescript"]
 GO = ["lang:go"]
+
+
+def _block_comments(lines: list[str]) -> set[int]:
+    """The lines that are only a /* ... */ comment, such as the JSDoc that shows how a function is called. One that is
+    never closed is something else."""
+    out: set[int] = set()
+    start = 0
+    for i, line in enumerate(lines, start=1):
+        if not start and line.lstrip().startswith("/*"):
+            start = i
+        if start and (end := line.find("*/", line.index("/*") + 2 if start == i else 0)) >= 0:
+            out.update(range(start, i if line[end + 2:].strip() else i + 1))
+            start = 0
+    return out
+
+
+for _kind in (*JS, *GO, "ai-code"):
+    LINE_FILTERS[_kind] = _block_comments
+# The context a Go call takes first, if it takes one: ctx, r.Context(), context.Background(), s.ctx.
+GO_CONTEXT = r"(?:[\w.]{0,80}(?:[cC]tx|[cC]ontext)\b[\w.]{0,80}(?:\([^()\n]*\))?,\s*)?"      # bounded, or a long word is read again and again
 
 
 @rule("ACR-APP-001", "SQL built with string formatting", Severity.HIGH, "app-security", PY + JS + GO,
@@ -29,16 +49,15 @@ def sql_formatting(path, text, lines):
     if _is_test(path):
         return
     info = sql_formatting.info
-    sql_js = re.compile(r"""\.query\(\s*`[^`]*\$\{""")
     # database/sql, sqlx, pgx and GORM: the statement is the first argument; fmt.Sprintf or + on it is the bug
     # (not Get or Select: sqlx's take the destination first, and http.Client.Get takes a URL, which is often built)
-    sql_go = re.compile(r"""\.(Query|QueryRow|Exec|Prepare|Raw|Where)(Context)?\(\s*(ctx,\s*)?(fmt\.Sprintf\(|"[^"]*"\s*\+)""")
+    sql_go = re.compile(r"""\.(Query|QueryRow|Exec|Prepare|Raw|Where)(Context)?\(\s*""" + GO_CONTEXT + r"""(fmt\.Sprintf\(|(?P<literal>(?=["`])))""")
     # Python and JavaScript: the statement is read as a whole string, wherever it ends. Its own quotes ('" + name + "'")
     # and percent signs (LIKE '%admin%') are text, and the call may run over several lines.
     strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
     reported = set()
     for m in SQL_CALL.finditer(text):
-        end = _formatted_from(text, m.end())
+        end = _template_value(text, m.end()) if text.startswith("`", m.end()) else _formatted_from(text, m.end())
         line = _line(text, m.start())
         src = lines[line - 1]
         if end is None or line in reported or _within(strings, m.start()):
@@ -47,17 +66,23 @@ def sql_formatting(path, text, lines):
             continue
         if m.group(1).lower() == "query" and _is_promql(_bracketed(text, m.start(), "(")):
             continue
+        if m.group(1).lower() != "raw" and not _may_be_sql(_literals(text, m.end())) or _only_marks(_put_in(text, m.end())):
+            continue
         reported.add(line)
         f = make(info, path, line)
         last = _line(text, end)
         f.end_line = last if last > line else None
         yield f
-    for pattern in (sql_js, sql_go):
-        for f in line_matches(info, path, lines, pattern):
-            start = pattern.search(lines[f.line - 1]).start()
-            call = _bracketed("\n".join(lines[f.line - 1:f.line + 19]), start, "(")          # a raw string may go on below
-            if f.line not in reported and not (call.lower().startswith(".query(") and _is_promql(call)):
-                yield f
+    for m in sql_go.finditer(text):
+        call = _bracketed(text, m.start(), "(")
+        if m.group("literal") is not None and not _joined_in_go(text, m.end()):
+            continue
+        sprintf = _bracketed(text, m.end() - 1, "(") if m.group("literal") is None else ""
+        if _only_marks(GO_STRING.sub("", sprintf).strip("(), \t\n").split(",") if sprintf else _put_in(text, m.end())):
+            continue
+        if _line(text, m.start()) not in reported and not (call.lower().startswith(".query(") and _is_promql(call)):
+            reported.add(_line(text, m.start()))
+            yield from _report_spans(info, path, text, lines, [m.start()], "")
 
 
 # A Prometheus client's method is called query as well, and PromQL has no placeholders to pass a value through. What only
@@ -75,8 +100,97 @@ def _is_promql(call: str) -> bool:
     return bool(PROMQL.search(call[:2000])) and not SQL_WORD.search(call[:2000])
 
 
-# SQLAlchemy takes the statement wrapped: session.execute(text(f"SELECT ..."))
-SQL_CALL = re.compile(r"\.(execute|executemany|raw|query)\(\s*(?:(?:\w+\.)?text\(\s*)?", re.I)
+# pandas' DataFrame.query takes a condition on its columns, an HTTP client's query its parameters, and an execute of one's
+# own a command line. What tells a statement from them: a verb it opens with, a clause, or an aggregate.
+SQL_VERB = re.compile(r"(?:^|[(;])\s*(?:alter|analyze|attach|begin|cache|call|clone|comment|commit|copy|create|deallocate|declare|delete|desc|describe"
+                      r"|detach|drop|exec|execute|explain|export\s+data|fetch|flush|grant|import|insert|kill|listen|load|lock|merge|notify|optimize|pragma|prepare"
+                      r"|refresh|reindex|release|rename|repair|replace|reset|revoke|rollback|savepoint|select|set|show|start|table|truncate|uncache"
+                      r"|unload|unlock|update|upsert|use|vacuum|values|with)\b", re.I | re.M)
+SQL_CLAUSE = re.compile(r"(?<![\w-])(?:select|from|where|into|join|union|having|returning|values|limit|offset|(?:group|order|partition)\s+by"
+                        r"|on\s+conflict)\b(?!=)|\b(?:sum|count|min|max|avg)\s*\(", re.I)
+
+
+def _may_be_sql(literals: str) -> bool:
+    """False for text that has words and none of SQL's own; a statement that is all variables may be anything."""
+    return not re.search(r"[A-Za-z]", literals) or bool(SQL_VERB.search(literals) or SQL_CLAUSE.search(literals))
+
+
+def _literals(text: str, pos: int) -> str:
+    """The words of the statement that opens at `pos`: its string literals one after the other, with a NUL for each value
+    put into them."""
+    if text.startswith("`", pos):
+        end = text.find("`", pos + 1)
+        return re.sub(r"\$\{[^{}]*\}", "\0", text[pos + 1:end if end > 0 else len(text)])
+    out = []
+    while True:
+        formatted = F_STRING.match(text, pos)
+        start = formatted.end() - 1 if formatted else pos
+        end = _string_end(text, start)
+        if end is None:
+            return "".join(out)
+        words = text[start:end].lstrip("rRbBuU").strip("\"'").replace("\\n", "\n")
+        out.append(re.sub(r"\{[^{}]*\}", "\0", words) if formatted or text.startswith(".format(", end) else words)
+        pos = BETWEEN.match(text, end).end()
+        if text.startswith("+", pos):
+            pos = BETWEEN.match(text, pos + 1).end()
+
+
+GO_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"|`[^`]*`')
+PLUS = re.compile(r"\s*\+\s*")
+
+
+def _joined_in_go(text: str, pos: int) -> bool:
+    """Whether the statement that opens at `pos` is joined with + to something that is not another literal."""
+    start = pos
+    while (literal := GO_STRING.match(text, pos)) and (plus := PLUS.match(text, literal.end())):
+        pos = plus.end()
+    return literal is None and pos > start
+
+
+def _template_value(text: str, pos: int) -> int | None:
+    """Where the JavaScript template literal that opens at `pos` has a value put into it, or None."""
+    end = text.find("`", pos + 1)
+    at = text.find("${", pos, end if end != -1 else len(text))
+    return at if at != -1 else None
+
+
+def _put_in(text: str, pos: int) -> list[str]:
+    """The expressions put into the statement that opens at `pos`, by an f-string, a template or a +; "?" for one that is
+    not followed, such as a call or the arguments of % and .format()."""
+    out: list[str] = []
+    while True:
+        formatted = F_STRING.match(text, pos)
+        raw = GO_STRING.match(text, pos) if text.startswith("`", pos) else None
+        end = raw.end() if raw else _string_end(text, formatted.end() - 1 if formatted else pos)
+        if end is None:
+            name = re.compile(r"\w+(?![\w.(\[])").match(text, pos)
+            if not name:
+                return [*out, "?"]
+            out.append(name.group(0))
+            end = name.end()
+        elif formatted or raw:
+            out += re.findall(r"\{([^{}]*)\}", re.sub(r"\{\{|\}\}", "", text[pos:end]))
+        pos = BETWEEN.match(text, end).end()
+        if text.startswith((".format(", "%"), pos):
+            return [*out, "?"]
+        if text.startswith("+", pos):
+            pos = BETWEEN.match(text, pos + 1).end()
+        elif not PLAIN_STRING.match(text, pos) and not F_STRING.match(text, pos):
+            return out
+
+
+# A row of ? or %s, as many as there are values: how a parameterised IN (...) is written, by the name everyone gives it or
+# in place: ",".join("?" * len(ids)).
+MARKS = re.compile(r"""\w*(?:place_?holders?|q_?marks|question_?marks)|(["'])\s*,\s*\1\.join\(\s*\[?\s*(["'])(?:\?|%s)\2\s*(?:\]?\s*\*|for\b).*""", re.I)
+
+
+def _only_marks(values: list[str]) -> bool:
+    return bool(values) and all(MARKS.fullmatch(v.strip()) for v in values)
+
+
+# SQLAlchemy takes the statement wrapped: session.execute(text(f"SELECT ...")), and TypeScript names the rows' type first:
+# pool.query<User[]>(...).
+SQL_CALL = re.compile(r"\.(execute|executemany|raw|query)(?:<[^()\n]{1,200}>)?\(\s*(?:(?:\w+\.)?text\(\s*)?", re.I)
 F_STRING = re.compile(r"""(?:[rR]?[fF]|[fF][rR])["']""")
 PLAIN_STRING = re.compile(r"""[rRbBuU]{0,2}("{3}|'{3}|"|')""")
 BETWEEN = re.compile(r"(?:\s|\\\n)*")
@@ -131,10 +245,10 @@ def shell_injection(path, text, lines):
     info = shell_injection.info
     # child_process's exec, by its module or by its bare name; /re/.exec(a + b) matches a string and session.exec(...) runs a
     # query, and in Python the bare name is the builtin that ACR-APP-003 reports
-    js = re.compile(r"""(\b(child_process|childProcess|cp)\.|child_process["']\)\.|(?<![\w.$]))exec(Sync)?\(\s*(`[^`]*\$\{|[^)]*\+)""")  # acr:ignore
+    js = re.compile(r"""(\b(child_process|childProcess|cp)\.|child_process["']\)\.|(?<![\w.$]))exec(Sync)?\(\s*""")  # acr:ignore
     # a shell asked to parse a command that is not one literal closing the call: the third argument starts with
     # something other than a quote (a variable, a Sprintf), or is a literal followed by a + rather than the )
-    go = re.compile(r"""\bexec\.Command(Context)?\(\s*(ctx,\s*)?"(/bin/)?(sh|bash|zsh|dash|cmd|powershell)(\.exe)?",\s*"(-c|/[cC])",\s*"""
+    go = re.compile(r"""\bexec\.Command(Context)?\(\s*""" + GO_CONTEXT + r""""(/bin/)?(sh|bash|zsh|dash|cmd|powershell)(\.exe)?",\s*"(-c|/[cC])",\s*"""
                     r"""(?:[^\s"]|"[^"]*"\s*[^\s)])""")
     # Python: the whole call is read, since shell=True is often on a later line of it, under whatever name the file gave
     # subprocess or its functions. A docstring or a message that shows a call makes none.
@@ -152,9 +266,19 @@ def shell_injection(path, text, lines):
             last = _line(text, m.start() + flag.start())
             f.end_line = last if last > line else None
         yield f
-    if not path.endswith((".py", ".pyi", ".go")):
-        yield from line_matches(info, path, lines, js)
-    yield from line_matches(info, path, lines, go)
+    built = {}                                          # line of the call -> where its command has a value put into it
+    for m in js.finditer(text) if not path.endswith((".py", ".pyi", ".go")) else ():
+        joined = re.compile(r"[^)\n]*\+").match(text, m.end())
+        end = _template_value(text, m.end()) if text.startswith("`", m.end()) else joined and joined.end()
+        if end:
+            built.setdefault(_line(text, m.start()), (m.start(), end))
+    for start, end in built.values():
+        for f in _report_spans(info, path, text, lines, [start], ""):
+            last = _line(text, end)
+            f.end_line = last if last > f.line else None
+            yield f
+    calls = {_line(text, m.start()): m.start() for m in go.finditer(text)}
+    yield from _report_spans(info, path, text, lines, calls.values(), "")
 
 
 RUNNERS = ("run", "call", "Popen", "check_output", "check_call")
@@ -278,8 +402,10 @@ def tls_off(path, text, lines):
     """Tests talk to self-signed servers of their own; verification off there is the norm, not the bug."""
     if _is_test(path):
         return
-    # requests' and httpx's verify, the Kubernetes client's verify_ssl, Elasticsearch's verify_certs
+    # requests' and httpx's verify, the Kubernetes client's verify_ssl, Elasticsearch's verify_certs; the ssl module's own
+    # verify_mode, and urllib3's cert_reqs, which takes its name as a string too
     pat = re.compile(r"(?P<name>\w*verify(?:_ssl|_tls|_certs?)?)\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0|ssl\._create_unverified_context"
+                     r"|(?:\b(?:verify_mode\s*|cert_reqs)|\.cert_reqs\s*)=\s*['\"]?(?:ssl\.)?CERT_NONE\b"
                      r"|InsecureSkipVerify:\s*true\b|\.InsecureSkipVerify\s*=\s*true\b|grpc\.WithInsecure\(\)")
     # skip_verify=False leaves verification on, and jwt.decode's verify is about the token (ACR-APP-008).
     jwt = [(m.start(), m.start() + len(_bracketed(text, m.start(), "("))) for m in re.finditer(r"\bjwt\.decode\(", text)]
@@ -344,7 +470,7 @@ def cors_wildcard(path, text, lines):
                        r"|AllowCredentials:\s*true|Access-Control-Allow-Credentials\",\s*\"true", re.I)
     if not creds.search(text):
         return
-    wildcard = re.compile(r"""allow_origins\s*=\s*\[\s*["']\*["']|origins\s*=\s*["']\*["']|origin\s*:\s*(["']\*["']|true)\b"""
+    wildcard = re.compile(r"""allow_origins\s*=\s*\[\s*["']\*["']|origins\s*=\s*["']\*["']|origin\s*:\s*(["']\*["']|true\b)"""
                           r"""|CORS\([^)]*resources\s*=\s*\{[^}]*["']origins["']\s*:\s*["']\*["']"""
                           r"""|AllowedOrigins:\s*\[\]string\{\s*"\*"|AllowAllOrigins:\s*true|Access-Control-Allow-Origin",\s*"\*\"""")   # acr:ignore[ACR-APP-009]
     yield from line_matches(cors_wildcard.info, path, lines, wildcard)
@@ -432,10 +558,11 @@ def open_redirect(path, text, lines):
           "Flask's send_from_directory and Express's sendFile({ root }) do this for you.",
       references=["https://owasp.org/www-community/attacks/Path_Traversal"])
 def path_traversal(path, text, lines):
-    pat = re.compile(r"\b(open|send_file|FileResponse|os\.remove|os\.unlink|shutil\.rmtree)\(\s*(f[\"'][^\"']*\{\s*)?request\."
+    # Joined to a directory it still says ../..: open(os.path.join(UPLOADS, request.args["name"])).
+    pat = re.compile(r"\b(open|send_file|FileResponse|os\.remove|os\.unlink|shutil\.rmtree)\(\s*(os\.path\.join\([^()\n]*,\s*)?(f[\"'][^\"']*\{\s*)?request\."
                      r"(args|GET|POST|form|values|query_params|files)\b"
                      r"|\b(res\.(sendFile|download)|fs\.(readFile|readFileSync|createReadStream|unlink|unlinkSync))\(\s*"
-                     r"(`[^`]*\$\{\s*)?req\.(query|params|body)\."
+                     r"(path\.(join|resolve)\([^()\n]*,\s*)?(`[^`]*\$\{\s*)?req\.(query|params|body)\."
                      # Go: a file call or a path join whose argument is read from the request or the route
                      r"|\b(os\.(Open|ReadFile|Remove|RemoveAll|Create|WriteFile|Stat)|http\.ServeFile|filepath\.Join|path\.Join)\([^\n]*?"
                      r"((r|req|request)\.(URL\.Query\(\)\.Get|FormValue|PostFormValue|URL\.Path|PathValue)\(|mux\.Vars\(|chi\.URLParam\(|"

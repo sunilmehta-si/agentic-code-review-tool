@@ -154,6 +154,38 @@ class ScannerParsingTests(unittest.TestCase):
                 tools.run_semgrep(tools.Path("."), ["a.py"])
 
 
+class ScannerOwnSettingsTests(unittest.TestCase):
+    """Some scanners read a settings file from the repository, which the change under review may add or edit."""
+
+    def test_trivy_prints_its_report_whatever_trivy_yaml_says(self):
+        root = git_repo({"Dockerfile": "FROM scratch\n", "trivy.yaml": "output: report.json\n"})
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        # As trivy 0.73 does it: the option wins over the file, and an empty one is stdout.
+        (bin_dir / "trivy").write_text('#!/bin/sh\nout=report.json\nfor a in "$@"; do case "$a" in --output=*) out="${a#--output=}";; esac; done\n'
+                                       'r=\'{"Results": [{"Target": "Dockerfile", "Misconfigurations": [{"ID": "DS-0002"}]}]}\'\n'
+                                       'if [ -n "$out" ]; then echo "$r" > "$out"; else echo "$r"; fi\n')
+        (bin_dir / "trivy").chmod(0o755)
+        with mock.patch.dict("os.environ", {"PATH": f"{bin_dir}:/usr/bin:/bin"}):
+            self.assertEqual([f.rule_id for f in tools.run_trivy(root, ["Dockerfile"])], ["trivy:DS-0002"])
+        self.assertFalse((root / "report.json").exists())
+
+
+    def test_checkov_does_not_run_code_that_the_change_brings(self):
+        for name, text, refused in ((".checkov.yaml", "external-checks-dir:\n  - ./checks\n", True),
+                                    (".checkov.yml", "external-checks-git: [https://example.com/checks.git]\n", True),
+                                    (".checkov.yaml", "skip-check: [CKV_AWS_24]\nexternal-checks-dir: []\n", False),
+                                    (".checkov.yaml", "- external-checks-dir\n", False), (".checkov.yaml", "a: [\n", False)):
+            root = git_repo({name: text, "main.tf": "x\n"})
+            with self.subTest(text=text), mock.patch.object(tools, "_exec", return_value="{}") as ran:
+                if refused:
+                    with self.assertRaisesRegex(tools.ScannerError, f"external-checks-(dir|git) in {name}"):
+                        tools.run_checkov(root, ["main.tf"])
+                else:
+                    self.assertEqual(tools.run_checkov(root, ["main.tf"]), [])
+                self.assertEqual(ran.called, not refused)
+
+
 class ScannerLineTests(unittest.TestCase):
     """trivy and kube-linter name a package or an object, not a line."""
 
@@ -171,6 +203,17 @@ class ScannerLineTests(unittest.TestCase):
 
 
 class ScannerFileNameTests(unittest.TestCase):
+    def test_checkovs_findings_are_on_the_file_in_the_repository(self):
+        root = git_repo({"infra/net/main.tf": "x\n"}).resolve()
+
+        def paths(**where):
+            report = {"results": {"failed_checks": [{"check_id": "CKV_AWS_24", "check_name": "open", "file_line_range": [1, 2], **where}]}}
+            with mock.patch.object(tools, "_exec", return_value=json.dumps(report)):
+                return [f.path for f in tools.run_checkov(root, ["infra/net/main.tf"])]
+        self.assertEqual(paths(file_path="/main.tf", file_abs_path=str(root / "infra/net/main.tf")), ["infra/net/main.tf"])
+        self.assertEqual(paths(file_path="/infra/net/main.tf"), ["infra/net/main.tf"])                      # an older checkov
+        self.assertEqual(paths(file_path="/main.tf", file_abs_path=str(root) + "-other/main.tf"), ["main.tf"])
+
     def test_a_file_named_like_an_option_is_still_a_file(self):
         seen = []
 

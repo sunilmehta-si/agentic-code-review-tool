@@ -179,7 +179,8 @@ repos:
 ```
 
 The hook runs the built-in rules only (fast, offline) with `--staged`, so it reviews exactly what is being committed and
-ignores unstaged edits. CI can run the full review with scanners and the AI agent.
+ignores unstaged edits. With scanners on, `--staged` still has them read the files on disk: when a staged file has unstaged
+edits, `acr` says so. CI can run the full review with scanners and the AI agent.
 
 ## Use it in GitHub Actions
 
@@ -218,12 +219,14 @@ Re-runs on new pushes don't repeat inline comments that were already posted, and
 | Input | Default | Meaning |
 |---|---|---|
 | `fail-on` | `fail_on:` in `.acr.yml`, else `high` | Severity that fails the check (`never` to report only) |
-| `ai`, `model` | `none` | `claude` or `openai` to verify findings with an agent |
+| `ai`, `model` | `ai:` in `.acr.yml`, else `none` | `claude` or `openai` to verify findings with an agent |
 | `scanners` | all installed | Comma-separated subset, or `none` for built-in rules only |
 | `post-review`, `annotations` | `true` | PR review comment with inline comments; diff annotations |
 | `sarif-file` | `acr.sarif` | SARIF path for code scanning (empty to skip) |
 
 Outputs: `findings`, `blocking` (counts) and `report-file` (the JSON report, which includes the gate decision).
+Run it on `pull_request`. On an event without a base branch (`push`, `schedule`, `merge_group`) there is no change to review:
+the action warns that nothing was reviewed, and passes.
 Use `fetch-depth: 0` so the PR diff is exact; on a shallow clone `acr` falls back to a direct diff and says so.
 
 ## AI review
@@ -454,6 +457,14 @@ Installed scanners run automatically on the file types they understand; missing 
 | [kube-linter](https://github.com/stackrox/kube-linter) | Kubernetes manifests |
 
 When two tools report the same issue on the same line, the report shows it once and credits both.
+
+**A change can bring its own settings.** `acr` reads `.acr.yml`, the baseline and `acr:ignore` comments as the change under
+review has them, and so do the scanners with theirs: `.gitleaks.toml` and `.gitleaksignore`, `.semgrepignore`, `trivy.yaml` and
+`.trivyignore`, `.checkov.yaml`, `.hadolint.yaml`, `.github/actionlint.yaml`, `.kube-linter.yaml`, and each tool's own ignore
+comments. So a pull request can switch a check off, in a line its diff shows: have a code owner approve changes to these
+files (`CODEOWNERS`). Two settings are not followed: `output` in `trivy.yaml`, which would hide the results, and
+`external-checks-dir` or `external-checks-git` in `.checkov.yaml`, which run Python code from the repository: `acr` then
+does not run checkov, and says so.
 
 ## Status
 

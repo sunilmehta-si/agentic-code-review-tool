@@ -58,6 +58,17 @@ class McpPackagePins(unittest.TestCase):
             self.assertEqual(self.details(command, *args), ["Server 's' runs 'docs-mcp' at whatever version is latest."], command)
         self.assertEqual(self.details("cmd", "/c", "npx", "-y", "docs-mcp@1.4.0"), [])
 
+    def test_the_long_names_of_uvx_and_npx(self):
+        loose = ["Server 's' runs 'docs-mcp' unpinned."]
+        self.assertEqual(self.details("uv", "tool", "run", "docs-mcp"), loose)
+        self.assertEqual(self.details("/opt/homebrew/bin/uv", "tool", "run", "--from", "docs-mcp", "docs"), loose)
+        for command, *args in (("npm", "exec", "-y", "--", "docs-mcp"), ("npm", "x", "docs-mcp"), ("pnpm", "dlx", "docs-mcp"),
+                               ("yarn", "dlx", "docs-mcp"), ("bun", "x", "docs-mcp"), ("cmd", "/c", "pnpm", "dlx", "docs-mcp")):
+            self.assertEqual(self.details(command, *args), ["Server 's' runs 'docs-mcp' at whatever version is latest."], command)
+        for command, *args in (("uv", "tool", "run", "docs-mcp==1.4.0"), ("uv", "run", "server.py"), ("pnpm", "dlx", "docs-mcp@1.4.0"),
+                               ("npm", "run", "start"), ("yarn", "start"), ("bun", "server.ts")):
+            self.assertEqual(self.details(command, *args), [], command)
+
     def test_the_package_is_told_from_the_values_of_options(self):
         for args in (["--registry", "https://npm.corp", "docs-mcp@1.2.3"], ["-y", "--package=docs-mcp@1.2.3", "docs"],
                      ["-p", "docs-mcp@1.2.3", "docs", "./src"]):
@@ -78,6 +89,8 @@ class McpPackagePins(unittest.TestCase):
         self.assertEqual(self.details("docker", "run", "-it", "-w", "/work", "-e", "TOKEN", image + ":latest"), loose)
         self.assertEqual(self.details("docker", "run", "--entrypoint", "/bin/mcp", image + ":1.4.0"), [])
         self.assertEqual(self.details("docker", "exec", "-i", "docs", "/bin/mcp"), [])
+        self.assertEqual(self.details("podman", "run", "-i", "--rm", image, "--root", "/data"), loose)
+        self.assertEqual(self.details("podman", "run", "-i", "--rm", image + ":1.4.0"), [])
 
 
 class McpStoredCredentials(unittest.TestCase):
@@ -200,6 +213,17 @@ class McpHostAccess(unittest.TestCase):
         for args in (["~/work"], ["/home/ana/docs"], ["-v", "/srv/docs:/home"], ["-v", "docs:/"], ["--path=/"], ["-v", "/srv:/root"],
                      ["--mount", "type=volume,source=docs,target=/root"], ["C:/work"], [""], ["-v"]):
             self.assertEqual(details(["run", *args, self.IMAGE]), [], args)
+
+    def test_one_users_home_directory_written_out(self):
+        def found(*args, command="npx"):
+            cfg = json.dumps({"mcpServers": {"s": {"command": command, "args": list(args)}}})
+            return [f.detail for f in run_rules(".mcp.json", cfg, MCP) if f.rule_id == "ACR-MCP-003"]
+        for path in ("/Users/ana", "/home/ana/", "C:\\Users\\ana", "${userHome}", "${env:HOME}", "%USERPROFILE%"):
+            self.assertEqual(found("-y", "mcp-fs@1.0.0", path), [f"Server 's' is given {path} access."], path)
+        self.assertEqual(len(found("run", "-v", "/home/ana:/work", self.IMAGE, command="docker")), 1)
+        for path in ("/Users/ana/projects/site", "/home/ana/docs/", "C:\\Users\\ana\\docs", "${workspaceFolder}", "${userHome}/notes"):
+            self.assertEqual(found("-y", "mcp-fs@1.0.0", path), [], path)
+        self.assertEqual(found("run", "-w", "/home/node", self.IMAGE, "/home/node", command="docker"), [])     # inside the container
 
     def test_a_contained_server_is_quiet(self):
         self.assertEqual(details(["run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", "-v", "./repo:/work",

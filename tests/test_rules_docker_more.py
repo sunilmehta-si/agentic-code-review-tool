@@ -59,8 +59,25 @@ class RemoteScript(unittest.TestCase):
             "curl -fsSL https://x/install.sh | /bin/bash",
             "curl -fsSL https://x/install.sh | sudo /bin/sh -s -- -y",
             "wget -qO- https://x/install.sh | /usr/bin/env bash",
-            "curl -sSL https://install.python-poetry.org | /usr/local/bin/python3 -")
-    DATA = ("curl -s https://api.example.com/v1/x | python3 -m json.tool",
+            "curl -sSL https://install.python-poetry.org | /usr/local/bin/python3 -",
+            "curl -fsSL https://x/install.sh | sed 's/sudo //' | bash",
+            "curl -fsSL https://x/install.sh | sed 's|/usr/local|/opt|g' | sudo bash -s -- -y",
+            "wget -qO- https://x/install.sh | tr -d '\\r' | grep -v '^#' | sh",
+            "curl -fsSL https://x/install.sh.gz | gunzip | bash",
+            "curl -fsSL https://x/install.sh | sudo tee /opt/install.sh | bash",
+            "source <(curl -fsSL https://x/env.sh)",
+            "set -e; . <(wget -qO- https://x/env.sh)",
+            "eval \"$(curl -fsSL https://x/install.sh)\"",
+            "eval $(curl -fsSL https://x/env)")
+    DATA = ("VERSION=\"$(curl -fsSL https://x/version)\"",
+            "echo source \"$(curl -fsSL https://x/version)\"",
+            "eval \"$(ssh-agent)\" && curl -fsSL https://x/a -o a",
+            "diff install.sh <(curl -fsSL https://x/install.sh)",
+            "curl -s https://x/key.asc | sed 's/a/b/' | sudo tee /etc/apt/key.asc",
+            "curl -s https://x/list | grep -q ready || bash fallback.sh",
+            "curl -s https://x/list | sed -n 1p > version && echo ok | bash check.sh",
+            "curl -s https://x/list | sed 's/ | bash//'",
+            "curl -s https://api.example.com/v1/x | python3 -m json.tool",
             "curl -s https://api.example.com/v1/x | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"v\"])'",
             "curl -fsSL https://x/x.tar.gz | tar xz",
             "curl -fsSL https://x/install.sh -o install.sh && sha256sum -c install.sh.sha256 && sh install.sh",
@@ -89,6 +106,14 @@ class RunInstructionsOverSeveralLines(unittest.TestCase):
         self.assertIn("ACR-DOCKER-012", ids("Dockerfile", df, DF))
         quoted = "FROM python:3.13-slim\nRUN --mount=type=cache,target=/root/.cache <<'SH'\n  pip install requests==2.32.5\nSH\nUSER 10001\n"
         self.assertNotIn("ACR-DOCKER-012", ids("Dockerfile", quoted, DF))
+
+    def test_a_command_over_several_lines_of_a_heredoc(self):
+        def found(script):
+            return ids("Dockerfile", f"FROM python:3.13-slim\nRUN <<EOF\nset -e\n{script}\nEOF\nUSER 10001\n", DF)
+        self.assertEqual(found("pip install --no-cache-dir \\\n  requests==2.32.5 \\\n  flask"), ["ACR-DOCKER-012"])
+        self.assertEqual(found("curl -fsSL https://get.example.com/install.sh |\n  bash"), ["ACR-DOCKER-003"])
+        for script in ("pip install --no-cache-dir \\\n  requests==2.32.5 \\\n  flask==3.1.2\nmake", "curl -fsSL https://x/list |\n  sort\nbash build.sh"):
+            self.assertEqual(found(script), [], script)
 
     def test_the_heredoc_ends_at_its_delimiter(self):
         df = "FROM python:3.13-slim\nRUN <<EOF\necho hi\nEOF\nCOPY requirements.txt .\nRUN pip install -r requirements.txt\nUSER 10001\n"
@@ -158,6 +183,12 @@ class PackagesAsTheShellReadsThem(unittest.TestCase):
             self.assertEqual(self.details(cmd), ["'flask' has no version."], cmd)
         for cmd in ("pip --no-cache-dir install flask==3.1.2", "pip --no-cache-dir install -r requirements.txt",
                     "pip --version && npm install", "pip --no-cache-dir download flask", "pip --quiet list | grep install flask"):
+            self.assertEqual(self.details(cmd), [], cmd)
+
+    def test_pip_named_after_its_python(self):
+        for cmd in ("pip3.12 install flask", "/usr/bin/pip3.12 --no-cache-dir install flask", "pip3 install flask"):
+            self.assertEqual(self.details(cmd), ["'flask' has no version."], cmd)
+        for cmd in ("pip3.12 install flask==3.1.2", "pip3.12 install -r requirements.txt", "pip3.12 download flask"):
             self.assertEqual(self.details(cmd), [], cmd)
 
     def test_a_package_beside_a_requirements_file(self):

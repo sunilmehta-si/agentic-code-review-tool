@@ -78,7 +78,7 @@ def _loads(raw: str):
 
 
 def _rel(root: Path, p: str) -> str:
-    p = p.lstrip("/") if not Path(p).is_absolute() or not str(p).startswith(str(root)) else str(Path(p).relative_to(root))
+    p = str(Path(p).relative_to(root)) if Path(p).is_absolute() and Path(p).is_relative_to(root) else p.lstrip("/")
     return p.replace("\\", "/").removeprefix("./")
 
 
@@ -138,7 +138,9 @@ def run_semgrep(root: Path, files: list[str]) -> list[Finding]:
 
 # --- trivy (dependencies, misconfiguration, secrets) ----------------------------------
 def run_trivy(root: Path, files: list[str]) -> list[Finding]:
-    data = _loads(_exec(["trivy", "fs", "--quiet", "--format", "json", "--scanners", "vuln,misconfig", "."], root)) or {}
+    # An empty --output is stdout. Without it `output: some/path` in a trivy.yaml, which the change may bring, writes the
+    # report to that path instead, and an empty stdout looks like a scan that found nothing.
+    data = _loads(_exec(["trivy", "fs", "--quiet", "--format", "json", "--output=", "--scanners", "vuln,misconfig", "."], root)) or {}
     out = []
     for res in data.get("Results", []) if isinstance(data, dict) else []:
         target = _rel(root, res.get("Target", ""))
@@ -160,7 +162,24 @@ def run_trivy(root: Path, files: list[str]) -> list[Finding]:
 
 
 # --- checkov --------------------------------------------------------------------------
+def _external_checks(root: Path) -> str:
+    """The setting by which the repository's own checkov config has checkov import Python files, or "". checkov reads that
+    file whatever options it is given, and the change under review may have added both."""
+    import yaml
+    for name in (".checkov.yaml", ".checkov.yml"):
+        try:
+            settings = yaml.safe_load((root / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError, yaml.YAMLError):              # no such file, or one that checkov cannot read either
+            continue
+        for key in settings if isinstance(settings, dict) else ():
+            if str(key).lstrip("-").startswith("external-checks-") and settings[key]:
+                return f"{key} in {name}"
+    return ""
+
+
 def run_checkov(root: Path, files: list[str]) -> list[Finding]:
+    if setting := _external_checks(root):
+        raise ScannerError(f"not run: {setting} makes it run Python code from the change under review")
     args = ["checkov", "--output", "json", "--quiet", "--compact"]
     for f in _named(files):
         args += ["-f", f]
@@ -170,8 +189,12 @@ def run_checkov(root: Path, files: list[str]) -> list[Finding]:
     for rep in reports:
         for c in ((rep or {}).get("results") or {}).get("failed_checks", []):
             lr = c.get("file_line_range") or [1, 1]
+            # file_path starts at the directory the given files have in common for some file types (/main.tf for infra/main.tf)
+            # and at the working directory for others.
+            where = c.get("file_abs_path") or ""
+            where = where if Path(where).is_absolute() and Path(where).is_relative_to(root) else c.get("file_path", "")
             out.append(Finding(rule_id=f"checkov:{c.get('check_id')}", title=(c.get("check_name") or "Checkov finding")[:160],
-                               severity=Severity.parse(c.get("severity"), Severity.MEDIUM), path=_rel(root, c.get("file_path", "")),
+                               severity=Severity.parse(c.get("severity"), Severity.MEDIUM), path=_rel(root, where),
                                line=int(lr[0] or 1), end_line=int(lr[-1] or lr[0] or 1), tool="checkov",
                                category="iac", references=[c["guideline"]] if c.get("guideline") else []))
     return out

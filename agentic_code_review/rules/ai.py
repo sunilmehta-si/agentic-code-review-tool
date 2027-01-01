@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from ..models import Severity
-from .app import _bracketed, _code_matches, _line, _python_strings, _report_spans, _string_end, _within
+from .app import _bracketed, _code_matches, _line, _python_strings, _report_spans, _string_end, _structure, _within
 from .base import is_test, line_matches, make, rule
 
 AI = ["ai-code"]
@@ -125,11 +125,17 @@ def model_supply_chain(path, text, lines):
                 yield from _report_spans(info, path, text, lines, [m.start()], "")
         # only a call on one line, as before: the long ones often load a path the program downloaded itself. **kwargs may
         # carry the revision; don't guess
-        elif not re.search(r"\brevision\s*[=:]|\*\*|\n", args):
+        elif not re.search(r"\brevision\s*[=:]|\*\*|\n", args) and not LOCAL_MODEL.search(args):
             for f in _report_spans(info, path, text, lines, [m.start()],
                                    "Model is not pinned to a revision, so a changed upstream repo changes your code."):
                 f.severity = Severity.LOW
                 yield f
+
+
+# A directory of this machine, by its path or its name (model_dir; a model_path is often a repository's name), or a load
+# that may not reach the hub: neither has a revision to pin.
+LOCAL_MODEL = re.compile(r"""\.from_pretrained\(\s*(?:str\(\s*)?(?:["'](?:\.{1,2}/|/|~)|os\.path\.join\(|[\w.]*dir(?:ectory)?\s*[,)])"""
+                         r"""|\blocal_files_only\s*=\s*True\b""")
 
 
 @rule("ACR-AI-005", "LLM call without an output-token limit (LLM10 Unbounded Consumption)", Severity.MEDIUM, "ai-security", AI,
@@ -140,10 +146,11 @@ def unbounded(path, text, lines):
         return
     info = unbounded.info
     # messages.create under threads adds a message to a stored conversation; the run that calls the model is bounded elsewhere
-    call = re.compile(r"(?<!\.threads)\.(chat\.completions|completions|messages|responses)\.(create|stream)\(|\bgenerate_content\(")
-    limit = re.compile(r"max_(output_|completion_)?tokens|max_new_tokens|maxTokens|maxOutputTokens")
+    call = re.compile(r"(?<!\.threads)\.(chat\.completions|completions|messages|responses)\.(create|stream|parse)\("
+                      r"|\.generate_content(_stream|_async)?\(|\.generateContent(Stream)?\(")
+    limit = OUTPUT_LIMIT
     strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
-    reported = set()
+    reported, assigned = set(), {}
     for m in call.finditer(text):
         if _within(strings, m.start()):
             continue                                       # a docstring that shows the call
@@ -151,9 +158,36 @@ def unbounded(path, text, lines):
         args = "\n".join(_bracketed(text, m.end() - 1, "(").split("\n")[:40])
         line = _line(text, m.start())
         # A call that forwards **kwargs may carry the limit inside them; don't guess.
-        if not limit.search(args) and "**" not in args and line not in reported:
+        if not limit.search(args) and "**" not in args and line not in reported and not _limited_elsewhere(text, m, args, assigned):
             reported.add(line)
             yield from _report_spans(info, path, text, lines, [m.start()], "")
+
+
+OUTPUT_LIMIT = re.compile(r"max_(output_|completion_)?tokens|max_new_tokens|maxTokens|maxOutputTokens")
+# What a call is given its settings by: config=cfg, generationConfig: cfg, {...base}, or one name as its only argument.
+SETTINGS_BY_NAME = re.compile(r"\b(?:config|generation_config|generationConfig)\s*[=:]\s*([\w.]+)\s*(?=[,)}\n])|\.\.\.([\w.]+)|^[^(]*\(\s*([\w.]+)\s*\)$")
+RECEIVER = re.compile(r"([\w.]+)$")
+
+
+def _limited_elsewhere(text: str, call: re.Match[str], args: str, assigned: dict[str, list[re.Match[str]]]) -> bool:
+    """Whether settings the call takes by name, or the model object it is made on, were given an output limit where they
+    were made: the nearest assignment above the call, or else the first one below it (self.config, set in a later method).
+    `assigned` keeps each name's assignments, so that a file with many calls is searched once for each name."""
+    names = [next(filter(None, m.groups())) for m in SETTINGS_BY_NAME.finditer(args)]
+    receiver = RECEIVER.search(text, max(0, call.start() - 100), call.start())
+    for name in names + ([receiver.group(1)] if receiver else []):
+        if name not in assigned:
+            assigned[name] = list(re.finditer(rf"(?<![\w.]){re.escape(name)}(?:\.(?:{OUTPUT_LIMIT.pattern})|\s*:[^=\n]+)?\s*=(?!=)", text))
+        made = assigned[name]
+        nearest = next((m for m in reversed(made) if m.end() <= call.start()), made[0] if made else None)
+        if nearest is None:
+            continue
+        line_end = text.find("\n", nearest.end())
+        opens = re.compile(r"[(\[{]").search(text, nearest.end(), line_end if line_end >= 0 else len(text))
+        value = _bracketed(text, nearest.end(), opens.group()) if opens else text[nearest.start():line_end]
+        if OUTPUT_LIMIT.search(nearest.group() + value):
+            return True
+    return False
 
 
 @rule("ACR-AI-006", "Provider API key exposed to the browser (LLM02 Sensitive Information Disclosure)", Severity.CRITICAL,
@@ -223,7 +257,8 @@ SECRET_STATED = re.compile(r"(?i)(?<![a-z])(password|passwd|api[ _-]?key|secret|
 def unbounded_agent_loop(path, text, lines):
     info = unbounded_agent_loop.info
     explicit = re.compile(r"\b(max_iterations|max_turns|max_steps|recursion_limit)\s*=\s*(None|-1|float\(['\"]inf)")
-    yield from line_matches(info, path, lines, explicit)
+    training = _training_steps(text)
+    yield from (f for f in _code_matches(info, path, text, lines, explicit) if f.line not in training)
     agentic = re.compile(r"tool_calls|tool_use|stop_reason|finish_reason|run_tool|execute_tool|\.invoke\(|\.step\(")
     bounded = re.compile(r"max_(steps|iterations|turns|tool_calls)|\bstep(s)?\s*[<>]=?|\biteration|\bturns?\s*[<>]=?|budget|timeout")
     for i, line in enumerate(lines, start=1):
@@ -232,6 +267,33 @@ def unbounded_agent_loop(path, text, lines):
         body = "\n".join(lines[i:i + 30])
         if agentic.search(body) and not bounded.search(body):
             yield make(info, path, i, "A `while True` agent loop only stops when the model decides to.")
+
+
+# max_steps=-1 is how Hugging Face's TrainingArguments, the configs built on it (SFTConfig, GRPOConfig) and Lightning's
+# Trainer say "not set": the epochs bound the run.
+TRAINING_CALL = re.compile(r"(?i:train)\w*$|\b(SFT|DPO|GRPO|PPO|ORPO|KTO|CPO|RLOO|Reward)Config$")
+TRAINING_OPTION = re.compile(r"\b(TrainingArguments|num_train_epochs|learning_rate|per_device_\w*batch_size|gradient_accumulation_steps)\b")
+
+
+def _training_steps(text: str) -> set[int]:
+    """The lines that set max_steps for a training run, not for an agent."""
+    out, around = set(), []                             # around: the calls that the position is inside, innermost last
+    calls = [(a, b) for a, b in _structure(text)[0].items() if text[a] == "(" and b][::-1]
+    for m in re.finditer(r"\bmax_steps\s*=\s*(?:-1|None)", text):
+        while calls and calls[-1][0] < m.start():
+            while around and around[-1][1] <= calls[-1][0]:
+                around.pop()
+            around.append(calls.pop())
+        while around and around[-1][1] <= m.start():
+            around.pop()
+        if around:
+            start, end = around[-1]
+            training = TRAINING_CALL.search(text[max(0, start - 80):start]) or TRAINING_OPTION.search(text[start:end])
+        else:
+            training = TRAINING_OPTION.search(text)
+        if training:
+            out.add(_line(text, m.start()))
+    return out
 
 
 @rule("ACR-AI-010", "Coding agent run with its permission checks or sandbox turned off (LLM06 Excessive Agency)",

@@ -19,9 +19,10 @@ HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 # letters differ, which is how such a header is told from a directory that is really called w/.
 MNEMONIC = re.compile(r'^diff --git "?([ciow])/.* "?(?!\1)([ciow])/')
 # The user's git settings must not change what is reviewed: diff.mnemonicPrefix and diff.noprefix change the file names,
-# an external diff or a textconv filter prints something other than the file's own lines. T is a change of type: a
-# symbolic link replaced by a file, whose every line is new.
-DIFF = ("diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+# an external diff or a textconv filter prints something other than the file's own lines, and diff.renames=copies shows a
+# new file as the lines in which it differs from another one. T is a change of type: a symbolic link replaced by a file,
+# whose every line is new.
+DIFF = ("diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/",
         "--diff-filter=ACMRT")
 # --text for the diff the changed lines are read from: a `*.py -diff` or `binary` line in .gitattributes, which a pull
 # request can add itself, otherwise prints "Binary files differ" and the file's changes go unreviewed. Files that really
@@ -80,6 +81,11 @@ def in_work_tree(root: Path) -> bool:
     `git diff` outside a repository does not fail the way `git ls-files` does."""
     return subprocess.run(["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
                           capture_output=True, text=True).stdout.strip() == "true"
+
+
+def prefix(root: Path) -> str:
+    """Where `root` is in its repository: "services/api/", or "" at the top of it and outside of git."""
+    return _git(root, "rev-parse", "--show-prefix").removesuffix("\n") if in_work_tree(root) else ""
 
 
 def unquote(name: str) -> str:
@@ -178,10 +184,11 @@ def staged_text(root: Path, path: str, max_bytes: int, commit: str = "") -> str 
     return source_text(data)
 
 
-def differing(root: Path, commit: str) -> set[str]:
+def differing(root: Path, commit: str = "") -> set[str]:
     """The files whose content on disk is not the one in `commit`: another branch is checked out, or an edit is not
-    committed yet."""
-    return {name for name in _git(root, *DIFF[:-1], "--no-renames", "--name-only", "-z", commit, "--").split("\0") if name}
+    committed yet. Without `commit`, not the one in the index: an edit is not staged."""
+    return {name for name in _git(root, *DIFF[:-1], "--no-renames", "--name-only", "-z", *([commit] if commit else []), "--").split("\0")
+            if name}
 
 
 def _walk(root: Path) -> list[str]:

@@ -206,11 +206,21 @@ def _drop_below(result: ReviewResult, floor: str | None) -> None:
 DIFF_HEADER = re.compile(r"^(diff |\+\+\+ |Index: |Binary files |Only in )", re.M)
 
 
+# Hunks of the formats that are not unified: a merge commit against all its parents, `diff -c`, and diff without options.
+COMBINED_HUNK = re.compile(r"^@@@+ -", re.M)
+UNIFIED_HUNK = re.compile(r"^@@ -", re.M)
+OTHER_HUNK = re.compile(r"^(\*{15}|\d+(,\d+)?[acd]\d+(,\d+)?)\r?$", re.M)
+
+
 def _wrong_diff(text: str, root: Path) -> str:
     """Why a patch gives nothing to review although it is not empty, or "". It would pass as a change without findings."""
     from .diff import parse_unified_diff
     if text.strip() and not DIFF_HEADER.search(text):
         return "not a unified diff in UTF-8 (an error page, or a file PowerShell's > wrote as UTF-16?)."
+    if COMBINED_HUNK.search(text):
+        return "it has the combined diff of a merge (@@@), which is not reviewed. Compare with one side: git diff BASE...HEAD."
+    if OTHER_HUNK.search(text) and not UNIFIED_HUNK.search(text):
+        return "not a unified diff; make it with git diff or diff -u."
     changed = [path for path, file in parse_unified_diff(text).items() if file.added_lines]
     if changed and not any(os.path.lexists(root / path) for path in changed):
         return (f"none of its files is under --root {root}, e.g. {changed[0]}. Its paths must start at --root, and the "

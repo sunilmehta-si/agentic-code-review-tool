@@ -61,9 +61,9 @@ def _cell(text: str) -> str:
     return re.sub(r"[\r\n]+", " ", text).replace("|", "\\|")
 
 
-def _location(f: Finding, base: str | None) -> str:
+def _location(f: Finding, base: str | None, prefix: str = "") -> str:
     text = f"`{_cell(f.path)}:{f.line}`"
-    return f"[{text}]({base}/{quote(f.path, errors='surrogateescape')}#L{f.line})" if base else text
+    return f"[{text}]({base}/{quote(prefix + f.path, errors='surrogateescape')}#L{f.line})" if base else text
 
 
 def _by_area(findings: list[Finding]) -> list[str]:
@@ -114,7 +114,7 @@ def to_markdown(result: ReviewResult, threshold: Severity | None = Severity.HIGH
         header = ["| | Severity | Location | Issue | Rule |", "|---|---|---|---|---|"]
         rows = []
         for f in shown:
-            rows.append(f"| {ICON[f.severity]} | {f.severity.label()} | {_location(f, base)} | {_cell(f.title)} | `{f.rule_id}` |")
+            rows.append(f"| {ICON[f.severity]} | {f.severity.label()} | {_location(f, base, result.prefix)} | {_cell(f.title)} | `{f.rule_id}` |")
         # Findings are sorted most severe first, so the visible rows are the ones that matter.
         lines += ["", *header, *rows[:TABLE_ROWS]]
         if len(rows) > TABLE_ROWS:
@@ -182,7 +182,7 @@ def to_sarif(result: ReviewResult) -> str:
         results.append({
             "ruleId": f.rule_id, "level": SARIF_LEVEL[f.severity],
             "message": {"text": " ".join(x for x in (f.title, f.ai_explanation or f.detail) if x)[:1000]},
-            "locations": [{"physicalLocation": {"artifactLocation": {"uri": quote(f.path, errors="surrogateescape")}, "region": region}}],
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": quote(result.prefix + f.path, errors="surrogateescape")}, "region": region}}],
             # Lets code scanning follow the same alert across commits even when line numbers shift.
             **({"partialFingerprints": {"acrFingerprint/v1": f.fingerprint}} if f.fingerprint else {}),
             "properties": {"tool": f.tool, "category": f.category, **({"aiVerdict": f.ai_verdict} if f.ai_verdict else {})},
@@ -212,7 +212,7 @@ def to_github(result: ReviewResult) -> str:
     and they need no token, so they also work for pull requests from forks."""
     lines = []
     for f in _visible(result):
-        props = f"file={_escape(f.path, True)},line={max(1, f.line)}"
+        props = f"file={_escape(result.prefix + f.path, True)},line={max(1, f.line)}"
         if f.end_line and f.end_line > f.line:
             props += f",endLine={f.end_line}"
         props += f",title={_escape(f'{f.rule_id} {f.title}', True)}"
@@ -240,7 +240,7 @@ def to_gitlab(result: ReviewResult) -> str:
         issues.append({"description": f"{f.title} ({f.rule_id})", "check_name": f.rule_id, "fingerprint": fp,
                        "severity": GITLAB_SEVERITY[f.severity], "categories": ["Security"],
                        "content": {"body": comment_body(f)},
-                       "location": {"path": f.path, "lines": {"begin": max(1, f.line)}}})
+                       "location": {"path": result.prefix + f.path, "lines": {"begin": max(1, f.line)}}})
     return json.dumps(issues, indent=2)
 
 

@@ -136,7 +136,7 @@ def _not_commented(result: ReviewResult, shown: list[Finding], already: dict[str
 def build_review(result: ReviewResult, threshold: Severity | None, commit_id: str | None, already: dict[str, list] | None = None) -> dict:
     shown = [f for f in result.findings if f.ai_verdict != "false_positive"]
     fresh = _not_commented(result, shown, already or {})
-    comments = [{"path": f.path, "line": _comment_line(result, f), "side": "RIGHT",
+    comments = [{"path": result.prefix + f.path, "line": _comment_line(result, f), "side": "RIGHT",
                  "body": comment_body(f) + (f"\n\n{MARKER.format(f.fingerprint)}" if f.fingerprint else "")}
                 for f in fresh[:MAX_INLINE]]
     body = to_markdown(result, threshold)

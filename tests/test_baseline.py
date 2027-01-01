@@ -77,6 +77,27 @@ class BaselineTests(unittest.TestCase):
                 self.assertEqual(run(self.root, "baseline", "--check")[0], 2)
 
 
+class MergedFindingTests(unittest.TestCase):
+    def test_a_finding_merged_into_a_scanners_is_known_when_the_scanner_does_not_run(self):
+        from unittest import mock
+
+        from agentic_code_review import baseline
+        from agentic_code_review.engine import review
+        from agentic_code_review.models import Finding, Severity
+        from agentic_code_review.scanners.tools import Scanner
+        root = git_repo({"app.py": "import subprocess\nsubprocess.run(cmd, shell=True)\n"})
+        fake = Scanner("semgrep", "semgrep", frozenset({"app"}),
+                       lambda root, files: [Finding("semgrep:shell", "shell", Severity.CRITICAL, "app.py", 2, "semgrep", "app-security")])
+        with mock.patch("agentic_code_review.engine.available_scanners", return_value=[fake]):
+            result = review(root, full=True)
+            self.assertEqual([f.rule_id for f in result.findings], ["semgrep:shell"])          # credits ACR-APP-002
+            self.assertEqual(baseline.write(root, result), 2)
+            self.assertEqual((baseline.stale(root, result), baseline.lowered(root, result)), ([], []))
+            self.assertEqual(baseline.apply(root, result, baseline.load(root)), 1)
+        code, out = run(root, "review", "--all")                                               # --no-scanners, as the hook
+        self.assertEqual((code, json.loads(out)["findings"]), (0, []))
+
+
 class CopiesOfOneLine(unittest.TestCase):
     """Two lines with the same text in a file have the same fingerprint, so an entry says how many it stands for."""
     LINE = "os.system(cmd)\n"

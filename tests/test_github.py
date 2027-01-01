@@ -79,7 +79,7 @@ class ActionStepTests(unittest.TestCase):
             for path, body in (reports or {}).items():
                 (Path(d) / "reports" / path).write_text(body)
             env["ACR"] = "\n".join([f'cp "{d}/reports/{path}" .' for path in reports or {}] + [env.get("ACR", "exit 0")])
-            for tool, body in (("python", f'exec "{sys.executable}" "$@"'), ("acr", 'echo "$@" > args\n' + env.pop("ACR"))):
+            for tool, body in (("python", env.pop("PYTHON", f'exec "{sys.executable}" "$@"')), ("acr", 'echo "$@" > args\n' + env.pop("ACR"))):
                 (tools / tool).write_text(f"#!/bin/sh\n{body}\n")
                 (tools / tool).chmod(0o755)
             proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=work, capture_output=True,
@@ -106,6 +106,27 @@ class ActionStepTests(unittest.TestCase):
         self.assertEqual(action["inputs"]["fail-on"]["default"], "")
         self.assertNotIn("--fail-on", self.run_step("Review the pull request", {}, self.REPORTS, FAIL_ON="")[2])
         self.assertIn("--fail-on medium", self.run_step("Review the pull request", {}, self.REPORTS, FAIL_ON="medium")[2])
+
+    def test_an_event_without_a_base_branch_is_said_to_review_nothing(self):
+        proc, _, _ = self.run_step("Review the pull request", {}, self.REPORTS, ANNOTATIONS="true", GITHUB_EVENT_NAME="push", ACR="cat summary >&2")
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("::warning title=agentic-code-review-tool::Nothing was reviewed: the event push has no pull request", proc.stdout)
+        self.assertIn("Nothing was reviewed", proc.stderr)                                  # in the job summary, before acr's own
+        proc, _, did = self.run_step("Review the pull request", {}, self.REPORTS, BASE_REF="main", GITHUB_EVENT_NAME="pull_request")
+        self.assertNotIn("::warning", proc.stdout)
+        self.assertIn("--base origin/main", did)
+
+    def test_the_ai_reviewer_of_the_repositorys_config_is_used_unless_the_input_names_one(self):
+        self.assertEqual(yaml.safe_load((ROOT / "action.yml").read_text())["inputs"]["ai"]["default"], "")
+        for value, want in (("", None), ("none", "--ai none"), ("claude", "--ai claude")):
+            did = self.run_step("Review the pull request", {}, self.REPORTS, AI=value)[2]
+            self.assertIn(want, did) if want else self.assertNotIn("--ai", did)
+
+        def installs(ai, config):
+            return "[claude]" in self.run_step("Install agentic-code-review-tool", {".acr.yml": config}, AI=ai, ACTION_PATH="/a",
+                                               PYTHON='echo "$@" > args')[2]
+        self.assertEqual([installs(*case) for case in (("claude", ""), ("", "ai: claude\n"), ("", 'ai: "claude"  # verify\n'), ("none", "ai: claude\n"),
+                                                       ("", "# ai: claude\n"), ("openai", "ai: claude\n"))], [True, True, True, False, False, False])
 
     def test_reports_that_the_pull_request_brings_are_not_taken_for_acrs(self):
         clean = {"acr-report.json": '{"findings": [], "gate": {"blocking": 0}}', "acr-summary.md": "all clean\n", "acr.sarif": "{}\n"}
@@ -168,6 +189,27 @@ class DocumentedPipelineTests(unittest.TestCase):
         proc = self.run_documented("Azure DevOps", SYSTEM_PULLREQUEST_TARGETBRANCH="refs/heads/main")
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("ACR-APP-002", (self.work / "c/acr.xml").read_text())
+
+
+class SubdirectoryRootTests(unittest.TestCase):
+    def test_what_github_and_gitlab_place_on_a_file_has_its_path_in_the_repository(self):
+        """--root services/api: the findings' paths start there, but a comment or an alert on Dockerfile is on no file."""
+        from agentic_code_review import report
+        repo = git_repo({"services/my api/x.txt": "x\n"})
+        root = repo / "services" / "my api"
+        (root / "Dockerfile").write_text("FROM python:latest\nUSER 1000\n")
+        result = review(root, use_scanners=False)
+        self.assertEqual([f.path for f in result.findings], ["Dockerfile"])
+        where = "services/my api/Dockerfile"
+        with mock.patch.dict(os.environ, {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "abc",
+                                          "GITHUB_EVENT_PATH": ""}):
+            posted = build_review(result, Severity.HIGH, None)
+        self.assertEqual([c["path"] for c in posted["comments"]], [where])
+        self.assertIn("(https://github.com/o/r/blob/abc/services/my%20api/Dockerfile#L1)", posted["body"])
+        self.assertIn(f"file={where},line=1", report.to_github(result))
+        self.assertEqual(json.loads(report.to_gitlab(result))[0]["location"]["path"], where)
+        placed = json.loads(report.to_sarif(result))["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+        self.assertEqual(placed["artifactLocation"]["uri"], "services/my%20api/Dockerfile")
 
 
 class RepeatCommentTests(unittest.TestCase):

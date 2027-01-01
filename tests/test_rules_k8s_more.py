@@ -253,6 +253,13 @@ class CommittedSecretValues(unittest.TestCase):
         for text in ("<YOUR_HUGGINGFACE_TOKEN>", "changeme", "${HF_TOKEN}", "REPLACE_WITH_TOKEN\n"):
             self.assertEqual(self.found("Secret", "data", base64.b64encode(text.encode()).decode()), [], text)
 
+    def test_a_value_that_is_only_a_variable_is_filled_in_later(self):
+        for value in ("$(DB_PASSWORD)", "$DB_PASSWORD", "'$(API_TOKEN)'"):
+            for kind, field in (("Secret", "stringData"), ("ConfigMap", "data")):
+                self.assertEqual(self.found(kind, field, value), [], value)
+        for value in ("$ecret" + "Passw0rd", "pre$(X)" + "hunter2hunter2"):
+            self.assertEqual(self.found("Secret", "stringData", value), ["ACR-K8S-011"], value)
+
     def test_real_values_are_still_reported(self):
         import base64
         for raw in (b"hunter2", b"\x8a<\x01>\xffkey", b"exchange-server-password"):
@@ -386,10 +393,32 @@ class ObjectsInsideAList(unittest.TestCase):
         for want in (("ACR-K8S-007", 12), ("ACR-K8S-009", 12), ("ACR-K8S-013", 15), ("ACR-K8S-011", 20), ("ACR-K8S-010", 27)):
             self.assertIn(want, found)
 
+    def test_a_list_named_after_what_it_holds(self):
+        role = "  metadata:\n    name: all\n  rules:\n  - verbs: ['*']\n    resources: ['*']\n    apiGroups: ['*']\n"
+        head = "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleList\nitems:\n"
+        for first in ("- kind: ClusterRole\n", "- apiVersion: rbac.authorization.k8s.io/v1\n"):    # an item may leave its kind out
+            self.assertEqual([(f.rule_id, f.line) for f in run_rules("roles.yaml", head + first + role, K8S)], [("ACR-K8S-010", 8)], first)
+        self.assertEqual(run_rules("x.yaml", "kind: AllowList\nitems:\n- a\n- name: b\n", K8S), [])
+
     def test_a_list_of_nothing_or_of_harmless_objects_is_quiet(self):
         for items in ("- oops\n-\n", "- apiVersion: v1\n  kind: ConfigMap\n  data:\n    a: b\n"):
             self.assertEqual(self.found(items), set(), items)
         self.assertEqual(run_rules("all.yaml", "apiVersion: v1\nkind: List\nitems: oops\n", K8S), [])
+
+
+class IngressFromNobodyInParticular(unittest.TestCase):
+    def found(self, *rule):
+        src = ("apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web\nspec:\n  podSelector: {}\n  ingress:\n"
+               + "".join(f"  {line}\n" for line in rule))
+        return [f.line for f in run_rules("np.yaml", src, K8S) if f.rule_id == "ACR-K8S-019"]
+
+    def test_an_empty_from_is_everyone(self):
+        for rule in (("- {}",), ("- from: []",), ("- from:",), ("- from: []", "  ports: []")):
+            self.assertEqual(self.found(*rule), [8], rule)
+
+    def test_a_rule_with_a_port_or_a_peer_is_narrower(self):
+        for rule in (("- ports:", "  - port: 80"), ("- from: []", "  ports:", "  - port: 80"), ("- from:", "  - podSelector: {}")):
+            self.assertEqual(self.found(*rule), [], rule)
 
 
 class ExposedServiceSourceRanges(unittest.TestCase):
