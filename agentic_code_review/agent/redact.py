@@ -81,6 +81,11 @@ _VALUE_FIELD = r"""["']?value["']?[ \t]{0,40}[:=][ \t]{0,40})("[^"\r\n]*"|'[^'\r
 NAME_FIELD = re.compile(r"""(?i)\bname["']?[ \t]{0,40}[:=][ \t]{0,40}["']?([\w.-]{1,100})["']?[ \t]{0,40},?[ \t]{0,40}\r?$""")
 NAME_AND_VALUE = re.compile(r"""(?i)(\bname["']?[ \t]{0,40}[:=][ \t]{0,40}["']?([\w.-]{1,100})["']?[ \t]{0,40},[ \t]{0,40}""" + _VALUE_FIELD)
 VALUE_LINE = re.compile(r"(?i)([+ -]?[ \t]*" + _VALUE_FIELD)
+# The same in XML, which has no comma between the two: <add key="DbPassword" value="..."/> of a .NET web.config, <property
+# name="password" value="..."/> of a Spring or Hibernate file, <entry key="password">...</entry> of Java's properties; and an
+# element of that name, <password>...</password>, as in Maven's settings.xml.
+XML_ATTRIBUTES = re.compile(r"""(?i)(\b(?:name|key)\s{0,20}=\s{0,20}["']([\w.:-]{1,100})["'](?:\s{1,80}value\s{0,20}=\s{0,20}["']|[ \t]{0,20}>))([^"'<>\s]+)(?=["'<])""")
+XML_ELEMENT = re.compile(r"(?i)(<([\w.:-]{0,80}" + _SECRET_WORD + r"[\w.:-]{0,80})>)([^<>\s]+)(?=</)")
 # Every value of a Kubernetes Secret, whatever its key is called: ACR-K8S-011 reports them all. The lines may be a diff's.
 DOCUMENT_START = re.compile(r"[+ -]?---(\s|$)|diff --git ")
 SECRET_KIND = re.compile(r"""[+ -]?kind:[ \t]*["']?Secret["']?[ \t]*(#.*)?\r?""")
@@ -247,6 +252,11 @@ def redact(text: str) -> str:
         named = env_secret(name, re.sub(r"[-+.]", "", value)) and not REFERENCE_NAME.search(name) and not ABOUT_A_SECRET.search(name)
         return m.group(1) + "[REDACTED]" if named and not plain else m.group(0)
     text = ENV_OR.sub(_default, ENV_DEFAULT.sub(_default, text))
+
+    def _xml(m: re.Match) -> str:
+        name, value = m.group(2), m.group(3)
+        return m.group(1) + "[REDACTED]" if _credential_like(name, value) and not FORMAT_FIELD.fullmatch(value) and env_secret(name, value) else m.group(0)
+    text = XML_ELEMENT.sub(_xml, XML_ATTRIBUTES.sub(_xml, text))
 
     def _env_legacy(m: re.Match) -> str:
         value = m.group(4).strip("\"'")

@@ -552,6 +552,19 @@ class UnquotedValuesTests(unittest.TestCase):
                       "- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: {name: db, key: password}\n"):
             self.assertEqual(redact(entry), entry)
 
+    def test_a_password_in_xml_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("+      <password>%s</password>", "<ns:apiKey>%s</ns:apiKey>", '<add key="DbPassword" value="%s" />', "<db.password>%s</db.password>",
+                     "<property name='password' value='%s'/>", '<property name="connection.password">%s</property>',
+                     '<entry key="api.token">%s</entry>', '<parameter name="secret"\n           value="%s"/>'):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ("<password>${env.DB_PASSWORD_1}</password>", "<Token>{token1}</Token>", "<label>Password 1</label>", '<string name="password">Password</string>',
+                     '<add key="TokenLifetimeMinutes" value="60" />', '<add key="tokenUrl" value="https://login.example.com/v2" />',
+                     "<jwt-token.version>0.11.5-RC1</jwt-token.version>", "<maxTokens>4096</maxTokens>", '<input name="username" value="admin-1">',
+                     '<input type="password" name="password" value="{{ pw1 }}">', "<passwordPolicy>min-8-chars</passwordPolicy>",
+                     "<PasswordInput>", "if token<password1 and b>c2</3"):
+            self.assertEqual(redact(line), line)
+
     def test_every_value_of_a_kubernetes_secret_is_masked(self):
         from agentic_code_review.agent.redact import redact
         manifest = ("apiVersion: v1\nkind: Secret\nmetadata:\n  name: app-db\nstringData:\n  dsn: %s\n  config.ini: |\n    [db]\n    pw %s\n"
