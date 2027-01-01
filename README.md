@@ -225,8 +225,9 @@ Re-runs on new pushes don't repeat inline comments that were already posted, and
 | `sarif-file` | `acr.sarif` | SARIF path for code scanning (empty to skip) |
 
 Outputs: `findings`, `blocking` (counts) and `report-file` (the JSON report, which includes the gate decision).
-Run it on `pull_request`. On an event without a base branch (`push`, `schedule`, `merge_group`) there is no change to review:
-the action warns that nothing was reviewed, and passes.
+Run it on `pull_request`. On an event without a base branch (`push`, `schedule`, `merge_group`), and on `pull_request_target`,
+where `actions/checkout` gives the base branch by default, there is no change to review: the action warns that nothing was
+reviewed, and passes.
 Use `fetch-depth: 0` so the PR diff is exact; on a shallow clone `acr` falls back to a direct diff and says so.
 
 ## AI review

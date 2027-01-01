@@ -75,6 +75,7 @@ class ActionStepTests(unittest.TestCase):
             tools.mkdir()
             for path, body in files.items():
                 (work / path).write_text(body)
+            subprocess.run(["sh", "-ec", env.pop("CHECKOUT", "")], cwd=work, check=True, capture_output=True)
             (Path(d) / "reports").mkdir()
             for path, body in (reports or {}).items():
                 (Path(d) / "reports" / path).write_text(body)
@@ -115,6 +116,18 @@ class ActionStepTests(unittest.TestCase):
         proc, _, did = self.run_step("Review the pull request", {}, self.REPORTS, BASE_REF="main", GITHUB_EVENT_NAME="pull_request")
         self.assertNotIn("::warning", proc.stdout)
         self.assertIn("--base origin/main", did)
+
+    def test_a_checkout_of_the_base_branch_is_said_to_review_nothing(self):
+        # What actions/checkout gives on pull_request_target: the base branch, which has nothing of the pull request.
+        commit = "git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m"
+        base = f"git init -q; {commit} base; git update-ref refs/remotes/origin/main HEAD; "
+        for event, checkout, nothing in (("pull_request_target", base, True), ("pull_request", base + f"{commit} change", False)):
+            proc, _, did = self.run_step("Review the pull request", {}, self.REPORTS, BASE_REF="main", GITHUB_EVENT_NAME=event, CHECKOUT=checkout,
+                                         POST_REVIEW="true", ANNOTATIONS="true", ACR="cat summary >&2 || true")
+            self.assertEqual("::warning title=agentic-code-review-tool::Nothing was reviewed: " in proc.stdout, nothing, event)
+            self.assertEqual("Nothing was reviewed" in proc.stderr, nothing, event)
+            self.assertEqual("--github-review" in did, not nothing, event)       # no comment that there are no blocking issues
+            self.assertIn("--base origin/main", did)
 
     def test_the_ai_reviewer_of_the_repositorys_config_is_used_unless_the_input_names_one(self):
         self.assertEqual(yaml.safe_load((ROOT / "action.yml").read_text())["inputs"]["ai"]["default"], "")

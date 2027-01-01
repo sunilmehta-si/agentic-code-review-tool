@@ -5,10 +5,11 @@ They only run on files that import an LLM/agent library (see classify.AI_IMPORT_
 """
 from __future__ import annotations
 
+import bisect
 import re
 
 from ..models import Severity
-from .app import _bracketed, _code_matches, _line, _python_strings, _report_spans, _string_end, _structure, _within
+from .app import _bracketed, _code_matches, _line, _python_strings, _report_spans, _string_end, _string_spans, _structure, _within
 from .base import is_test, line_matches, make, rule
 
 AI = ["ai-code"]
@@ -97,8 +98,31 @@ def excessive_agency(path, text, lines):
     pat = re.compile(r"allow_dangerous_(code|requests|deserialization)\s*=\s*True|\b(ShellTool|PythonREPLTool|BashProcess|PythonAstREPLTool|TerminalTool)\(|dangerouslyAllowCommands|auto_approve\s*=\s*True|human_in_the_loop\s*=\s*False")
     yield from _code_matches(excessive_agency.info, path, text, lines, pat)
     # load_tools(["terminal", "python_repl", ...]) hands the agent a shell or an interpreter by name.
-    by_name = re.compile(r"""load_tools\([^)]*["'](terminal|python_repl|shell|bash|requests_all|requests_post)["']""")
-    yield from line_matches(excessive_agency.info, path, lines, by_name)
+    by_name = re.compile(r"""["'](terminal|python_repl|shell|bash|requests_all|requests_post)["']""")
+    for start, call in _outer_calls(path, text, re.compile(r"(?<!def )load_tools\(")):
+        if name := by_name.search(call):
+            for f in _report_spans(excessive_agency.info, path, text, lines, [start], ""):
+                last = _line(text, start + name.start())
+                f.end_line = last if last > f.line else None
+                yield f
+
+
+def _outer_calls(path: str, text: str, pattern: re.Pattern[str]):
+    """(position, text) of each call that `pattern` opens, over as many lines as it takes, its comments blanked. One inside
+    another is part of that one, and a string that shows a call makes none."""
+    strings, end = None, 0
+    for m in pattern.finditer(text):
+        if m.start() < end:
+            continue
+        strings = _string_spans(path, text) if strings is None else strings
+        if not _within(strings, m.start()):
+            call = _bracketed(text, m.start(), "(")
+            end = m.start() + len(call)
+            yield m.start(), COMMENT_IN_CALL.sub(lambda c: " " * len(c.group()), call)
+
+
+# A comment on a line of its own, or after the comma or bracket that ends a line of the call.
+COMMENT_IN_CALL = re.compile(r"(?m)(?:^|(?<=[,(\[{]))[ \t]*(?:#|//)[^\n]*$")
 
 
 @rule("ACR-AI-004", "Untrusted model code or weights loaded (LLM03 Supply Chain)", Severity.HIGH, "ai-security", AI,
@@ -149,11 +173,11 @@ def unbounded(path, text, lines):
     call = re.compile(r"(?<!\.threads)\.(chat\.completions|completions|messages|responses)\.(create|stream|parse)\("
                       r"|\.generate_content(_stream|_async)?\(|\.generateContent(Stream)?\(")
     limit = OUTPUT_LIMIT
-    strings = _python_strings(text) if path.endswith((".py", ".pyi")) else []
+    strings = _string_spans(path, text)
     reported, assigned = set(), {}
     for m in call.finditer(text):
         if _within(strings, m.start()):
-            continue                                       # a docstring that shows the call
+            continue                                       # a docstring, or a page's sample code, that shows the call
         # at most 40 lines: a lone bracket in a prompt's text leaves the call without an end
         args = "\n".join(_bracketed(text, m.end() - 1, "(").split("\n")[:40])
         line = _line(text, m.start())
@@ -195,8 +219,13 @@ def _limited_elsewhere(text: str, call: re.Match[str], args: str, assigned: dict
       fix="Call the model from your server. Never ship provider keys in client bundles or NEXT_PUBLIC_/VITE_ variables.",
       references=[OWASP_LLM])
 def key_in_browser(path, text, lines):
-    pat = re.compile(r"dangerouslyAllowBrowser\s*:\s*true|\b(NEXT_PUBLIC|VITE|REACT_APP)_(OPENAI|ANTHROPIC|GEMINI|GROQ|MISTRAL)\w*KEY")
-    yield from line_matches(key_in_browser.info, path, lines, pat)
+    if is_test(path):      # a test that sets the flag runs in Node with a made-up key
+        return
+    pat = re.compile(r"(?P<flag>dangerouslyAllowBrowser\s*:\s*true)|\b(NEXT_PUBLIC|VITE|REACT_APP)_(OPENAI|ANTHROPIC|GEMINI|GROQ|MISTRAL)\w*KEY")
+    strings = _string_spans(path, text)
+    # an SDK's own error message names the flag; a variable is often named in quotes: process.env["VITE_OPENAI_API_KEY"]
+    used = {_line(text, m.start()): m.start() for m in pat.finditer(text) if not (m.group("flag") and _within(strings, m.start()))}
+    yield from _report_spans(key_in_browser.info, path, text, lines, used.values(), "")
 
 
 STRING_LITERAL = re.compile(r"""(?<![\w"'])([fF][rR]?|[rR][fF])?("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(`(?:[^`\\]|\\.)*`)""")
@@ -217,11 +246,24 @@ def prompt_logging(path, text, lines):
     completion's usage is the metadata the fix asks for."""
     call = re.compile(r"\b(logger|logging|log|console)\.(info|debug|warning|warn|log|error)\(")
     size = re.compile(r"\blen\([^()]*\)|[\w.]+\.length\b")
-    logged = re.compile(r"\b(\w+_)?(prompt|messages|completion|llm_response|model_output)\b(?!\.(usage|id|model|created)\b|\(|\s*=[^=])")
+    # a name such as available_tokens_for_completion holds a count
+    value = re.compile(r"\b(?!\w*tokens?_)(\w+_)?(prompt|messages|completion|llm_response|model_output)\b(?!\.(usage|id|model|created)\b|\(|\s*=[^=])")
+
+    def logged(arguments: str) -> bool:
+        if not path.endswith((".py", ".pyi")):
+            arguments = re.sub(r"(?<=[{,])\s*\w+\s*:", "", arguments)          # a key of an object, { prompt: n }
+        return bool(value.search(size.sub("", arguments)))
+
     for f in line_matches(prompt_logging.info, path, lines, call):
         code = _without_text(lines[f.line - 1])
-        if any(logged.search(size.sub("", _bracketed(code, m.start(), "("))) for m in call.finditer(code)):
+        if any(logged(arguments) for _, arguments in _outer_calls("", code, call)):
             yield f
+    # The same over several lines; not one with a triple-quoted text in it, or one that never closes.
+    for start, whole in _outer_calls(path, text, call):
+        if "\n" in whole and whole.endswith(")") and '"""' not in whole and "'''" not in whole and logged(_without_text(whole)):
+            for f in _report_spans(prompt_logging.info, path, text, lines, [start], ""):
+                f.end_line = f.line + whole.count("\n")
+                yield f
 
 
 @rule("ACR-AI-008", "Secret or credential placed in a system prompt (LLM07 System Prompt Leakage)", Severity.HIGH,
@@ -279,6 +321,7 @@ def _training_steps(text: str) -> set[int]:
     """The lines that set max_steps for a training run, not for an agent."""
     out, around = set(), []                             # around: the calls that the position is inside, innermost last
     calls = [(a, b) for a, b in _structure(text)[0].items() if text[a] == "(" and b][::-1]
+    options = [m.start() for m in TRAINING_OPTION.finditer(text)]
     for m in re.finditer(r"\bmax_steps\s*=\s*(?:-1|None)", text):
         while calls and calls[-1][0] < m.start():
             while around and around[-1][1] <= calls[-1][0]:
@@ -288,9 +331,10 @@ def _training_steps(text: str) -> set[int]:
             around.pop()
         if around:
             start, end = around[-1]
-            training = TRAINING_CALL.search(text[max(0, start - 80):start]) or TRAINING_OPTION.search(text[start:end])
+            training = TRAINING_CALL.search(text[max(0, start - 80):start]) \
+                or bisect.bisect_left(options, start) < bisect.bisect_left(options, end)
         else:
-            training = TRAINING_OPTION.search(text)
+            training = options
         if training:
             out.add(_line(text, m.start()))
     return out

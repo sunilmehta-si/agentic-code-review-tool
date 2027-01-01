@@ -83,6 +83,15 @@ class ReportTests(unittest.TestCase):
         md = report.to_markdown(review(root, use_scanners=False))
         self.assertIn("**By area:** Containers 3 · App code 1", md)
 
+    def test_an_audit_of_every_file_is_not_called_a_review_of_the_change(self):
+        root = git_repo({"README.md": "x\n"})
+        for full, said in ((True, ("Reviewed **1** file(s).", "every line is reviewed</sub>", "No findings in the files reviewed")),
+                           (False, ("Reviewed **0** changed file(s).", "only changed lines are reviewed</sub>", "No findings on the changed lines"))):
+            result = review(root, full=full, use_scanners=False)
+            text = report.to_markdown(result) + report.to_junit(result)
+            for part in said:
+                self.assertIn(part, text)
+
     def test_false_positives_hidden_from_reports(self):
         root = git_repo({"README.md": "x\n"})
         (root / "Dockerfile").write_text("FROM python:latest\nUSER 1000\n")
@@ -381,6 +390,20 @@ class ScannerFailureTests(unittest.TestCase):
             result = review(root)
         self.assertEqual((result.scanners_run, result.scanners_failed), ([], {"semgrep": "timed out after 300s"}))
         self.assertIn("semgrep (timed out after 300s)", report.to_markdown(result))
+
+    def test_a_failed_scanner_is_named_whatever_the_format_and_when_a_baseline_is_written(self):
+        """An annotation, a Code Quality issue and a baseline entry are of findings: there a failure looked like a clean result."""
+        def boom(root, files):
+            raise tools.ScannerError("timed out after 300s")
+        fake = tools.Scanner("semgrep", "semgrep", frozenset({"*"}), boom)
+        root = git_repo({"README.md": "x\n"})
+        (root / "a.py").write_text("x = 1\n")
+        said = "acr: semgrep failed, so its checks did not run: timed out after 300s\n"
+        for args in (["review", "--format", "github"], ["review", "--format", "gitlab"], ["baseline"]):
+            with mock.patch("agentic_code_review.engine.available_scanners", return_value=[fake]), mock.patch.object(tools, "ALL_SCANNERS", [fake]), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main([*args, "--root", str(root)]), 0)
+            self.assertEqual(err.getvalue(), said, args)
 
     def test_output_an_adapter_cannot_read_fails_that_scanner_only(self):
         odd = json.dumps([{"code": "DL3007", "file": None, "line": "x"}])

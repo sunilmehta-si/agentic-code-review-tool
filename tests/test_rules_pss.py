@@ -102,6 +102,12 @@ class CapabilityRule(unittest.TestCase):
                          [(2, "LOW", "Adds IPC_LOCK, SYS_RAWIO, outside the Pod Security baseline set; expected only for "
                                      "RDMA (InfiniBand, GPUDirect).")])
 
+    def test_an_anchored_list_and_one_that_opens_on_the_next_line(self):
+        for src, line in (("capabilities:\n  add: &caps [SYS_ADMIN, CHOWN]\n", 2), ("capabilities:\n  add: &caps\n  - SYS_ADMIN\n", 3),
+                          ("capabilities:\n  add:\n    [CHOWN,\n     SYS_ADMIN]\n", 4), ("capabilities:\n  add:\n  - &admin SYS_ADMIN\n", 3)):
+            self.assertEqual(self.found(src), [(line, "HIGH", "Adds SYS_ADMIN, outside the Pod Security baseline set.")], src)
+        self.assertEqual(self.found("capabilities:\n  add: &caps [CHOWN]\n  drop: &no\n  - SYS_ADMIN\n"), [])
+
     def test_baseline_capabilities_drops_and_comments_are_quiet(self):
         src = ("capabilities:\n  drop: [ALL]\n  add:\n    # SYS_ADMIN was needed before 2.0\n    - NET_BIND_SERVICE\n"
                "    - SETUID  # SYS_PTRACE is not\nports:\n  - containerPort: 80\n")

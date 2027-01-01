@@ -165,6 +165,13 @@ class EnvironmentFileWrites(unittest.TestCase):
                f"          TITLE: ${{{{ github.event.pull_request.title }}}}\n        run: {run}\n")
         return [line for line, *_ in found(src, "ACR-GHA-015")]
 
+    def test_thousands_of_untrusted_names_in_one_file(self):
+        steps = "".join(f"      - run: echo $B{n} >> $GITHUB_ENV\n        env:\n          A{n}: ${{{{ github.head_ref }}}}\n" for n in range(1500))
+        src = "on: pull_request_target\njobs:\n  a:\n    steps:\n" + steps + "      - run: echo \"x=${A7}\" >> $GITHUB_ENV\n      - run: echo $A7B >> $GITHUB_ENV\n"
+        start = time.perf_counter()
+        self.assertEqual([line for line, *_ in found(src, "ACR-GHA-015")], [4505])
+        self.assertLess(time.perf_counter() - start, 8)                           # took 18 seconds
+
     def test_each_way_of_writing_the_file(self):
         for run in ('echo "T=$TITLE" >> "$GITHUB_ENV"', 'echo "T=$TITLE" | tee -a "$GITHUB_ENV"', "echo T=$TITLE | tee --append $GITHUB_ENV",
                     "echo $TITLE | tee $GITHUB_PATH", 'echo "T=$TITLE" >> ${{ github.env }}', 'echo "$TITLE" >> "${{ github.path }}"'):
@@ -207,6 +214,12 @@ class SecretsInheritedAboveUses(unittest.TestCase):
                "    # shared by every repository\n    with:\n      env: prod\n    uses: other-org/ci/.github/workflows/release.yml@v1\n")
         self.assertEqual(found(src, "ACR-GHA-008"),
                          [(7, "MEDIUM", "'other-org/ci/.github/workflows/release.yml@v1' receives every secret in this repository.")])
+
+    def test_inherit_in_quotes_is_the_same_word(self):
+        src = "on: push\njobs:\n  release:\n    uses: other-org/ci/.github/workflows/release.yml@v1\n    secrets: %s\n"
+        for value in ("'inherit'", '"inherit"', "inherit", "'inherit'  # all of them"):
+            self.assertEqual([line for line, *_ in found(src % value, "ACR-GHA-008")], [5], value)
+        self.assertEqual(found(src % "inherited", "ACR-GHA-008"), [])
 
 
 class ActorBotCheck(unittest.TestCase):

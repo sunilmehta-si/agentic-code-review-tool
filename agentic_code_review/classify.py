@@ -62,10 +62,10 @@ def kinds(path: str, text: str) -> set[str]:
 
 
 _MODULE_REFS = (
-    re.compile(r"^\s*from\s+([\w.]+)\s+import\b", re.M),             # python: from x import y
+    re.compile(r"^[ \t]*from\s+([\w.]+)\s+import\b", re.M),             # python: from x import y
     re.compile(r"""\bfrom\s+['"]([^'"]+)['"]"""),                   # js/ts: import ... from "x"
     re.compile(r"""\brequire\(\s*['"]([^'"]+)['"]"""),              # js: require("x")
-    re.compile(r"""^\s*import\s+['"]([^'"]+)['"]""", re.M),          # js: import "x"
+    re.compile(r"""^[ \t]*import\s+['"]([^'"]+)['"]""", re.M),          # js: import "x"
 )
 
 
@@ -74,7 +74,7 @@ _IMPORT = re.compile(r"(?:^|;)[ \t]*import[ \t]+([\w.]+(?:[ \t]+as[ \t]+\w+)?(?:
 
 
 # python: from pkg import a, b as c   or   from pkg import (a, b): the names may be the library, as in `from google import genai`
-_FROM_NAMES = re.compile(r"^[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]+(\([^)]*\)|[^\r\n#;(]+)", re.M)
+_FROM_NAMES = re.compile(r"^[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]+(\([^()]*\)|[^\r\n#;(]+)", re.M)
 # Libraries that ship as several packages named with an underscore: langchain_openai, langchain_core, autogen_agentchat.
 SPLIT_PACKAGES = ("langchain", "autogen")
 

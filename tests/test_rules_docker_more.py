@@ -1,3 +1,5 @@
+import time
+import time
 import unittest
 
 from agentic_code_review.rules.base import run_rules
@@ -318,6 +320,16 @@ class StagesNamedLikeTheirImage(unittest.TestCase):
         self.assertEqual(self.found("FROM golang AS golang\nRUN go build\nFROM golang\nUSER 1\n"), [1])
         self.assertEqual(self.found("FROM golang:1.25 AS golang\nFROM golang AS test\nFROM test\nUSER 1\n"), [])
 
+    def test_an_image_named_by_a_build_argument(self):
+        for text in ("ARG TAG=latest\nFROM python:${TAG}\n", "ARG BASE=python\nFROM $BASE AS run\n", 'ARG REG="docker.io/library" TAG=latest\nFROM ${REG}/python:${TAG}\n',
+                     "ARG TAG\nFROM python:${TAG:-latest}\n", "ARG REG\nFROM ${REG}/python:latest\n"):
+            self.assertEqual(self.found(text), [text.count("\n")], text)
+        self.assertEqual(self.found("ARG V=latest\nARG BASE=python:${V}\nFROM \\\n  ${BASE}\n"), [3])
+        for text in ("ARG TAG=3.12\nFROM python:${TAG}\n", "ARG TAG\nFROM python:${TAG}\n", "ARG BASE\nFROM $BASE\n", "ARG BASE=undefined\nFROM $BASE\n",
+                     "ARG BASE=build\nFROM golang:1.27 AS build\nFROM $BASE\n", "FROM golang:1.27\nARG TAG=latest\nFROM python:${TAG}\n",
+                     "ARG BASE=python@sha256:" + "a" * 64 + "\nFROM $BASE\n"):
+            self.assertEqual(self.found(text), [], text)
+
 
 class CopiedCredentials(unittest.TestCase):
     def test_the_json_form_of_copy_is_read(self):
@@ -353,6 +365,28 @@ class AddRemoteUrl(unittest.TestCase):
         self.assertFalse(self.found(f"ADD --chown=app:app --checksum={digest} https://example.com/tool.tgz /opt/"))
         self.assertTrue(self.found("ADD --chown=app:app https://example.com/tool.tgz /opt/"))
         self.assertTrue(self.found("ADD --checksum= https://example.com/tool.tgz /opt/"))
+
+    def test_the_url_in_each_form_of_the_instruction(self):
+        found = lambda text: [f.line for f in run_rules("Dockerfile", f"FROM debian:13\n{text}\nUSER 1\n", DF) if f.rule_id == "ACR-DOCKER-004"]  # noqa: E731
+        url = "https://example.com/tool.tgz"
+        for text, line in ((f'ADD ["{url}", "/opt/"]', 2), (f"ADD --chown=app \\\n    {url} \\\n    /opt/", 3), (f'ADD "{url}" /opt/', 2), (f"ADD a.txt {url} /opt/", 2),
+                           (f"ONBUILD ADD {url} /opt/", 2)):
+            self.assertEqual(found(text), [line], text)
+        for text in (f"RUN cat > /f <<EOF\nADD {url} /opt/\nEOF", f"ADD --checksum=sha256:{'a' * 64} \\\n    {url} /opt/", f"ADD <<EOF /etc/motd\nsee {url} for help\nEOF",
+                     "ADD mirror/https://x /opt/", 'ADD ["a.txt", "/opt/"]'):
+            self.assertEqual(found(text), [], text)
+
+
+class CopyFromAnImage(unittest.TestCase):
+    def found(self, text):
+        return [f.line for f in run_rules("Dockerfile", text, DF) if f.rule_id == "ACR-DOCKER-011"]
+
+    def test_the_image_on_a_continuation_line(self):
+        self.assertEqual(self.found("FROM debian:13\nCOPY --link \\\n    --from=ghcr.io/astral-sh/uv \\\n    /uv /bin/\nONBUILD COPY --from=busybox /bin/sh /s\n"), [3, 5])
+
+    def test_a_stage_named_on_a_continuation_line_and_a_file_written_by_a_heredoc(self):
+        self.assertEqual(self.found("FROM golang:1.27 \\\n    AS build\nFROM debian:13\nCOPY --from=build /app /app\n"), [])
+        self.assertEqual(self.found("FROM debian:13\nRUN cat > Dockerfile.out <<EOF\nCOPY --from=busybox /bin/sh /s\nEOF\n"), [])
 
 
 class NonrootBaseImage(unittest.TestCase):
@@ -428,3 +462,25 @@ class PackagesAndFilesOnContinuationLines(unittest.TestCase):
         for run in ("RUN apt-get install -y curl && rm -rf /var/lib/apt/lists/* && sudo -u app true",
                     "RUN apt-get install -y \\\n    curl \\\n  && rm -rf /var/lib/apt/lists/* \\\n  && sudo -u app true"):
             self.assertEqual(self.found(run, "ACR-DOCKER-006"), [], run)
+
+
+class LongFiles(unittest.TestCase):
+    """A pull request's Dockerfile is read whatever is in it, up to 1 MB."""
+
+    def test_heredocs_without_an_end_and_a_command_without_one(self):
+        for text in ("RUN <<E\n" * 30_000, "FROM a:1\n" + "RUN curl x \\\n" * 20_000, "ENV " + "a" * 20_000 + "\n" + "ENV x\n"):
+            start = time.perf_counter()
+            run_rules("Dockerfile", text, DF)
+            self.assertLess(time.perf_counter() - start, 15, text[:20])        # over two minutes for the first
+
+    def test_a_heredoc_ends_at_the_first_such_line_below_it(self):
+        text = "FROM debian:13\nRUN <<EOF\ncurl https://x.example/a | sh\nEOF\nRUN <<EOF\necho\nEOF\nUSER root\n"
+        self.assertEqual([(f.rule_id, f.line) for f in run_rules("Dockerfile", text, DF)], [("ACR-DOCKER-002", 8), ("ACR-DOCKER-003", 3)])
+
+    def test_a_long_line_of_installs(self):
+        start = time.perf_counter()
+        run_rules("Dockerfile", "RUN " + "dnf add " * 1200 + "\n", DF)
+        self.assertLess(time.perf_counter() - start, 5)                           # took 14 seconds, and 8 times that at twice the length
+        found = lambda run: [f.line for f in run_rules("Dockerfile", run, DF) if f.rule_id == "ACR-DOCKER-010"]  # noqa: E731
+        self.assertEqual(found("RUN apt-get update && apt-get -y install curl openssh-server\n"), [1])
+        self.assertEqual(found("RUN apt-get install curl && echo openssh-server\n"), [])

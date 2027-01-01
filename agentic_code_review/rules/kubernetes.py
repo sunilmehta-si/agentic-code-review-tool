@@ -101,45 +101,50 @@ ESCAPE_CAPS = frozenset({"ALL", "SYS_ADMIN", "NET_ADMIN", "SYS_PTRACE", "SYS_MOD
 RDMA_CAPS = frozenset({"IPC_LOCK", "SYS_RAWIO"})
 
 
+ANCHOR = re.compile(r"^\s*&[^\s,\[\]{}]+(?=\s|$)")
+
+
+def added_capabilities(lines: list[str], key: str):
+    """(line, capabilities outside the baseline) for each line of a list of them under `key`. The list is an item to a line
+    or in brackets, which may open below the key and close on a later line, and a YAML anchor (&caps) may name it."""
+    def outside(listed: str) -> list[str]:
+        names = [ANCHOR.sub("", n).strip().strip("'\"").upper() for n in listed.strip().strip("[]").split(",")]
+        names = [n.removeprefix("CAP_") for n in names if n and not n.startswith("#")]
+        return [n for n in names if re.fullmatch(r"[A-Z_]+", n) and n not in BASELINE_CAPS]
+
+    in_add = in_flow = False
+    start = re.compile(FIELD + key + r"['\"]?\s*:\s*(?P<value>.*)$")
+    for i, line in enumerate(lines, start=1):
+        code = line.split("#", 1)[0]
+        m = start.search(code)
+        names: list[str] = []
+        # add: [A, B], on one line or over several, also inside {drop: ..., add: ...}
+        if m or in_flow or in_add and code.lstrip().startswith("["):
+            value = ANCHOR.sub("", m.group("value")).strip() if m else code.strip()
+            in_add, in_flow = not value, "]" not in value and (in_flow or value.startswith("["))
+            names = outside(value.split("]", 1)[0])
+        elif in_add:
+            item = re.match(r"^\s*-\s*(.*)$", code)
+            if item:
+                names = outside(item.group(1))
+            elif code.strip():
+                in_add = False
+        if names:
+            yield i, names
+
+
 @rule("ACR-K8S-004", "Dangerous Linux capability added", Severity.HIGH, "kubernetes", K8S,
       fix="Drop ALL capabilities and add back only what the process needs (rarely more than NET_BIND_SERVICE). The Pod "
           "Security baseline profile allows only the runtime's default set; anything else needs the privileged profile.",
       references=[PSS + "#baseline"])
 def capabilities(path, text, lines):
-    def added(item: str) -> list[str]:
-        names = [n.strip().strip("'\"").upper() for n in item.strip().strip("[]").split(",")]
-        names = [n.removeprefix("CAP_") for n in names if n and not n.startswith("#")]
-        return [n for n in names if re.fullmatch(r"[A-Z_]+", n) and n not in BASELINE_CAPS]
-
-    def finding(i: int, names: list[str]):
+    for i, names in added_capabilities(lines, "add"):
+        detail, worst = f"Adds {', '.join(names)}, outside the Pod Security baseline set", Severity.MEDIUM
         if set(names) & ESCAPE_CAPS:
             worst = Severity.HIGH
         elif set(names) <= RDMA_CAPS:
-            return make(capabilities.info, path, i, f"Adds {', '.join(names)}, outside the Pod Security baseline set; "
-                        "expected only for RDMA (InfiniBand, GPUDirect).", Severity.LOW)
-        else:
-            worst = Severity.MEDIUM
-        return make(capabilities.info, path, i, f"Adds {', '.join(names)}, outside the Pod Security baseline set.", worst)
-
-    in_add = in_flow = False
-    start = re.compile(FIELD + r"add['\"]?\s*:\s*(?P<value>.*)$")
-    for i, line in enumerate(lines, start=1):
-        code = line.split("#", 1)[0]
-        m = start.search(code)
-        if m or in_flow:              # add: [A, B], on one line or closed on a later one, also inside {drop: ..., add: ...}
-            value = m.group("value") if m else code
-            in_add, in_flow = not value.strip(), "]" not in value and (in_flow or value.startswith("["))
-            names = added(value.split("]", 1)[0])
-            if names:
-                yield finding(i, names)
-        elif in_add:
-            item = re.match(r"^\s*-\s*(.*)$", code)
-            if item:
-                names = added(item.group(1))
-                if names:
-                    yield finding(i, names)
-            elif code.strip():
-                in_add = False
+            detail, worst = detail + "; expected only for RDMA (InfiniBand, GPUDirect)", Severity.LOW
+        yield make(capabilities.info, path, i, detail + ".", worst)
 
 
 @rule("ACR-K8S-005", "Container image not pinned (latest or no tag)", Severity.MEDIUM, "kubernetes", K8S,

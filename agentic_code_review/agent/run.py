@@ -45,6 +45,13 @@ def _entries(data: dict, key: str) -> list[dict]:
     return [e for e in value if isinstance(e, dict)] if isinstance(value, list) else []
 
 
+def _number(value) -> int | None:
+    """A line or an id of the model's answer, which an endpoint without structured output may write as text. Digits only:
+    findings[-1] would hand the last finding a verdict meant for none of them, and True is not line 1."""
+    text = str(value).strip()
+    return int(text) if text.isascii() and text.isdigit() and len(text) < 10 else None
+
+
 def apply_ai(result: ReviewResult, root: Path, reviewer, base: str | None = None, head: str | None = None,
              full: bool = False, staged: bool = False, diff_text: str | None = None,
              max_findings: int | None = None) -> ReviewResult:
@@ -63,18 +70,18 @@ def apply_ai(result: ReviewResult, root: Path, reviewer, base: str | None = None
 
     sent = result.findings[:max_findings]
     for v in _entries(data, "verdicts"):
-        number = str(v.get("id"))  # digits only: findings[-1] would hand the last finding a verdict meant for none of them
-        if not (number.isascii() and number.isdigit() and int(number) < len(sent)):
+        number = _number(v.get("id"))
+        if number is None or number >= len(sent):
             continue
-        f = sent[int(number)]
+        f = sent[number]
         if v.get("verdict") in ("confirmed", "false_positive", "uncertain"):
             f.ai_verdict = v["verdict"]
         f.ai_explanation = str(v.get("explanation") or "")[:1500]
         f.ai_fix = str(v.get("fix") or "")[:3000]
 
     for n in _entries(data, "new_findings")[:5]:
-        path, line = str(n.get("path", "")), n.get("line")
-        if not isinstance(line, int):
+        path, line = str(n.get("path", "")), _number(n.get("line"))
+        if line is None:
             continue
         changed = result.files.get(path)
         if not changed or not changed.touches(line):

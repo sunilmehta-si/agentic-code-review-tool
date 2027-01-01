@@ -255,6 +255,46 @@ Also:
   settings passed by name (`ACR-AI-005`), a model loaded from a directory (`ACR-AI-004`), `diff install.sh <(curl ...)`
   (`ACR-DOCKER-003`) and a Secret whose value is only `$(DB_PASSWORD)` (`ACR-K8S-011`, `-018`).
 
+#### Review round of 1 January
+
+A pull request that made the review hang:
+
+- Files are read whatever is in them, up to 1 MB, and several rules had patterns or loops whose time grew with the square or
+  the cube of the input: one 9 KB line took `ACR-SKILL-002` 24 seconds, a 430 KB lock file `ACR-DEP-004` 20. They are
+  linear now, as is telling what kind of file it is, which took 19 seconds on 100,000 empty lines.
+  Also repaired: `ACR-DOCKER-010`, `ACR-GHA-015`, `ACR-AI-009`, `ACR-APP-021`, `ACR-COMPOSE-003` and `004`, the
+  Terraform rules 001, 004 and 009, and Dockerfile heredocs that never end.
+
+Masking, before a file or a diff goes to the model:
+
+- Passwords in XML elements and attributes, after `mysql -p`, `curl -u`, `docker login -p`, `sshpass -p` and `redis-cli
+  -a`, in `b""`, `r""`, `f""` and triple-quoted strings, and as the default of `os.getenv("PW", "...")` and its kin.
+- Quoted passwords with a space or the other kind of quote in them, a value that ends where its string does
+  (`"X-Api-Key: VALUE"`), and `Authorization: token VALUE`.
+- `prod.env`, `.envrc`, `*.tfvars.json`, `.pgpass`, `.my.cnf`, `.htpasswd`, `.dockercfg` and `id_dsa` are never read.
+
+Reviews and reports:
+
+- An accepted finding in the baseline no longer hides a new, less severe one on its line.
+- On `pull_request_target`, where the checkout is the base branch, the action warns that nothing was reviewed and posts
+  no review.
+- An empty `--diff-file` is refused with exit 2. `acr review` works in a repository that has no commit yet.
+- A scanner that failed is named on stderr also with `--format github` and `gitlab`, and by `acr baseline`.
+- With `--all` the Markdown and JUnit reports no longer speak of changed lines. An AI finding whose line is written as
+  text is kept.
+
+Rules that find more:
+
+- `ACR-DOCKER-001` reads the defaults of `ARG`, `ACR-COMPOSE-003` those of `${TAG:-latest}`; `ACR-DOCKER-004` and `011`
+  read the JSON, quoted, continued and `ONBUILD` forms; `ACR-K8S-004` and `ACR-COMPOSE-005` lists behind a YAML anchor.
+- `ACR-APP-007` reads `hashlib.new("md5")` and names imported from hashlib; `ACR-AI-003` and `007` calls over several
+  lines; `ACR-AI-011` `Bash(curl*)` and `/usr/bin/curl`; `ACR-GHA-008` `inherit` in quotes.
+
+Rules that report less:
+
+- `ACR-AI-005` leaves sample code in a JavaScript string alone, `ACR-AI-006` an error message that names the flag, and
+  tests.
+
 ## [0.12.0] - 2026-12-15
 
 23 new rules and five widened ones, 128 to 151. The Kubernetes rules now cover every control of the Pod Security

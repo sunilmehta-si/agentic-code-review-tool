@@ -1,3 +1,4 @@
+import time
 import unittest
 
 from agentic_code_review.rules.base import run_rules
@@ -30,6 +31,12 @@ class ComposeCapabilities(unittest.TestCase):
         self.assertEqual(self.found(service("    cap_add: [SYS_ADMIN, CHOWN]\n")), [(4, "HIGH", "Adds SYS_ADMIN.")])
         self.assertEqual(self.found(service("    cap_add:\n      - CAP_SYS_PTRACE\n      - SYS_TIME\n      - IPC_LOCK\n")),
                          [(5, "HIGH", "Adds SYS_PTRACE."), (6, "MEDIUM", "Adds SYS_TIME."), (7, "LOW", "Adds IPC_LOCK.")])
+
+    def test_an_anchored_list_and_one_over_several_lines(self):
+        for body, line in (("    cap_add: &caps [SYS_ADMIN, CHOWN]\n", 4), ("    cap_add: &caps\n      - SYS_ADMIN\n", 5), ("    cap_add: [\n      CHOWN,\n      SYS_ADMIN,\n    ]\n", 6),
+                           ("    cap_add:\n      [SYS_ADMIN]\n", 5), ("    cap_add:\n      - &admin SYS_ADMIN\n", 5)):
+            self.assertEqual(self.found(service(body)), [(line, "HIGH", "Adds SYS_ADMIN.")], body)
+        self.assertEqual(self.found(service("    cap_add: &caps [\n      CHOWN,\n    ]\n    cap_drop: [\n      SYS_ADMIN,\n    ]\n    labels:\n      - SYS_ADMIN\n")), [])
 
     def test_drops_defaults_and_comments_are_quiet(self):
         src = service("    cap_drop:\n      - ALL\n    cap_add:\n      # NET_ADMIN once\n      - NET_BIND_SERVICE\n"
@@ -91,6 +98,23 @@ class ComposeImagePin(unittest.TestCase):
     def test_an_anchored_image_is_read_after_the_anchor(self):
         src = ("services:\n  a:\n    image: &app apache/airflow:3.1.0\n  b:\n    image: *app\n  c:\n    image: &db postgres\n")
         self.assertEqual(self.found(src), [(7, "Image 'postgres' can change between pulls.")])
+
+    def test_a_variable_s_default_is_the_image_when_nothing_sets_it(self):
+        for image in ("nginx:${TAG:-latest}", "nginx:${TAG-latest}", "${IMAGE:-nginx}", "'${IMAGE:-xprobe/xinference:latest}'",
+                      "${REGISTRY:-docker.io}/team/nginx:${TAG:-latest}", "${IMAGE:-nginx:${TAG:-latest}}", "${REGISTRY}/nginx:latest"):
+            src = f"services:\n  a:\n    image: {image}\n"
+            self.assertEqual(self.found(src), [(3, f"Image '{image.strip(chr(39))}' can change between pulls.")], image)
+        for image in ("nginx:${TAG:-1.29}", "nginx:${TAG}", "${IMAGE}", "${IMAGE:-nginx:1.29}", "${IMAGE:?set it}", "${REGISTRY:-docker.io}/nginx:1.29",
+                      "nginx:${TAG:-latest}@sha256:" + "a" * 64):
+            self.assertEqual(self.found(f"services:\n  a:\n    image: {image}\n"), [], image)
+
+
+class LongFiles(unittest.TestCase):
+    def test_thousands_of_lines_at_one_indentation(self):
+        for line in ("    image: nginx:1.29\n", "    image: nginx\n", "    target: 6379\n"):
+            start = time.perf_counter()
+            run_rules("compose.yaml", "services:\n  a:\n" + line * 15_000, C)
+            self.assertLess(time.perf_counter() - start, 10, line)                 # took a minute
 
 
 class ComposeHostMount(unittest.TestCase):

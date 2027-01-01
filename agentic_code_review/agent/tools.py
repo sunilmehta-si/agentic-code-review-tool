@@ -22,10 +22,10 @@ MAX_LINE = 1000           # characters of one line: 400 lines of a minified bund
 MAX_SEARCH_RESULTS = 40
 MAX_PATTERN = 200
 # Files that usually hold credentials. Their contents would otherwise be sent to the model provider.
-SECRET_FILES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa*", "id_ecdsa*",
-                "id_ed25519*", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "*.tfstate", "*.tfstate.*", "*.kdbx",
-                "credentials", "credentials.json", "kubeconfig", "*.kubeconfig", "service-account*.json", "*.tfvars")
-SAFE_TEMPLATES = (".env.example", ".env.sample", ".env.template", ".env.dist")
+SECRET_FILES = (".env", ".env.*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa*", "id_dsa*", "id_ecdsa*",
+                "id_ed25519*", ".npmrc", ".pypirc", ".netrc", ".pgpass", ".my.cnf", ".htpasswd", ".dockercfg", ".git-credentials", "*.tfstate", "*.tfstate.*", "*.kdbx",
+                "credentials", "credentials.json", "kubeconfig", "*.kubeconfig", "service-account*.json", "*.tfvars", "*.tfvars.json")
+SAFE_TEMPLATES = (".env.example", ".env.sample", ".env.template", ".env.dist", "example.env", "sample.env", "template.env")
 
 
 def is_secret_file(rel: str) -> bool:

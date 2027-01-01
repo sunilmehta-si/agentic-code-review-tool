@@ -1,3 +1,4 @@
+import time
 import unittest
 
 from agentic_code_review.rules.base import run_rules
@@ -33,6 +34,16 @@ class CallsWithoutAnOutputLimit(unittest.TestCase):
             self.assertEqual(self.lines(src, "web/chat.ts"), [1], src)
             self.assertEqual(self.lines(src.replace("contents }", "contents, config: { maxOutputTokens: 5 } }"), "web/chat.ts"), [], src)
 
+    def test_sample_code_in_a_javascript_string_makes_no_call(self):
+        call = "client.chat.completions.create({ model, messages })"
+        for src in ("export const sample = `import OpenAI from \"openai\";\n// it's the client's\nconst r = await %s;\n`;\n", "const s = 'await %s';\n",
+                    "const code = (uri: string) => `connect(\"${uri}\");\nawait %s;`;\n", "/* it's */ x.replace(/`/g, '') + `await %s`;\n"):
+            self.assertEqual(self.lines(src % call, "web/docs.tsx"), [], src)
+        for src, line in (("const q = `it's ${topic}`;\nawait %s;\n", 2), ("const a = `${await %s}`;\n", 1), ("// don't use `\nconst r = await %s;\n", 2),
+                          ("const p = a.replace(/[`'\"]/g, '');\nawait %s;\n", 2), (r"const quoted = (t) => { return /[\"`]/.test(t); };" + "\nawait %s;\n// `\n", 2),
+                          ("const t = `${f({ a: `b` })}`;\nawait %s;\n", 2)):
+            self.assertEqual(self.lines(src % call, "web/chat.ts"), [line], src)
+
     def test_a_function_named_like_the_call_is_not_one(self):
         self.assertEqual(self.lines("class Fake:\n    def generate_content(self, prompt):\n        return prompt\n"), [])
         self.assertEqual(self.lines("  async generateContent(prompt: string) {\n", "web/chat.ts"), [])
@@ -64,6 +75,12 @@ class StepLimits(unittest.TestCase):
 
     def lines(self, src):
         return [f.line for f in run_rules("run.py", src, self.AI) if f.rule_id == "ACR-AI-009"]
+
+    def test_thousands_of_them_in_one_file(self):
+        for src in ("max_steps=-1\n" * 20_000, "f(" * 500 + "max_steps=-1, " + ")\nf(max_steps=-1, a=1)\n" * 12_000):
+            start = time.perf_counter()
+            self.lines(src)
+            self.assertLess(time.perf_counter() - start, 8)                       # the first took 27 seconds
 
     def test_max_steps_of_a_training_run_is_not_an_agents(self):
         for src in ("args = TrainingArguments(\n    output_dir=out,\n    max_steps=-1,\n)\n", "SFTConfig(output_dir=d, max_steps=-1)\n",
@@ -203,6 +220,18 @@ class RayAuthDisabled(unittest.TestCase):
             self.assertNotIn("ACR-AI-020", ids("Dockerfile", "FROM x:1\n" + src, {"dockerfile"}), src)
 
 
+class KeyInTheBrowser(unittest.TestCase):
+    def found(self, src, path="src/client.ts"):
+        return [f.line for f in run_rules(path, src, {"app", "lang:typescript"}) if f.rule_id == "ACR-AI-006"]
+
+    def test_a_message_or_a_test_that_names_the_flag_exposes_no_key(self):
+        self.assertEqual(self.found('throw new Error(\n  "browser use is off; " +\n    "set dangerouslyAllowBrowser: true only if you accept that",\n);\n'), [])
+        used = "const c = new OpenAI({ apiKey, dangerouslyAllowBrowser: true });\n"
+        self.assertEqual(self.found(used, "test/create.test.ts"), [])
+        self.assertEqual(self.found(used), [1])
+        self.assertEqual(self.found('const k = process.env["NEXT_PUBLIC_OPENAI_API_KEY"];\nconst v = `Bearer ${import.meta.env.VITE_OPENAI_API_KEY}`;\n'), [1, 2])
+
+
 class PromptLogging(unittest.TestCase):
     def found(self, line, path="a.py"):
         kinds = {"app", "ai-code", "lang:python" if path.endswith(".py") else "lang:javascript"}
@@ -220,8 +249,18 @@ class PromptLogging(unittest.TestCase):
                      'logger.info("prompt has %d characters", len(prompt))', 'logger.info("tokens", completion.usage)',
                      'logger.info("done"); send(prompt)'):
             self.assertFalse(self.found(line), line)
-        for line in ("console.log('messages sent')", "console.log(`prompt of ${prompt.length}`)"):
+        for line in ("console.log('messages sent')", "console.log(`prompt of ${prompt.length}`)", "console.log({ model, prompt: prompt.length })"):
             self.assertFalse(self.found(line, "a.js"), line)
+
+    def test_a_call_over_several_lines(self):
+        for src in ('logger.info(\n    "Sending to %s: %s",\n    url,\n    prompt,\n)', 'logger.warning(\n    f"ignored, it isn\'t used: {prompt}"\n)',
+                    'log.debug(\n    "got %s",  # don\'t keep\n    pick(messages),\n)'):
+            self.assertTrue(self.found(src), src)
+        self.assertTrue(self.found("console.log(\n  'prompt',\n  { model, messages },\n);", "a.ts"))
+        for src in ('logger.info(\n    "prompt has %d characters",\n    len(prompt),\n)', 'logger.info(\n    "done",\n    # prompt,\n)\nsend(\n    prompt)',
+                    'logger.warning(\n    f"Adjusting max_tokens to {available_tokens_for_completion}."\n)', '"""\nlogger.info(\n    prompt)\n"""',
+                    'logger.info(\n    "request",\n    extra={"messages": n, "prompt": completion.usage},\n)'):
+            self.assertFalse(self.found(src), src)
 
 
 class OutputUsedAsCode(unittest.TestCase):
@@ -287,6 +326,14 @@ class ModelLoading(unittest.TestCase):
         found = lambda src: [f.line for f in run_rules("a.py", src, self.AI) if f.rule_id == "ACR-AI-003"]  # noqa: E731
         self.assertEqual(found('"""Never hand an agent ShellTool() or set auto_approve=True."""\n'), [])
         self.assertEqual(found("tools = [ShellTool()]\nagent = Agent(auto_approve=True)\n"), [1, 2])
+
+    def test_dangerous_tools_named_on_a_later_line_of_the_call(self):
+        found = lambda src: [(f.line, f.end_line) for f in run_rules("a.py", src, self.AI) if f.rule_id == "ACR-AI-003"]  # noqa: E731
+        self.assertEqual(found('tools = load_tools(\n    ["serpapi",\n     "terminal"],\n    llm=llm,\n)\n'), [(1, 3)])
+        self.assertEqual(found('tools = load_tools(names(llm), extra=["python_repl"])\n'), [(1, None)])
+        for src in ('tools = load_tools(\n    [\n        "serpapi",\n        # "terminal",\n    ],\n)\nshell = ["bash"]\n', '"""load_tools(["terminal"])"""\n',
+                    'def load_tools(names=("terminal",)):\n    pass\n'):
+            self.assertEqual(found(src), [], src)
 
 
 class SystemPromptBuiltFromValues(unittest.TestCase):

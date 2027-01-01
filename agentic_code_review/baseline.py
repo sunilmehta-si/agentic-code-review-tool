@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .engine import ReviewResult
+from .engine import ReviewResult, dedupe
 from .models import Finding
 from .models import fingerprint as _fingerprint
 
@@ -149,8 +149,8 @@ def apply(root: Path, result: ReviewResult, known: dict[str, int | None]) -> int
     for fp, count in known.items():
         if count is not None:
             new[fp] = max(0, result.occurrences.get(fp, 0) - count)
-    drop = set()
-    for f in sorted(result.findings, key=lambda f: -f.line):
+    drop, older = set(), set()
+    for f in sorted(_found(result), key=lambda f: -f.line):
         fp = fingerprint(root, f)
         if fp not in known:
             continue
@@ -158,6 +158,14 @@ def apply(root: Path, result: ReviewResult, known: dict[str, int | None]) -> int
             new[fp] -= 1
         else:
             drop.add(id(f))
-    result.findings = [f for f in result.findings if id(f) not in drop]
-    result.baselined = len(drop)
-    return len(drop)
+            if known[fp] is None:
+                older.add((f.path, f.line, f.category))
+    suppressed = sum(id(f) in drop for f in result.findings)
+    # A finding merged into an accepted one is reported by itself, unless it is accepted too. The versions that wrote no
+    # count did not list the merged ones either, so an entry of theirs still covers them.
+    left = [f for f in result.findings if id(f) not in drop]
+    left += [f for f in result.merged if id(f) not in drop and (f.path, f.line, f.category) not in older]
+    result.merged = []
+    result.findings = dedupe(left, result.merged)
+    result.baselined = suppressed
+    return suppressed

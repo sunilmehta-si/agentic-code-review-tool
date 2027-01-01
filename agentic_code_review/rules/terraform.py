@@ -4,6 +4,7 @@ A light block splitter is enough here: each check reports the exact line that se
 """
 from __future__ import annotations
 
+import bisect
 import re
 
 from ..models import Severity
@@ -77,6 +78,11 @@ def _settings(info, path: str, lines: list[str], pattern: re.Pattern[str]):
             yield make(info, path, i)
 
 
+def _line_ends(text: str) -> list[int]:
+    """To count the lines above a position with bisect, not from the top of the file each time."""
+    return [m.start() for m in re.finditer("\n", text)]
+
+
 def _balance(line: str) -> int:
     """How many blocks a line opens, less those it closes. A brace in a string is text."""
     line = STRING.sub("", line)
@@ -101,7 +107,8 @@ def _blocks(lines: list[str]):
 def _open_sources(unit: str) -> list[int]:
     """The lines of `unit`, counted from 0, on which it names the whole internet as a source."""
     at = [m.start("value") + a.start() for m in SOURCES.finditer(unit) for a in ANYWHERE.finditer(m.group("value"))]
-    return sorted({unit.count("\n", 0, pos) for pos in at})
+    ends = _line_ends(unit)
+    return sorted({bisect.bisect_left(ends, pos) for pos in at})
 
 
 def _ports(block: str) -> set[int]:
@@ -133,31 +140,33 @@ def _port_items(spec: str) -> list[tuple[str, str]]:
 ALL_PORTS = re.compile(r'\b(ip_)?protocol\s*=\s*("(-1|all)"|-1\b)', re.I)  # AWS -1 / GCP "all": every port, every protocol
 
 
-def _closes(blank: str, start: int) -> int | None:
-    """Where the bracket that opens at `start` closes, just past it. `blank` is the text with its strings blanked."""
-    depth = 0
-    for i in range(start, len(blank)):
-        depth += (blank[i] in "{[") - (blank[i] in "}]")
-        if depth == 0:
-            return i + 1
-    return None
+def _closing(blank: str) -> dict[int, int]:
+    """Where each bracket that closes does so, just past it. `blank` is the text with its strings blanked."""
+    out, opened = {}, []
+    for m in re.finditer(r"[{\[}\]]", blank):
+        if m.group() in "{[":
+            opened.append(m.start())
+        elif opened:
+            out[opened.pop()] = m.end()
+    return out
 
 
 def _nested(text: str, name: str) -> list[tuple[int, int]]:
     """(start, end) in `text` of each `name { ... }` block, of each `dynamic "name" { ... }` block that writes them, and
     of each object of a `name = [{ ... }, { ... }]` list, which is the same thing as an attribute."""
     blank = STRING.sub(lambda m: "x" * len(m.group(0)), text)
+    closing = _closing(blank)
     out, pos = [], 0
     header = re.compile(rf'^[ \t]*(?:(?:{name}|dynamic\s+"{name}")\s*(?=\{{)|{name}\s*=\s*(?=\[))', re.M)
     while (m := header.search(text, pos)):
-        end = _closes(blank, m.end())
+        end = closing.get(m.end())
         pos = end or m.end()
         if end and text[m.end()] == "{":
             out.append((m.start(), end))
         elif end:
             i = m.end() + 1
             while (i := blank.find("{", i, end)) >= 0:
-                out.append((i, _closes(blank, i) or end))
+                out.append((i, closing.get(i, end)))
                 i = out[-1][1]
     return out
 
@@ -180,8 +189,13 @@ def open_ingress(path, text, lines):
         # Inline ingress blocks, and a network security group's rules, are judged one by one, and an egress block is left
         # out, so an open egress block or an outbound rule never counts for or against them.
         block = "\n".join(code[start - 1:end])
-        for a, b in _nested(block, "egress") + _nested(block, r"egress_with_\w+"):
-            block = block[:a] + re.sub(r"[^\n]", " ", block[a:b]) + block[b:]
+        kept, at = [], 0
+        for a, b in sorted(_nested(block, "egress") + _nested(block, r"egress_with_\w+")):
+            if b > at:
+                kept += [block[at:max(a, at)], re.sub(r"[^\n]", " ", block[max(a, at):b])]
+                at = b
+        block = "".join(kept) + block[at:]
+        ends = _line_ends(block)
         units = _nested(block, "ingress") or _nested(block, "security_rule")
         # terraform-aws-modules/security-group: each entry names its own sources, unless ingress_cidr_blocks does for all.
         if not units and not re.search(r"\bingress_(ipv6_)?cidr_blocks\s*=", block):
@@ -200,7 +214,7 @@ def open_ingress(path, text, lines):
                 continue
             what = "Every port is" if every else f"Ports {sorted(exposed)[:6]} are"
             for n in _open_sources(unit):
-                yield make(info, path, start + block.count("\n", 0, s) + n, f"{what} reachable from anywhere.")
+                yield make(info, path, start + bisect.bisect_left(ends, s) + n, f"{what} reachable from anywhere.")
 
 
 @rule("ACR-TF-002", "Storage or data service exposed publicly", Severity.HIGH, "iac", TF,
@@ -226,28 +240,45 @@ DENY = re.compile(r'\beffect"?\s*[:=]\s*"Deny"', re.I)
 CONDITION = re.compile(r'\bcondition"?\s*[:={]', re.I)
 
 
-def _statement(text: str, pos: int) -> str:
-    """The policy statement around `pos`: the innermost braces that set an effect or belong to a `statement` block, or
-    the outermost ones when there are none. Another statement's Deny or condition says nothing about this one."""
-    blank = STRING.sub(lambda m: '"' * len(m.group(0)), text)       # a brace inside a string is text
-    outer, i = "", pos
-    while True:
-        depth = 0
-        for i in range(i - 1, -1, -1):
-            depth += (blank[i] == "}") - (blank[i] == "{")
-            if depth < 0:
-                break
-        else:
-            return outer
-        depth, end = 0, len(text)
-        for n in range(i, len(text)):
-            depth += (blank[n] == "{") - (blank[n] == "}")
-            if depth == 0:
-                end = n + 1
-                break
-        outer = text[i:end]
-        if re.search(r'\beffect"?\s*[:=]', outer, re.I) or re.search(r"\bstatement\s*$", text[:i]):
-            return outer
+class _Statements:
+    """The policy statements of a file. The one around a position is the innermost braces that set an effect or belong to
+    a `statement` block, or the outermost ones when there are none. Another statement's Deny or condition says nothing
+    about this one. Everything is found once: a file can hold thousands of them."""
+
+    def __init__(self, text: str):
+        blank = STRING.sub(lambda m: '"' * len(m.group(0)), text)   # a brace inside a string is text
+        self.opens, self.around, self.span, inside = [], [], {}, []
+        for m in re.finditer(r"[{}]", blank):                       # at each brace, the one that is open after it
+            if m.group() == "{":
+                self.span[m.start()] = (m.start(), len(text), inside[-1] if inside else None)
+                inside.append(m.start())
+            elif inside:
+                start = inside.pop()
+                self.span[start] = (start, m.end(), self.span[start][2])
+            self.opens.append(m.end())
+            self.around.append(inside[-1] if inside else None)
+        self.effects = [m.start() for m in re.finditer(r'\beffect"?\s*[:=]', text, re.I)]
+        self.blocks = {m.end() for m in re.finditer(r"\bstatement\s*(?=\{)", text)}
+        self.found: dict[int | None, tuple[int, int]] = {None: (0, 0)}
+
+    def at(self, pos: int) -> tuple[int, int]:
+        n = bisect.bisect_right(self.opens, pos)
+        brace = self.around[n - 1] if n else None
+        way, result = [], None
+        while result is None and brace not in self.found:
+            start, end, parent = self.span[brace]
+            way.append(brace)
+            if parent is None or start in self.blocks or self.holds(self.effects, (start, end)):
+                result = (start, end)
+            brace = parent
+        result = result or self.found[brace]
+        self.found.update(dict.fromkeys(way, result))
+        return result
+
+    @staticmethod
+    def holds(positions: list[int], span: tuple[int, int]) -> bool:
+        n = bisect.bisect_left(positions, span[0])
+        return n < len(positions) and positions[n] < span[1]
 
 
 @rule("ACR-TF-004", "Wildcard or owner-level IAM permission", Severity.HIGH, "iac", TF,
@@ -257,9 +288,10 @@ def iam_wildcard(path, text, lines):
                          re.compile(r'role_definition_name\s*=\s*"Owner"|role\s*=\s*"roles/(owner|editor)"'))
     # Action "*" in JSON, in jsonencode({ Action = "*" }) and in an aws_iam_policy_document, alone or in a list.
     text = "\n".join(_code(lines)[0])
-    for m in re.finditer(r'(?<!\w)("?Action"?\s*[:=]|actions\s*=)\s*(\[[^\]]*?)?(?P<star>"\*")', text):
-        if not DENY.search(_statement(text, m.start())):
-            yield make(iam_wildcard.info, path, text.count("\n", 0, m.start("star")) + 1)
+    statements, denied, ends = _Statements(text), [m.start() for m in DENY.finditer(text)], _line_ends(text)
+    for m in re.finditer(r'(?<!\w)("?Action"?\s*[:=]|actions\s*=)\s*(\[[^\[\]]*?)?(?P<star>"\*")', text):
+        if not statements.holds(denied, statements.at(m.start())):
+            yield make(iam_wildcard.info, path, bisect.bisect_left(ends, m.start("star")) + 1)
 
 
 @rule("ACR-TF-005", "Kubernetes control plane reachable from the internet or legacy auth on", Severity.MEDIUM, "iac", TF,
@@ -313,7 +345,7 @@ def module_pin(path, text, lines):
         if ref or s.startswith(("git::", "github.com", "git@")):
             pinned = bool(ref and ref.group(1)) and not MOVING_REF.fullmatch(ref.group(1))
         else:
-            version = re.search(r'^\s*version\s*=\s*("(?P<range>[^"]*)")?', block, re.M)
+            version = re.search(r'^[ \t]*version\s*=\s*("(?P<range>[^"]*)")?', block, re.M)
             pinned = bool(version) and not OPEN_RANGE.fullmatch(version.group("range") or "=")
             if version and not pinned:
                 yield make(info, path, start, f"Module '{s}' takes the newest version there is: '{version.group('range')}' has no upper bound.")
@@ -354,14 +386,15 @@ def instance_metadata(path, text, lines):
       references=["https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html"])
 def public_principal(path, text, lines):
     info = public_principal.info
-    wildcard = re.compile(r'(?<!\w)"?Principal"?\s*[:=]\s*(\{\s*"?AWS"?\s*[:=]\s*)?(\[[^\]]*?)?(?P<star>"\*")'
-                          r'|\bidentifiers\s*=\s*\[[^\]]*?(?P<id>"\*")')
+    wildcard = re.compile(r'(?<!\w)"?Principal"?\s*[:=]\s*(\{\s*"?AWS"?\s*[:=]\s*)?(\[[^\[\]]*?)?(?P<star>"\*")'
+                          r'|\bidentifiers\s*=\s*\[[^\[\]]*?(?P<id>"\*")')
     text = "\n".join(_code(lines)[0])
+    statements, ends = _Statements(text), _line_ends(text)
+    narrowed = sorted(m.start() for pat in (DENY, CONDITION) for m in pat.finditer(text))
     for m in wildcard.finditer(text):
-        statement = _statement(text, m.start())
         # Deny statements with "*" are the safe idiom (e.g. deny insecure transport); conditions may scope "*" down.
-        if not DENY.search(statement) and not CONDITION.search(statement):
-            yield make(info, path, text.count("\n", 0, m.start("star" if m.group("star") else "id")) + 1)
+        if not statements.holds(narrowed, statements.at(m.start())):
+            yield make(info, path, bisect.bisect_left(ends, m.start("star" if m.group("star") else "id")) + 1)
 
 
 @rule("ACR-TF-010", "Encryption key rotation turned off", Severity.MEDIUM, "iac", TF,
@@ -424,7 +457,7 @@ def iam_access_key(path, text, lines):
     for start, end, header in _blocks(lines):
         if re.match(r'^resource\s+"aws_iam_access_key"', header):
             body = "\n".join(lines[start - 1:end])
-            how = "encrypted with a PGP key" if re.search(r"^\s*pgp_key\s*=", body, re.M) else "in plain text"
+            how = "encrypted with a PGP key" if re.search(r"^[ \t]*pgp_key\s*=", body, re.M) else "in plain text"
             yield make(info, path, start, f"The secret is stored in the Terraform state {how}.")
 
 

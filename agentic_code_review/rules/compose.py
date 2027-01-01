@@ -5,7 +5,7 @@ import re
 
 from ..models import Severity
 from .base import line_matches, make, rule
-from .kubernetes import BASELINE_CAPS, ESCAPE_CAPS, RDMA_CAPS, UNAUTHENTICATED_PORTS
+from .kubernetes import ESCAPE_CAPS, RDMA_CAPS, UNAUTHENTICATED_PORTS, added_capabilities
 
 COMPOSE = ["compose"]
 COMPOSE_REF = "https://docs.docker.com/reference/compose-file/services/"
@@ -38,21 +38,35 @@ def compose_host_mount(path, text, lines):
     yield from line_matches(compose_host_mount.info, path, lines, pat)
 
 
-def _has_sibling(lines: list[str], line: int, key: str) -> bool:
-    """True if the mapping that the 1-based `line` belongs to also has `key`."""
-    depth = len(lines[line - 1]) - len(lines[line - 1].lstrip())
-    for step in (-1, 1):
-        i = line - 1 + step
-        while 0 <= i < len(lines):
-            stripped = lines[i].lstrip()
-            here = len(lines[i]) - len(stripped)
-            if stripped and not stripped.startswith("#"):
-                if here < depth:
-                    break
-                if here == depth and re.match(rf"{key}\s*:", stripped):
-                    return True
-            i += step
-    return False
+def _beside(lines: list[str], key: str) -> set[int]:
+    """The 1-based lines of the mappings that have `key`, without what is nested in them."""
+    mappings: list[tuple[int, list[int], list[bool]]] = []          # those open at a line: indentation, lines, whether it has the key
+    out: set[int] = set()
+    for i, line in enumerate([*lines, "end:"], start=1):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        depth = len(line) - len(stripped) if i <= len(lines) else -1
+        while mappings and mappings[-1][0] > depth:
+            _, own, has_key = mappings.pop()
+            out.update(own if has_key else ())
+        if not mappings or mappings[-1][0] < depth:
+            mappings.append((depth, [], []))
+        mappings[-1][1].append(i)
+        if re.match(rf"{key}\s*:", stripped):
+            mappings[-1][2].append(True)
+    return out
+
+
+DEFAULT = re.compile(r"\$\{\w+:?-([^{}]*)\}")
+
+
+def _with_defaults(value: str) -> str:
+    """The value as it is when nothing sets its variables: nginx:${TAG:-latest} is nginx:latest. A default may hold
+    another variable with one of its own."""
+    for _ in range(3):
+        value = DEFAULT.sub(r"\1", value)
+    return value
 
 
 @rule("ACR-COMPOSE-003", "Compose image not pinned (latest or no tag)", Severity.MEDIUM, "container", COMPOSE,
@@ -61,12 +75,14 @@ def _has_sibling(lines: list[str], line: int, key: str) -> bool:
 def compose_image_pin(path, text, lines):
     info = compose_image_pin.info
     pat = re.compile(r"""^\s*image\s*:\s*(?:&\S+\s+)?['"]?([^'"\s#]+)""")          # &name: a YAML anchor on the value
+    built = _beside(lines, "build")
     for f in line_matches(info, path, lines, pat):
         ref = pat.match(lines[f.line - 1]).group(1)
-        name = ref.rsplit("/", 1)[-1]
-        if "@sha256:" in ref or "$" in ref or ref.startswith("*") or (":" in name and not name.endswith(":latest")):
+        image = _with_defaults(ref)
+        name = image.rsplit("/", 1)[-1]
+        if "@sha256:" in ref or ref.startswith("*") or not name.endswith(":latest") and (":" in name or "$" in image):
             continue
-        if _has_sibling(lines, f.line, "build"):       # the name this service's own build is tagged with
+        if f.line in built:                            # the name this service's own build is tagged with
             continue
         f.detail = f"Image '{ref}' can change between pulls."
         yield f
@@ -113,11 +129,12 @@ def _long_port(lines: list[str], i: int) -> list[str]:
         return _short(dict(re.findall(r"(?:^|,)\s*(target|published|host_ip)\s*:\s*['\"]?([^\s'\",]+)", flow.group(1))))
     if not re.match(r"^\s*(-\s+)?target\s*:\s*['\"]?\d+['\"]?\s*(#.*)?$", lines[i - 1]):
         return []
-    indent = [len(l) - len(l.lstrip(" -")) if l.strip() and not l.lstrip().startswith("#") else None for l in lines]
+    near = range(max(0, i - 21), min(len(lines), i + 20))                     # an entry has seven keys at most
+    indent = {n: len(lines[n]) - len(lines[n].lstrip(" -")) if lines[n].strip() and not lines[n].lstrip().startswith("#") else None for n in near}
     start = end = i - 1
-    while start > 0 and not lines[start].lstrip().startswith("-") and indent[start - 1] in (None, indent[i - 1]):
+    while start - 1 in near and not lines[start].lstrip().startswith("-") and indent[start - 1] in (None, indent[i - 1]):
         start -= 1
-    while end + 1 < len(lines) and indent[end + 1] in (None, indent[i - 1]) and not lines[end + 1].lstrip().startswith("-"):
+    while end + 1 in near and indent[end + 1] in (None, indent[i - 1]) and not lines[end + 1].lstrip().startswith("-"):
         end += 1
     entry = dict(re.findall(r"^[\s-]*(target|published|host_ip)\s*:\s*['\"]?([^\s'\"#]+)", "\n".join(lines[start:end + 1]), re.M))
     return _short(entry)
@@ -132,31 +149,9 @@ def _short(entry: dict[str, str]) -> list[str]:
           "NET_BIND_SERVICE). SYS_ADMIN, NET_ADMIN, SYS_PTRACE and the like are each a known way out of the container.",
       references=[COMPOSE_REF + "#cap_add", "https://man7.org/linux/man-pages/man7/capabilities.7.html"])
 def compose_capabilities(path, text, lines):
-    info = compose_capabilities.info
-
-    def check(i: int, item: str):
-        names = [n.strip().strip("'\"").upper().removeprefix("CAP_") for n in item.strip().strip("[]").split(",")]
-        names = [n for n in names if re.fullmatch(r"[A-Z_]+", n) and n not in BASELINE_CAPS]
-        if names:
-            sev = Severity.HIGH if set(names) & ESCAPE_CAPS else Severity.LOW if set(names) <= RDMA_CAPS else Severity.MEDIUM
-            return make(info, path, i, f"Adds {', '.join(names)}.", sev)
-
-    in_add = False
-    for i, line in enumerate(lines, start=1):
-        code = line.split("#", 1)[0]
-        head = re.match(r"^\s*cap_add\s*:(.*)$", code)
-        if head:
-            in_add = True
-            if (f := check(i, head.group(1))):
-                yield f
-            continue
-        if in_add:
-            item = re.match(r"^\s*-\s*(.*)$", code)
-            if item:
-                if (f := check(i, item.group(1))):
-                    yield f
-            elif code.strip():
-                in_add = False
+    for i, names in added_capabilities(lines, "cap_add"):
+        sev = Severity.HIGH if set(names) & ESCAPE_CAPS else Severity.LOW if set(names) <= RDMA_CAPS else Severity.MEDIUM
+        yield make(compose_capabilities.info, path, i, f"Adds {', '.join(names)}.", sev)
 
 
 @rule("ACR-COMPOSE-006", "Compose service turns off seccomp, AppArmor, SELinux or the /proc masks", Severity.HIGH,

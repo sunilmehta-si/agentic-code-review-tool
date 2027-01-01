@@ -243,6 +243,9 @@ def _cmd_review(args: argparse.Namespace) -> int:
         # An unset CI variable: the clean checkout would be reviewed against HEAD, find nothing and pass.
         print("acr: --base is empty; pass the branch to compare with, e.g. --base origin/main.", file=sys.stderr)
         return 2
+    if args.diff_file is not None and not args.diff_file.strip():                     # the same mistake
+        print("acr: --diff-file is empty; pass the path of a unified diff, or - for stdin.", file=sys.stderr)
+        return 2
     if args.head and not args.base:
         # Without --base there is no range: the working tree would be reviewed and --head quietly ignored.
         print("acr: --head needs --base (review base...head), e.g. --base origin/main --head HEAD.", file=sys.stderr)
@@ -275,6 +278,7 @@ def _cmd_review(args: argparse.Namespace) -> int:
                     disable=tuple(cfg.disable), severity_overrides=cfg.severity, staged=args.staged,
                     includes=tuple(args.include) or tuple(cfg.include), custom_rules=tuple(cfg.custom_rules),
                     diff_text=diff_text)
+    _report_failed(result)
     from . import baseline as baseline_mod
     root, baseline = Path(args.root).resolve(), args.baseline or cfg.baseline or baseline_mod.DEFAULT_PATH
     _report_unusable(root, baseline)
@@ -333,6 +337,12 @@ def _cmd_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def _report_failed(result: ReviewResult) -> None:
+    """Said apart from the report: annotations, a Code Quality report and a baseline have no place for it."""
+    for name, why in sorted(result.scanners_failed.items()):
+        print(f"acr: {name} failed, so its checks did not run: {why}", file=sys.stderr)
+
+
 def _report_unusable(root: Path, path: str) -> None:
     from . import baseline as baseline_mod
     if wrong := baseline_mod.problem(root, path):
@@ -356,6 +366,7 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
                     only_scanners=set(cfg.scanners) if cfg.scanners is not None else None,
                     disable=tuple(cfg.disable), severity_overrides=cfg.severity, includes=tuple(cfg.include),
                     custom_rules=tuple(cfg.custom_rules))
+    _report_failed(result)
     path = args.output or cfg.baseline or baseline_mod.DEFAULT_PATH
     if args.check or args.prune:
         _report_unusable(root, path)

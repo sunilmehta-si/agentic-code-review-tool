@@ -293,7 +293,7 @@ def _imported(text: str, module: str) -> tuple[set[str], dict[str, str]]:
             words = part.split()
             if words[:1] == [module] and len(words) == 3 and words[1] == "as":
                 modules.add(words[2])
-    for m in re.finditer(rf"^[ \t]*from[ \t]+{re.escape(module)}[ \t]+import[ \t]*(\([^)]*\)|[^\n#;]+)", text, re.M):
+    for m in re.finditer(rf"^[ \t]*from[ \t]+{re.escape(module)}[ \t]+import[ \t]*(\([^()]*\)|[^\n#;]+)", text, re.M):
         for part in re.sub(r"#[^\n]*|[()\\]", "", m.group(1)).split(","):
             words = part.split()
             if words and words[-1].isidentifier():
@@ -348,8 +348,8 @@ def _rebound_builtins(text: str) -> set[str]:
     A method of that name is only reached through its object, and `from pkg.eval import run` binds run."""
     names = {m.group(1) or m.group(2) for m in
              re.finditer(r"^(?![ \t]+(?:async\s+)?def\s+\w+\s*\(\s*(?:self|cls)\b)[ \t]*(?:async\s+)?def\s+(eval|exec)\b"
-                         r"|^\s*(eval|exec)\s*=[^=]", text, re.MULTILINE)}
-    for m in re.finditer(r"^\s*(?:from\s+[\w.]+\s+)?import\s*(\([^)]*\)|(?:[^\n\\]|\\.)*)", text, re.MULTILINE | re.DOTALL):
+                         r"|^[ \t]*(eval|exec)\s*=[^=]", text, re.MULTILINE)}
+    for m in re.finditer(r"^[ \t]*(?:from\s+[\w.]+\s+)?import\s*(\([^()]*\)|(?:[^\n\\]|\\.)*)", text, re.MULTILINE | re.DOTALL):
         for item in re.sub(r"#[^\n]*|[()\\]", "", m.group(1)).split(","):
             bound = item.split(";")[0].split()             # name, or name as other
             names |= {"eval", "exec"} & set(bound[-1:])
@@ -393,7 +393,7 @@ def _calls_to(text: str, module: str, functions: tuple[str, ...], *usual: str):
     return re.finditer(pattern, text)
 
 
-RUAMEL = re.compile(r"""^\s*yaml\s*=\s*(\w+\.)*YAML\((?![^)\n]*["']unsafe["'])""", re.M)
+RUAMEL = re.compile(r"""^[ \t]*yaml\s*=\s*(\w+\.)*YAML\((?![^)\n]*["']unsafe["'])""", re.M)
 
 
 @rule("ACR-APP-005", "TLS certificate verification disabled", Severity.MEDIUM, "app-security", PY + JS + GO,
@@ -430,15 +430,28 @@ def debug_on(path, text, lines):
 def weak_hash(path, text, lines):
     """Go: md5.New(), md5.Sum(...), sha1.New(), sha1.Sum(...). Tests hash fixtures and are skipped; a cache key or an
     ETag built with md5 is reported like Python's, since the rule cannot tell it from a signature."""
-    pat = re.compile(r"hashlib\.(md5|sha1)\(|createHash\(\s*['\"](md5|sha1)['\"]|\b(md5|sha1)\.(New|Sum)\(")   # acr:ignore[ACR-APP-007]
+    if path.endswith((".py", ".pyi")):
+        yield from _weak_python_hash(path, text, lines)
+        return
     if path.endswith(".go") and _is_test(path):
         return
+    pat = re.compile(r"createHash\(\s*['\"](md5|sha1)['\"]|\b(md5|sha1)\.(New|Sum)\(")   # acr:ignore[ACR-APP-007]
+    yield from _code_matches(weak_hash.info, path, text, lines, pat)
+
+
+WEAK_HASH_NAME = re.compile(r"""\(\s*(?:name\s*=\s*)?["'](?:md5|sha-?1)["']""", re.I)
+
+
+def _weak_python_hash(path, text, lines):
+    """hashlib.md5(...), the same by the name the file imported it under, and hashlib.new("md5", ...)."""
+    calls = [m.start() for m in _calls_to(text, "hashlib", ("md5", "sha1"))]
+    calls += [m.start() for m in _calls_to(text, "hashlib", ("new",)) if WEAK_HASH_NAME.match(text, m.end() - 1)]
+    strings = _python_strings(text) if calls else []
     # Python's own way to say a digest is a cache key or a checksum, not security: hashlib.md5(data, usedforsecurity=False)
-    starts = [_line(text, m.start()) for m in re.finditer(r"hashlib\.(?:md5|sha1)(?=\()", text)
-              if not re.search(r"\busedforsecurity\s*=\s*False\b", _bracketed(text, m.end(), "("))]
-    for f in _code_matches(weak_hash.info, path, text, lines, pat):
-        if "hashlib." not in lines[f.line - 1] or f.line in starts:
-            yield f
+    used = [pos for pos in sorted(calls) if not _within(strings, pos)
+            and not re.search(r"\busedforsecurity\s*=\s*False\b", _bracketed(text, pos, "("))]
+    first = {_line(text, pos): pos for pos in reversed(used)}                       # one finding for a line
+    yield from _report_spans(weak_hash.info, path, text, lines, sorted(first.values()), "")
 
 
 @rule("ACR-APP-008", "JWT accepted without verifying its signature or expiry", Severity.CRITICAL, "app-security", PY + JS + GO,
@@ -679,6 +692,69 @@ def _python_strings(text: str) -> list[tuple[int, int]]:
         return []
 
 
+JS_FILES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+# A comment, a string on one line, or a character that changes what the ones after it mean.
+JS_TOKEN = re.compile(r"""//[^\n]*|[/"'`{}]""")
+JS_STRING = {q: re.compile(rf"{q}(?:[^{q}\\\n]|\\[\s\S])*{q}") for q in "\"'"}
+# After one of these, or return, a slash opens a regular expression, whose quotes are text; after a name or a ) it divides.
+JS_REGEX = re.compile(r"(?:(?<=[(,=:\[!&|?;])|(?<=\breturn))\s{0,20}/(?![*/])(?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.){1,200}\]){1,200}/")
+JS_TEMPLATE = re.compile(r"\\[\s\S]|`|\$\{")
+
+
+@functools.lru_cache(maxsize=2)
+def _js_strings(text: str) -> list[tuple[int, int]]:
+    """Character spans of the string and template literals of a JavaScript or TypeScript file, without the code in a
+    template's ${...}; none if a template never closes, since then the file was not read right."""
+    spans: list[tuple[int, int]] = []
+    templates: list[int] = []                           # for each ${ that is open, the braces open around it
+    unclosed = {'"': 0, "'": 0}                         # up to where a quote is known to open nothing
+    i = braces = 0
+    while m := JS_TOKEN.search(text, i):
+        i, char = m.start(), m.group()
+        if char == "/":
+            if text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                i = end + 2 if end >= 0 else len(text)
+            else:
+                spaces = len(text[max(0, i - 20):i]) - len(text[max(0, i - 20):i].rstrip())
+                regex = JS_REGEX.match(text, i - spaces)
+                i = regex.end() if regex else i + 1
+        elif char in unclosed:
+            string = JS_STRING[char].match(text, i) if i >= unclosed[char] else None
+            if string:
+                spans.append(string.span())
+            elif i >= unclosed[char]:
+                line_end = text.find("\n", i)
+                unclosed[char] = line_end if line_end >= 0 else len(text)
+            i = string.end() if string else i + 1
+        elif char == "{":
+            i, braces = i + 1, braces + 1
+        elif char == "`" or char == "}" and templates and templates[-1] == braces - 1:
+            if char == "}":
+                braces = templates.pop()
+            start = i                                   # of a piece of a template's text, up to its end or the next ${
+            i += 1
+            while (m := JS_TEMPLATE.search(text, i)) and m.group()[0] == "\\":
+                i = m.end()
+            if not m:
+                return []
+            i = m.end()
+            spans.append((start, i))
+            if m.group() == "${":
+                templates.append(braces)
+                braces += 1
+        elif char == "}":
+            i, braces = i + 1, max(0, braces - 1)
+        else:
+            i = m.end()
+    return spans if not templates else []
+
+
+def _string_spans(path: str, text: str) -> list[tuple[int, int]]:
+    """Where a Python, JavaScript or TypeScript file has string literals. Code that one shows is not run."""
+    return _python_strings(text) if path.endswith((".py", ".pyi")) else _js_strings(text) if path.endswith(JS_FILES) else []
+
+
 @functools.lru_cache(maxsize=2)
 def _line_breaks(text: str) -> list[int]:
     return [m.start() for m in re.finditer("\n", text)]
@@ -827,6 +903,14 @@ def go_http_no_timeout(path, text, lines):
     yield from _report_spans(go_http_no_timeout.info, path, text, lines, sorted(spans), "")
 
 
+def _loops_over_requests(line: str) -> bool:
+    """for requests in batches: and for i, requests in enumerate(batches):"""
+    if "requests" not in line or not (loop := re.search(r"\bfor\s", line)):
+        return False
+    within = [m.start() for m in re.finditer(r"\bin\b", line)]
+    return bool(within) and any(loop.end() <= m.start() < within[-1] for m in re.finditer(r"\brequests\b", line))
+
+
 @rule("ACR-APP-021", "Python HTTP request sent without a timeout", Severity.LOW, "app-security", PY,
       fix="Pass `timeout=` (seconds, or a (connect, read) pair) to every `requests` call and to `urlopen`; both "
           "default to waiting forever.",
@@ -841,8 +925,9 @@ def py_http_no_timeout(path, text, lines):
                       r"|(?<![\w.])(?<!def )urlopen\(")
     strings = _python_strings(text)
     # A dict of the name, such as a container's resource requests, has a get method as well.
-    dict_ = re.search(r"\brequests\s*(?::[^=\n]+)?=(?!=)|\bfor\s[^\n]*\brequests\b[^\n]*\bin\b|\bdef\s+\w+\([^)]*\brequests\b", text) \
-        and not re.search(r"^\s*(?:import\s[^\n]*|from\s[^\n]*\bimport\s[^\n]*)\brequests\b", text, re.M)
+    dict_ = (re.search(r"\brequests\s*(?::[^=\n]+)?=(?!=)", text) or any(_loops_over_requests(line) for line in lines)
+             or any(re.search(r"\brequests\b", m.group()) for m in re.finditer(r"\bdef\s+\w+\([^()]*", text))) \
+        and not re.search(r"^[ \t]*(?:import\s[^\n]*|from\s[^\n]*\bimport\s[^\n]*)\brequests\b", text, re.M)
     spans = [m.start() for m in call.finditer(text)
              if not (dict_ and m.group(1)) and not TIMEOUT_SET.search(_own_arguments(text, m.start()))
              and not (m.group().endswith("urlopen(") and _third_is_timeout(_own_arguments(text, m.start())))

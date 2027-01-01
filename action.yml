@@ -101,12 +101,19 @@ runs:
         if [ -n "$FAIL_ON" ]; then args+=(--fail-on "$FAIL_ON"); fi
         # stdout carries the annotations (GitHub reads workflow commands from it); other reports go to files.
         if [ "$ANNOTATIONS" = "true" ]; then args+=(--format github); fi
+        note=""
         if [ -n "$BASE_REF" ]; then
           git fetch --quiet --no-tags origin "$BASE_REF" || true
           args+=(--base "origin/$BASE_REF")
+          # pull_request_target: unless told otherwise, actions/checkout gives the base branch, which has nothing of the change.
+          if git merge-base --is-ancestor HEAD "origin/$BASE_REF" 2> /dev/null; then
+            note="Nothing was reviewed: the commit checked out is on the base branch $BASE_REF, without the pull request's changes (event $GITHUB_EVENT_NAME)."
+          fi
         else
           # A push, a schedule, a merge queue: a clean checkout has no change in it, and the check would pass in silence.
           note="Nothing was reviewed: the event $GITHUB_EVENT_NAME has no pull request to compare with its base branch."
+        fi
+        if [ -n "$note" ]; then
           echo "::warning title=agentic-code-review-tool::$note Run this action on pull_request."
           printf '%s\n\n' "⚠️ $note" >> "$GITHUB_STEP_SUMMARY"
         fi
@@ -114,7 +121,7 @@ runs:
         if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
         if [ -n "$MIN_SEVERITY" ]; then args+=(--min-severity "$MIN_SEVERITY"); fi
         if [ "$SCANNERS" = "none" ]; then args+=(--no-scanners); elif [ -n "$SCANNERS" ]; then args+=(--scanners "$SCANNERS"); fi
-        if [ "$POST_REVIEW" = "true" ] && [ -n "$BASE_REF" ]; then args+=(--github-review); fi
+        if [ "$POST_REVIEW" = "true" ] && [ -z "$note" ]; then args+=(--github-review); fi
         if [ -n "$SARIF" ]; then args+=(--sarif "$SARIF"); echo "sarif=$SARIF" >> "$GITHUB_OUTPUT"; fi
         # One run: scanners and the AI agent execute once; every report comes from the same result.
         # Reports and PR comments are written before the exit code gates the check.

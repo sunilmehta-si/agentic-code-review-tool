@@ -76,7 +76,7 @@ def _run_block_lines(lines: list[str]) -> set[int]:
         m = re.match(r"^(\s*)(-\s*)?run\s*:\s*(.*)$", line)
         if m:
             value = m.group(3).split(" #", 1)[0].strip()
-            nxt = next((n for n in lines[i:] if n.strip()), "")
+            nxt = next((lines[n] for n in range(i, len(lines)) if lines[n].strip()), "")
             # `defaults: run:` and a job called `run` are mappings, not scripts: their next line is a `key: value`.
             if value == "" and re.match(r"^\s*[\w-]+\s*:(\s|$)", nxt):
                 continue
@@ -126,7 +126,7 @@ def _starts_on(text: str, *events: str) -> bool:
     if triggers := _triggers(_load(text)):
         return any(event in triggers for event in events)
     names = "|".join(events)
-    return bool(re.search(rf"^\s*(-\s*)?({names})\s*(:|$)|^on\s*:[^\n]*\b({names})\b", text, re.M))
+    return bool(re.search(rf"^[ \t]*(-[ \t]*)?({names})\s*(:|$)|^on\s*:[^\n]*\b({names})\b", text, re.M))
 
 
 # A pull request's code, as a ref to check out.
@@ -238,7 +238,7 @@ def permissions(path, text, lines):
     info = permissions.info
     write_all = list(line_matches(info, path, lines, re.compile(r"^\s*permissions\s*:\s*['\"]?write-all\b")))
     yield from write_all
-    if not write_all and not re.search(r"^\s*permissions\s*:", text, re.M):
+    if not write_all and not re.search(r"^[ \t]*permissions\s*:", text, re.M):
         yield make(info, path, 1, "No permissions block, so the token gets the repository default (often read/write).",
                    severity=Severity.LOW)
 
@@ -330,7 +330,7 @@ def _job_uses(lines: list[str], line: int, indent: int) -> str:
 def secrets_inherit(path, text, lines):
     info = secrets_inherit.info
     for i, line in enumerate(lines, start=1):
-        m = re.match(r"^(\s*)secrets\s*:\s*inherit\b", line)
+        m = re.match(r"^(\s*)secrets\s*:\s*([\"']?)inherit\2\s*(#.*)?$", line)
         if not m:
             continue
         uses = _job_uses(lines, i, len(m.group(1)))
@@ -455,11 +455,13 @@ def _commands(lines: list[str]) -> Iterator[tuple[int, int, str]]:
         # `run: |` opens the script; its | is YAML's, not a pipe
         if start not in run_lines or command.lstrip().startswith("#") or re.match(r"^\s*(-\s*)?run\s*:\s*[|>][-+0-9]*\s*(#.*)?$", command):
             continue
-        while end < len(lines) and end + 1 in run_lines and command.rstrip().endswith(("\\", "|")):
+        parts = [command]
+        while end < len(lines) and end + 1 in run_lines and parts[-1].rstrip().endswith(("\\", "|")):
             end += 1
-            command = command.rstrip().removesuffix("\\") + " " + lines[end - 1].strip()
+            parts[-1] = parts[-1].rstrip().removesuffix("\\")
+            parts.append(lines[end - 1].strip())
         i = end + 1
-        yield start, end, command
+        yield start, end, " ".join(parts)[:20_000]                # as much as is read of a line
 
 
 def _untrusted_env_names(lines: list[str]) -> set[str]:
@@ -496,7 +498,7 @@ def env_file_injection(path, text, lines):
             continue
         if _untrusted(line):
             yield make(info, path, i, "Event data is written straight into the file.")
-        elif any(re.search(rf"\$\{{?{re.escape(n)}\b", line) for n in names):
+        elif names.intersection(re.findall(r"\$\{?(\w+)", line)):
             yield make(info, path, i, "The variable written here holds untrusted event data.")
 
 

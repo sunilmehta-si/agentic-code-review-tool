@@ -299,8 +299,11 @@ CREDENTIAL_PATH = (r"(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|\$env:USERPROFILE)[\"'
 @rule("ACR-SKILL-002", "Agent skill or rules file reads credentials or sends data out", Severity.CRITICAL, "ai-security", SKILL_AND_RULES,
       fix="Remove the instruction. A skill has no reason to read SSH keys, cloud credentials or .env files, or to post them anywhere.")
 def skill_exfil(path, text, lines):
-    pat = re.compile(CREDENTIAL_PATH + r"|\.env\b[^\n]*(send|post|upload|curl)"
-                     r"|(curl|wget|fetch)\b[^\n]*(-d|--data|--upload-file|POST)[^\n]*(\$\(|`|env|secret|token|key)", re.I)
+    pat = re.compile(CREDENTIAL_PATH +
+                     # from the first of each on the line: every pair of them would be tried
+                     r"|^(?:(?!\.env\b).)*\.env\b.*(send|post|upload|curl)"
+                     r"|^(?:(?!(?:curl|wget|fetch)\b).)*(?:curl|wget|fetch)\b(?:(?!-d|--data|--upload-file|POST).)*(?:-d|--data|--upload-file|POST)"
+                     r".*(\$\(|`|env|secret|token|key)", re.I)
     yield from line_matches(skill_exfil.info, path, lines, pat, skip_comments=False)
 
 
@@ -344,6 +347,14 @@ SETTINGS = ["agent-settings"]
 RISKY_COMMANDS = ("curl", "wget", "sudo", "ssh", "scp", "nc", "rm", "eval", "bash", "sh", "python", "python3", "node")
 
 
+def _risky_command(spec: str) -> bool:
+    """Whether the command a Bash(...) entry allows is one of them, also as /usr/bin/curl, python3.12 or after TOKEN=x. A *
+    right after the name, curl* or cu*, takes in every command that begins so."""
+    word = next((w for w in spec.split() if not re.match(r"[A-Za-z_]\w*=", w)), "").split(":", 1)[0]
+    name = re.sub(r"(?<=[a-z])[\d.]+$", "", (word.rsplit("/", 1)[-1] if word.startswith("/") else word).rstrip("*"))
+    return name in RISKY_COMMANDS or bool(name) and word.endswith("*") and any(c.startswith(name) for c in RISKY_COMMANDS)
+
+
 @rule("ACR-AI-011", "Agent settings pre-approve any shell command or risky ones (LLM06 Excessive Agency)", Severity.HIGH,
       "ai-security", SETTINGS,
       fix="Allow specific commands only (e.g. \"Bash(npm test:*)\"). Leave network, interpreter, sudo and delete commands "
@@ -357,9 +368,9 @@ def agent_shell_allow(path, text, lines):
             continue
         spec = (m.group(1) or "").strip()
         line = _text_line(lines, entry)
-        if spec in ("", "*", ":*"):
+        if re.fullmatch(r"[:*\s]*", spec):
             yield make(info, path, line, f"'{entry}' lets the agent run any command without asking.")
-        elif (spec.split(":", 1)[0].split() or [""])[0] in RISKY_COMMANDS:
+        elif _risky_command(spec):
             yield make(info, path, line, f"'{entry}' pre-approves a command that can reach the network, escalate or run code.",
                        severity=Severity.MEDIUM)
 

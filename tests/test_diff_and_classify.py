@@ -128,6 +128,20 @@ class AiImportDetectionTests(unittest.TestCase):
             self.assertNotIn("dockerfile", kinds(path, ""), path)
 
 
+class LongFileClassificationTests(unittest.TestCase):
+    """Every file of a pull request is classified, whatever is in it, up to 1 MB."""
+
+    def test_a_file_of_empty_lines_or_of_lists_that_never_close(self):
+        import time
+        for text in ("\n" * 100_000, "from a import (\n" * 30_000):
+            start = time.perf_counter()
+            self.assertNotIn("ai-code", kinds("a.py", text))
+            self.assertLess(time.perf_counter() - start, 5, text[:5])              # the first took 19 seconds
+        for text in ("\n\n  from openai import OpenAI\n", "from langchain import (  # noqa\n    hub,\n)\n", "from google import (\n    genai,\n)\n"):
+            self.assertIn("ai-code", kinds("a.py", text), text)
+        self.assertIn("ai-code", kinds("a.ts", "\n\n  import 'openai'\n"))
+
+
 class StagedModeTests(unittest.TestCase):
     def test_only_staged_content_is_reviewed(self):
         import subprocess
@@ -326,6 +340,19 @@ class DiffFileTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()):
             self.assertEqual(main(["review", "--diff-file", "-", "--all"]), 2)
 
+    def test_an_empty_diff_file_name_is_not_a_review_of_the_working_tree(self):
+        # --diff-file "$PATCH" with the variable unset: the clean checkout was compared with HEAD and passed
+        import contextlib
+        import io
+
+        from agentic_code_review.cli import main
+        from tests.helpers import git_repo
+        root = git_repo({"a.py": "x = 1\n"})
+        for name in ("", " "):
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(["review", "--root", str(root), "--no-scanners", "--diff-file", name]), 2)
+            self.assertEqual((out.getvalue(), "--diff-file is empty" in err.getvalue()), ("", True))
+
 
 class ComposeClassificationTests(unittest.TestCase):
     def test_compose_file_names(self):
@@ -394,6 +421,25 @@ class ContextLineTests(unittest.TestCase):
         root = git_repo({"a.py": "x = 1\n"})
         (root / "new.py").write_text("x = 1\nos.system(a)\n")
         self.assertEqual([(f.path, f.line) for f in review(root, use_scanners=False).findings], [("new.py", 2)])
+
+
+class NoCommitYetTests(unittest.TestCase):
+    def test_every_file_of_a_new_repository_is_new(self):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from agentic_code_review.agent.run import build_request
+        from agentic_code_review.engine import review
+        root = Path(tempfile.mkdtemp(prefix="acr-test-"))
+        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+        (root / "a.py").write_text("x = 1\nos.system(cmd)\n")
+        (root / "b.py").write_text("os.popen(cmd)\n")
+        subprocess.run(["git", "-C", str(root), "add", "a.py"], check=True)
+        result = review(root, use_scanners=False)
+        self.assertEqual([(f.path, f.line) for f in result.findings], [("a.py", 2), ("b.py", 1)])
+        for line in ("+os.system(cmd)", "+os.popen(cmd)"):
+            self.assertIn(line, build_request(result, root))
 
 
 class NotAGitRepositoryTests(unittest.TestCase):

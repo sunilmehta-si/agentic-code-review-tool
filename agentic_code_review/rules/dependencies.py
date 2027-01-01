@@ -170,9 +170,10 @@ NPM_INTEGRITY = re.compile(r'^\s*"integrity"\s*:\s*"sha(256|384|512)-')
 
 def _npm_entry(lines: list[str], line: int) -> list[str]:
     """The lines of the package around `line`: up and down to its own braces, since the next package's integrity is a few
-    lines away. An older lock nests a package's own dependencies in it, after the package's fields."""
-    start = next((i for i in range(line - 1, -1, -1) if lines[i].rstrip().endswith("{")), 0)
-    end = next((i for i in range(line, len(lines)) if re.match(r"\s*}|.*{\s*$", lines[i])), len(lines))
+    lines away, and no further than any package goes. An older lock nests a package's own dependencies in it, after the package's fields."""
+    first, last = max(0, line - 500), min(len(lines), line + 500)
+    start = next((i for i in range(line - 1, first, -1) if lines[i].rstrip().endswith("{")), first)
+    end = next((i for i in range(line, last) if lines[i].lstrip().startswith("}") or lines[i].rstrip().endswith("{")), last)
     return lines[start:end]
 
 

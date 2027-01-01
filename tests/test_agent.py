@@ -222,6 +222,11 @@ class SecretFileToolTests(unittest.TestCase):
         for name in ("kubeconfig", "clusters/prod.kubeconfig", "id_rsa", "server.key", "terraform.tfstate", "nested/.env.production"):
             self.assertTrue(is_secret_file(name), name)
         self.assertFalse(is_secret_file("src/keys.py"))
+        # an env file named for its stage, Terraform's variables in JSON, and the files where clients keep a password without a name
+        for name in ("prod.env", "deploy/db.env", ".envrc", "terraform.tfvars.json", "id_dsa", "home/.pgpass", ".my.cnf", ".htpasswd", ".dockercfg"):
+            self.assertTrue(is_secret_file(name), name)
+        for name in ("example.env", "sample.env", "template.env", "environment.py", "src/env.py", "terraform.tfvars.example", "my.cnf"):
+            self.assertFalse(is_secret_file(name), name)
 
 
 class RedactionTests(unittest.TestCase):
@@ -473,6 +478,30 @@ class RedactedValuesTests(unittest.TestCase):
         for line in (r'"pass' + r'word = \"${DB_PASSWORD}\"\n"', r'"tok' + r'en = \"<your-token>\"\n"', r'"print(\"pass' + r'word:\", x)\n"'):
             self.assertEqual(redact(line), line)
 
+    def test_bytes_raw_and_formatted_strings(self):
+        from agentic_code_review.agent.redact import redact
+        value = "Gr3atest" + "#Pass99"
+        for line in ('PASS' + 'WORD = b"%s"', "db_sec" + "ret = r'%s'", 'tok' + 'en: bytes = rb"%s"', 'tok' + 'en = f"%s"', 'cfg["api_' + 'key"] = B"%s"',
+                     'f(tok' + 'en=f"{env}%s", x=1)'):
+            want = line.replace("{env}", "") if "{env}" in line else line
+            self.assertEqual(redact(line % value), want % "[REDACTED]", line)
+        for line in ('token = f"{prefix}-{suffix}"', "token = f\"{cfg['token']}\"", 'token = f"Bearer {token}"', 'secret_name = f"{app}-db-credentials"',
+                     'token_re = r"[A-Za-z0-9_-]{20,}"', r'token = r"\bsk-\w+"', 'password = b"${DB_PASSWORD}"', "token = b''", 'token_source = f"k8s_namespace:{namespace}/secret:{k8s_secret_name}"', '"tokenizer.json": b"kokoro-tokenizer"',
+                     'token_url = f"https://{host}/oauth2/token"', 'token = fb["abcdefgh1"]', 'token_count = f"{used}/{limit}"'):
+            self.assertEqual(redact(line), line)
+
+    def test_a_quoted_value_with_a_space_or_a_quote_in_it(self):
+        from agentic_code_review.agent.redact import redact
+        for value in ("my Gr3atest" + " #Pass99 phrase", "Gr3at#" + "{}Pass99", "qave zkrt" + " ouhw mnop"):
+            for line, other in (('PASS' + 'WORD = "%s"', "'"), ("'pass' + word': '%s',".replace("' + ", ""), '"'), ('"db_sec' + 'ret": "%s"}', "'"),
+                                ('cfg["tok' + 'en"] = "%s"', "'")):
+                text = line % value.replace("{}", other)
+                self.assertEqual(redact(text), line % "[REDACTED]")
+        for line in ('password = "Enter your password (min. 8 chars)"', '"password": "At least 8 characters, 1 digit"', '"password": "your pass goes here"', 'token = "the OAuth2 token"',
+                     'password_hint = "Like Abc1def but longer"', 'url = "&token=" + user2token + "&x=1"', 'print("password:", user2token, "!")',
+                     "q = 'password=' . $user2token . ' x'", 'password: "It\'s required"', 'password = "${PW} a1b"', '"token": "{{ .token | base64decode | toString }}"', 'f(password="", b=x2y, c="d")'):
+            self.assertEqual(redact(line), line)
+
     def test_a_name_that_repeats_its_word_takes_no_time_to_speak_of(self):
         from agentic_code_review.agent.redact import redact
         for line in ("token." * 100_000, '"' + "token." * 20_000, '"token"' + " " * 60_000):     # were over 7 seconds
@@ -509,6 +538,53 @@ class UnquotedValuesTests(unittest.TestCase):
                      'echo "app:$APP_PW" | chpasswd', "useradd -m -s /bin/bash app", "--api-key API_KEY_2024", "--token /run/secrets/token1"):
             self.assertEqual(redact(line), line)
 
+    def test_a_value_that_ends_where_a_string_does_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ('curl -H "X-Api-Key: %s" https://api.example.com', "curl -H 'PRIVATE-TOKEN: %s' https://gitlab.example", 'dsn = "Server=db;Password=%s"',
+                     '"args": ["--token=%s"]', 'headers = ["X-Auth-Token: %s"]'):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('curl -H "X-Api-Key: $API_KEY1" https://api.example.com', 'scopes = ["token:read-org2", "secret:db-creds-v2"]', 'log("api_key: %s", key1)',
+                     'f"password={password1}"', 'env ${TOKEN:+GPU_TARGET="$TOKEN"} run', '"--token=${TOKEN_1}"', 'raise ValueError("password: required")', 'url = "https://a.example/?token="',
+                     '"--token-url=https://login.example.com/v2"', '"--max-tokens=4096000000"', '"--password-file=/run/secrets/db1"'):
+            self.assertEqual(redact(line), line)
+
+    def test_the_password_of_a_mysql_command_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("mysql -u root -p%s app < dump.sql", "  - mysqldump -h db -p'%s' app", "RUN mysql -uroot \\\n  -p\"%s\" -e 'select 1'",
+                     'test: ["CMD", "mysqladmin", "ping", "-uroot", "-p%s"]', "/usr/bin/mariadb-dump -p%s app", "run: mysqladmin ping -p%s && echo up"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ("mysql -u root -p app1", "mysql -p$MYSQL_PW app1", 'mysql -p"${MYSQL_PW}" app', "docker run --name mysql -p3306:3306 mysql:8.4",
+                     "docker run --name mysql -p127.0.0.1:3306:3306/tcp mysql:8", "mysql --port=3307 --protocol=tcp", "mkdir /var/lib/mysql -pv2",
+                     "ssh ops@mysql.internal -p2222", "apt-get install mysql-client; make -pq1", "the mysql server; see ssh -p2222"):
+            self.assertEqual(redact(line), line)
+
+    def test_the_password_of_curl_docker_login_sshpass_and_redis_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("curl -fsS -u admin:%s https://nexus.example.com/a", "RUN curl -s \\\n  --user 'ci:%s' https://a.example", "docker login -u ci -p %s ghcr.io",
+                     "helm registry login r.example -u ci -p '%s'", "sshpass -p %s ssh ops@host", "sshpass -p'%s' scp a b:", "redis-cli -h cache -a %s ping"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('curl -u "$NEXUS_USER:$NEXUS_PW1" https://a.example', "curl -u admin https://a.example:8443/v2", "curl --user-agent=probe:v2 https://a.example", "curl -u ci:${{ secrets.PW }} https://a.example",
+                     "docker login -u ci --password-stdin ghcr.io", 'docker login -u ci -p "$TOKEN1" ghcr.io', "docker run -p 8080:80 login-app2", "sshpass -e ssh ops@host1",
+                     "sshpass -f pw.txt ssh ops@host1", "redis-cli -h cache2 ping", "redis-cli --scan; ls -a dir2", "docker run -u 1000:1000 curl:8.1", "date -u +%H:%M:%S1"):
+            self.assertEqual(redact(line), line)
+
+    def test_the_default_of_an_environment_variable_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ('pw = os.getenv("DB_PASSWORD", "%s")', "os.environ.get('API_KEY', '%s'),", '+x = os.getenv(\n+    "API_KEY",\n+    "%s",\n+)',
+                     'SECRET_KEY = config("SECRET_KEY", default="%s")', 'System.getenv().getOrDefault("DB_PASSWORD", "%s");',
+                     'getEnv("DB_PASSWORD", "%s")', "ENV.fetch('API_TOKEN', '%s')", 'const k = process.env.API_KEY || "%s";',
+                     "process.env['API_KEY'] ?? '%s'", 'os.environ.get("API_KEY") or "%s"', 'os.getenv("API_KEY") or "%s"', 'ENV["API_TOKEN"] || "%s"'):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        self.assertEqual(redact('os.getenv("DB_PASSWORD", "postgres")'), 'os.getenv("DB_PASSWORD", "[REDACTED]")')    # as in an env file
+        self.assertEqual(redact('os.getenv("DB_PASSWORD", "123456")'), 'os.getenv("DB_PASSWORD", "[REDACTED]")')
+        for line in ('os.getenv("DB_PASSWORD", "")', 'os.getenv("LOG_FORMAT", "json-lines2")', 'os.getenv("API_TOKEN_URL", "https://a.example/t1")',
+                     'os.getenv("MAX_TOKENS", "4096")', 'os.getenv("API_KEY", "not-needed")', 'os.getenv("API_KEY", "${OTHER_KEY1}")',
+                     'os.getenv("DB_PASSWORD", default)', 'os.getenv("API_KEY", "EMPTY")', "process.env.API_KEY || 'none'",
+                     'process.env.API_KEY || config.apiKey2', 'raise KeyError("API_KEY", "missing1")', 'choices = [("PASSWORD", "password-v2")]',
+                     'os.getenv("ALLOW_EMPTY_PASSWORD", "yes")', 'os.getenv("SECONDS_PER_TOKEN", "0.02")', 'os.getenv("S3_CREDENTIALS_SECRET", "seaweedfs-s3-creds")',
+                     'LoadEnv("BASIC_AUTH_PASSWORD_KEY", "password1")', 't.Setenv("TOKEN_WEIGHT", "-1")', 'env("ARM_TOKEN_SCOPE", "https://a.example")'):
+            self.assertEqual(redact(line), line)
+
     def test_the_value_beside_a_name_field_is_masked(self):
         from agentic_code_review.agent.redact import redact
         for entry in ("+        - name: DB_PASSWORD\n+          value: %s\n", "- name: API_KEY\n  value: \"%s\"\n",
@@ -522,6 +598,30 @@ class UnquotedValuesTests(unittest.TestCase):
                       "- name: DB_PASSWORD\n  value: {{ .Values.password }}\n", "- name: DB_PASSWORD\n  value: \"\"\n",
                       "- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: {name: db, key: password}\n"):
             self.assertEqual(redact(entry), entry)
+
+    def test_a_token_scheme_a_triple_quoted_string_and_cdata_are_masked(self):
+        from agentic_code_review.agent.redact import redact
+        long = self.VALUE * 3
+        for line in ('curl -H "Authorization: token %s" https://api.github.example/user', "headers = {'Authorization': 'Token %s'}", "Authorization: ApiKey %s"):
+            self.assertEqual(redact(line % long), line % "[REDACTED]")
+        for line in ('pass' + 'word = """%s"""', "API_TOK" + "EN: str = '''%s'''", "<password><![CDATA[%s]]></password>"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('headers = {"Authorization": f"token {github_token_for_ci}"}', 'Authorization: token $GITHUB_TOKEN_FOR_CI_RUNS', "Authorization: key-rotation-is-documented-here",
+                     'the authorization token internationalization-v2', 'password = """', 'token = """${API_TOKEN_1}"""', "<password><![CDATA[${DB_PASSWORD_1}]]></password>"):
+            self.assertEqual(redact(line), line)
+
+    def test_a_password_in_xml_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("+      <password>%s</password>", "<ns:apiKey>%s</ns:apiKey>", '<add key="DbPassword" value="%s" />', "<db.password>%s</db.password>",
+                     "<property name='password' value='%s'/>", '<property name="connection.password">%s</property>',
+                     '<entry key="api.token">%s</entry>', '<parameter name="secret"\n           value="%s"/>'):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ("<password>${env.DB_PASSWORD_1}</password>", "<Token>{token1}</Token>", "<label>Password 1</label>", '<string name="password">Password</string>',
+                     '<add key="TokenLifetimeMinutes" value="60" />', '<add key="tokenUrl" value="https://login.example.com/v2" />',
+                     "<jwt-token.version>0.11.5-RC1</jwt-token.version>", "<maxTokens>4096</maxTokens>", '<input name="username" value="admin-1">',
+                     '<input type="password" name="password" value="{{ pw1 }}">', "<passwordPolicy>min-8-chars</passwordPolicy>",
+                     "<PasswordInput>", "if token<password1 and b>c2</3"):
+            self.assertEqual(redact(line), line)
 
     def test_every_value_of_a_kubernetes_secret_is_masked(self):
         from agentic_code_review.agent.redact import redact
@@ -625,6 +725,13 @@ class AnswerChecksTests(unittest.TestCase):
         self.assertEqual((self.result.ai_error, self.result.ai_summary), ("", ""))
         self.answer({"verdicts": ["x", {"id": 0, "verdict": "confirmed", "explanation": "e", "fix": ""}], "new_findings": None})
         self.assertEqual(self.result.findings[0].ai_verdict, "confirmed")
+
+    def test_a_line_or_an_id_written_as_text_is_read_and_a_number_too_long_is_not(self):
+        issue = {"path": "Dockerfile", "severity": "high", "category": "container", "title": "t", "explanation": "", "fix": ""}
+        self.assertEqual(self.answer({"verdicts": [{"id": "9" * 5000, "verdict": "false_positive"}, {"id": "0", "verdict": "confirmed"}]}),
+                         ["confirmed", None])
+        self.answer({"new_findings": [{**issue, "line": line} for line in ("2", " 3 ", True, "-1", "9" * 5000)]})
+        self.assertEqual([f.line for f in self.result.findings if f.tool == "agent"], [2, 3])
 
     def test_any_failure_of_the_ai_step_leaves_the_review(self):
         class Broken:

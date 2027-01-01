@@ -301,6 +301,15 @@ class HashDeclaredNotForSecurity(unittest.TestCase):
         self.assertEqual(self.found("a = hashlib.sha1(x)\nb = hashlib.md5(y, usedforsecurity=False)\n"), [1])
         self.assertEqual(self.found("a = hashlib.md5(x); b = other(y, usedforsecurity=False)\n"), [1])
 
+    def test_a_hash_by_its_name_in_a_string_or_by_an_imported_name(self):
+        for src in ('import hashlib\nsig = hashlib.new("md5", pw)\n', "import hashlib\nsig = hashlib.new(name='SHA1')\n", "from hashlib import md5\nsig = md5(pw)\n",
+                    "from hashlib import sha256, sha1 as digest\nsig = digest(pw)\n", "import hashlib as h\nsig = h.md5(pw)\n", 'from hashlib import new\nsig = new("md5")\n'):
+            self.assertEqual(self.found(src), [2], src)
+        for src in ('import hashlib\nsig = hashlib.new("sha256", pw)\n', 'import hashlib\nsig = hashlib.new("md5", pw, usedforsecurity=False)\n', "import hashlib\nsig = hashlib.new(algorithm)\n",
+                    "from hashlib import sha256\nsig = sha256(pw)\n", "def md5(path):\n    return read(path)\nsum_ = md5(p)\n", "from hashlib import md5\n\nDOC = 'md5(x)'\n",
+                    "from hashlib import md5\nkey = md5(x, usedforsecurity=False)\n"):
+            self.assertEqual(self.found(src), [], src)
+
 
 class BracketsInsideStrings(unittest.TestCase):
     def found(self, src, rule_id, path="job.py", kind="lang:python"):
@@ -599,6 +608,24 @@ class CallsWithoutAnEnd(unittest.TestCase):
             start = time.perf_counter()
             run_rules(path, call * 6000, {"app", "lang:go" if path.endswith(".go") else "lang:python"})
             self.assertLess(time.perf_counter() - start, 5, call)              # requests.get took over 20 s
+
+    def test_a_file_of_empty_lines(self):
+        for path, head, kind in (("a.py", "", "lang:python"), (".github/workflows/a.yml", "on: push\njobs: [\n", "github-actions")):
+            start = time.perf_counter()
+            run_rules(path, head + "\n" * 60_000, {"app", kind})
+            self.assertLess(time.perf_counter() - start, 8, path)                 # took 40 seconds and more
+        self.assertEqual([f.line for f in run_rules("a.py", "\n\n  \n\teval = f\neval(x)\n", {"app", "lang:python"})], [])
+        self.assertEqual([f.line for f in run_rules("a.py", "\n\n  \n\teval_ = f\neval(x)\n", {"app", "lang:python"})], [5])
+
+    def test_a_name_looked_for_between_others(self):
+        for text in ("for requests " * 800 + "\n", "def f(a,\n" * 30_000, "from hashlib import (\n" * 10_000):
+            start = time.perf_counter()
+            run_rules("a.py", text, {"app", "lang:python"})
+            self.assertLess(time.perf_counter() - start, 8, text[:20])            # together they took half a minute
+        found = lambda src: [f.line for f in run_rules("a.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-021"]  # noqa: E731
+        for src in ("for i, requests in enumerate(all_):\n    requests.get(i)\n", "def f(a, requests=None):\n    requests.get(a)\n", "requests: dict = {}\nrequests.get(a)\n"):
+            self.assertEqual(found(src), [], src)                                 # a dict of that name
+        self.assertEqual(found("for url in requests_to_make:\n    requests.get(url)\n"), [2])
 
     def test_what_a_call_holds_is_still_found(self):
         nested = "x.run(" * 300 + "a" + ")" * 299 + ", debug=True)\n"
