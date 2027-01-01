@@ -1,6 +1,7 @@
 """Dockerfile rules: base image pinning, root user, remote downloads and baked-in secrets."""
 from __future__ import annotations
 
+import bisect
 import re
 
 from ..models import Severity
@@ -14,12 +15,17 @@ CIS = "https://docs.docker.com/build/building/best-practices/"
 HEREDOC = re.compile(r"(?<!<)<<-?([\"']?)([A-Za-z_]\w*)\1")
 
 
+# Of one instruction, what is read: as much as of a line, since each download in it is followed to the end of the command.
+LONGEST = 20_000
+
+
 def _instructions(lines: list[str]):
     """(first line, last line, joined text) for every instruction, 1-based. One may span several physical lines, with
     backslashes or as a heredoc (RUN <<EOF ... EOF), so a line inside it that starts with FROM or USER is a program's
     own text (Python's `from x import y`), not an instruction."""
     # Windows Dockerfiles make ` the escape character at the top, so a path ending in \ does not continue the line.
     escape = "`" if any(re.match(r"#\s*escape\s*=\s*`", l, re.I) for l in lines[:2]) else "\\"
+    ends: dict[str, list[int]] = {}                     # where each line stands, for the one that closes a heredoc
     i = 0
     while i < len(lines):
         if not lines[i].strip() or lines[i].lstrip().startswith("#"):
@@ -37,7 +43,12 @@ def _instructions(lines: list[str]):
         text = " ".join(x.rstrip().rstrip(escape).strip() for x in parts)
         if re.match(r"(RUN|COPY|ADD)\b", text, re.I):
             for m in HEREDOC.finditer(text):
-                end = next((n for n in range(i + 1, len(lines)) if lines[n].strip() == m.group(2)), None)
+                if not ends:
+                    for n, line in enumerate(lines):
+                        ends.setdefault(line.strip(), []).append(n)
+                after = ends.get(m.group(2), [])
+                below = bisect.bisect_right(after, i)
+                end = after[below] if below < len(after) else None
                 if end is None:                  # no such line: a shift ($((1<<N))), not a heredoc
                     continue
                 body = [b.strip() for b in lines[i + 1:end]]
@@ -45,7 +56,7 @@ def _instructions(lines: list[str]):
                 # a line that ends in a backslash or a pipe goes on with the next
                 text = text.replace(m.group(0), "", 1) + " ; " + re.sub(r"\\ ; |(?<=\|) ; ", " ", script)
                 i = end
-        yield start + 1, i + 1, text
+        yield start + 1, i + 1, text[:LONGEST]
         i += 1
 
 
@@ -223,7 +234,7 @@ def secret_env(path, text, lines):
             continue
         body = body.split(" #")[0].strip()
         # ENV KEY=value KEY2="a b" ... or the legacy ENV KEY value (one pair, the rest of the line is the value)
-        pairs = re.findall(r"""([\w.-]+)=("[^"]*"|'[^']*'|[^\s\\]*)""", body) or \
+        pairs = re.findall(r"""(?<![\w.-])([\w.-]+)=("[^"]*"|'[^']*'|[^\s\\]*)""", body) or \
             ([tuple(body.split(None, 1))] if keyword == "ENV" and len(body.split(None, 1)) == 2 else [])
         for key, value in pairs:
             if _is_secret(key, value.strip("\"'")):

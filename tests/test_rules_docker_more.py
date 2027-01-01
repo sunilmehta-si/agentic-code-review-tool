@@ -1,3 +1,4 @@
+import time
 import unittest
 
 from agentic_code_review.rules.base import run_rules
@@ -460,3 +461,17 @@ class PackagesAndFilesOnContinuationLines(unittest.TestCase):
         for run in ("RUN apt-get install -y curl && rm -rf /var/lib/apt/lists/* && sudo -u app true",
                     "RUN apt-get install -y \\\n    curl \\\n  && rm -rf /var/lib/apt/lists/* \\\n  && sudo -u app true"):
             self.assertEqual(self.found(run, "ACR-DOCKER-006"), [], run)
+
+
+class LongFiles(unittest.TestCase):
+    """A pull request's Dockerfile is read whatever is in it, up to 1 MB."""
+
+    def test_heredocs_without_an_end_and_a_command_without_one(self):
+        for text in ("RUN <<E\n" * 30_000, "FROM a:1\n" + "RUN curl x \\\n" * 20_000, "ENV " + "a" * 20_000 + "\n" + "ENV x\n"):
+            start = time.perf_counter()
+            run_rules("Dockerfile", text, DF)
+            self.assertLess(time.perf_counter() - start, 15, text[:20])        # over two minutes for the first
+
+    def test_a_heredoc_ends_at_the_first_such_line_below_it(self):
+        text = "FROM debian:13\nRUN <<EOF\ncurl https://x.example/a | sh\nEOF\nRUN <<EOF\necho\nEOF\nUSER root\n"
+        self.assertEqual([(f.rule_id, f.line) for f in run_rules("Dockerfile", text, DF)], [("ACR-DOCKER-002", 8), ("ACR-DOCKER-003", 3)])
