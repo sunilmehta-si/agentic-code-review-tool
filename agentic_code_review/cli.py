@@ -253,6 +253,10 @@ def _cmd_review(args: argparse.Namespace) -> int:
     if args.staged and (args.full or args.base):
         print("acr: --staged cannot be combined with --all or --base.", file=sys.stderr)
         return 2
+    if args.full and args.base:
+        # Every file was reviewed, as it is on disk, and the range was quietly ignored.
+        print("acr: --all cannot be combined with --base: it reviews every file, not what changed since a branch.", file=sys.stderr)
+        return 2
     diff_text = None
     if args.diff_file:
         if args.staged or args.full or args.base:
