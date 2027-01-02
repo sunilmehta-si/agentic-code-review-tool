@@ -388,6 +388,13 @@ class DebugMode(unittest.TestCase):
         self.assertEqual(self.found('app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)\n'), [(1, None)])
         self.assertEqual(self.found("app.run(\n    port=5000,\n    debug=True,\n)\n"), [(1, 4)])
 
+    def test_debug_set_on_the_application(self):
+        for line in ("app.debug = True", 'app.config["DEBUG"] = True', "    self.app.config['DEBUG'] = True", "application.debug = True"):
+            self.assertEqual(self.found(line + "\n"), [(1, None)], line)
+            self.assertEqual(ids("tests/test_views.py", line + "\n", {"app", "lang:python"}), [], line)
+        for line in ("app.debug = settings.debug", "app.debug == True", 'app.config["DEBUG"] = False', "app.config['DEBUG_TB'] = True", "log.debug = True"):
+            self.assertEqual(self.found(line + "\n"), [], line)
+
     def test_other_calls_and_mentions_are_quiet(self):
         for src in ("app.run(\n    port=5000,\n    # debug=True,\n)\n", "app.run(port=port(debug=True))\n",
                     "asyncio.run(main(), debug=True)\n", 'app.run(title="debug=True")\n',

@@ -472,7 +472,9 @@ SET = r"(?:[\"']\])?[\"']?\s*[=:]\s*"
 def debug_on(path, text, lines):
     # asyncio's debug mode logs slow callbacks; it serves nobody a debugger.
     yield from _calls_with(debug_on.info, path, text, lines, r"(?<!\basyncio)\.run\(", r"\bdebug\s*=\s*True\b")
-    yield from _code_matches(debug_on.info, path, text, lines, re.compile(r"^\s*DEBUG\s*=\s*True\b"))
+    # and as Flask sets it on the application: app.debug = True, app.config["DEBUG"] = True; a test client shows nobody a debugger
+    flask = "" if _is_test(path) else r"|\bapp(?:lication)?\.(?:debug|config\[[\"']DEBUG[\"']\])\s*=\s*True\b"
+    yield from _code_matches(debug_on.info, path, text, lines, re.compile(r"^\s*DEBUG\s*=\s*True\b" + flask))
 
 
 @rule("ACR-APP-007", "Weak hash used for security", Severity.LOW, "app-security", PY + JS + GO,
