@@ -375,6 +375,22 @@ class DebugMode(unittest.TestCase):
             self.assertEqual(self.found(src), [], src)
 
 
+class JavaScriptTests(unittest.TestCase):
+    """A test beside the code it tests, the usual place in a JavaScript project, is known by its name."""
+    SRC = ('import OpenAI from "openai";\nconst agent = new https.Agent({ rejectUnauthorized: false });\n'
+           "await db.query(`INSERT INTO users VALUES ('${name}')`);\nconst ai = new OpenAI({ dangerouslyAllowBrowser: true });\n"
+           'await ai.responses.create({ model, input: "hi" });\n')
+    FOUND = ["ACR-AI-005", "ACR-AI-006", "ACR-APP-001", "ACR-APP-005"]
+
+    def test_a_test_by_its_name_or_its_directory(self):
+        for path in ("src/db.test.ts", "src/db.spec.ts", "app/Login.test.tsx", "lib/db.spec.mjs", "src/__tests__/db.ts"):
+            self.assertEqual(ids(path, self.SRC, kinds(path, self.SRC)), [], path)
+
+    def test_a_file_that_only_sounds_like_one(self):
+        for path in ("src/db.ts", "src/latest.ts", "src/test.config.ts", "src/spec.ts", "src/contest.test/db.ts"):
+            self.assertEqual(ids(path, self.SRC, kinds(path, self.SRC)), self.FOUND, path)
+
+
 class CookieFlags(unittest.TestCase):
     def found(self, src):
         return [(f.line, f.end_line) for f in run_rules("app.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-015"]

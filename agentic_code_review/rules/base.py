@@ -166,7 +166,9 @@ def run_rules(path: str, text: str, kinds: set[str]) -> list[Finding]:
     return out
 
 
-TEST_DIRS = {"test", "tests", "e2e", "testdata", "testutil", "testing"}
+TEST_DIRS = {"test", "tests", "e2e", "testdata", "testutil", "testing", "__tests__"}
+# What Jest, Vitest and Playwright collect: login.test.ts, login.spec.tsx.
+JS_TEST = re.compile(r".+\.(test|spec)\.[cm]?[jt]sx?")
 FIXTURE_DIRS = {"testdata", "fixtures"}
 
 
@@ -174,7 +176,7 @@ def is_test(path: str) -> bool:
     """A test module or anything under a test directory: code whose inputs nobody outside controls."""
     *dirs, name = path.split("/")
     return (name.endswith("_test.go") or name.startswith("test_") or name.endswith("_test.py")
-            or name == "conftest.py" or bool(TEST_DIRS & set(dirs)))
+            or name == "conftest.py" or bool(JS_TEST.fullmatch(name)) or bool(TEST_DIRS & set(dirs)))
 
 
 def is_fixture(path: str) -> bool:
