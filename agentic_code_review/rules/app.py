@@ -454,7 +454,7 @@ def tls_off(path, text, lines):
         return
     # requests' and httpx's verify, the Kubernetes client's verify_ssl, Elasticsearch's verify_certs; the ssl module's own
     # verify_mode, and urllib3's cert_reqs, which takes its name as a string too
-    pat = re.compile(r"(?P<name>\w*verify(?:_ssl|_tls|_certs?)?)\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED" + SET + r"['\"]?0|ssl\._create_unverified_context"
+    pat = re.compile(r"(?<!\w)(?P<name>\w*verify(?:_ssl|_tls|_certs?)?)\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED" + SET + r"['\"]?0|ssl\._create_unverified_context"
                      r"|(?:\b(?:verify_mode\s*|cert_reqs)|\.cert_reqs\s*)=\s*['\"]?(?:ssl\.)?CERT_NONE\b"
                      r"|InsecureSkipVerify:\s*true\b|\.InsecureSkipVerify\s*=\s*true\b|grpc\.WithInsecure\(\)"
                      r"|\bTCPConnector\([^()\n]{0,200}\bssl\s*=\s*False\b")                         # aiohttp's; a database's ssl=False is no TLS at all
@@ -582,7 +582,8 @@ def weak_random(path, text, lines):
 JOIN = re.compile(r"""\s*["'][^"'\n]*["']\.join\(""")
 
 # A name that holds a secret, up to the = or : that gives it its value (:= in Go), not the == of a comparison.
-SECRET_NAME = re.compile(r"""(?i)\b(?P<name>\w*(?:token|secret|passw|nonce|(?<![a-z])otp|(?-i:Otp|OTP)|salt|session_?id|csrf|api_?key|reset_?code|"""
+# The whole word is looked past first: one with no = or : after it is no name, however often it says token.
+SECRET_NAME = re.compile(r"""(?i)\b(?=\w+["']?\s*[:=])(?P<name>\w*(?:token|secret|passw|nonce|(?<![a-z])otp|(?-i:Otp|OTP)|salt|session_?id|csrf|api_?key|reset_?code|"""
                          r"""verification_?code)\w*)["']?\s*(?::=|:(?!=)[^=\n,(){}\[\]]*=(?!=)|[:=](?!=))""")
 # What a language model reads and writes: num_tokens, max_tokens, token_count, token_ids, prompt_tokens, tokenizer.
 MODEL_TOKENS = re.compile(r"(?i)(?!.*(?:auth|access|csrf|refresh|reset|session|bearer|secret|api))"

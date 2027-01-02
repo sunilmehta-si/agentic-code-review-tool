@@ -795,6 +795,12 @@ class CallsWithoutAnEnd(unittest.TestCase):
         self.assertEqual([f.line for f in run_rules("a.py", "\n\n  \n\teval = f\neval(x)\n", {"app", "lang:python"})], [])
         self.assertEqual([f.line for f in run_rules("a.py", "\n\n  \n\teval_ = f\neval(x)\n", {"app", "lang:python"})], [5])
 
+    def test_a_long_word_such_as_an_image_in_base64(self):
+        for word in ("iVBORw0KGgoAAAANSUhEUgAA" * 790, "token" * 3800):
+            start = time.perf_counter()
+            run_rules("a.py", f'x = "{word}"\n' * 20, {"app", "lang:python"})
+            self.assertLess(time.perf_counter() - start, 4, word[:10])            # took 21 and 35 seconds
+
     def test_a_name_looked_for_between_others(self):
         for text in ("for requests " * 800 + "\n", "def f(a,\n" * 30_000, "from hashlib import (\n" * 10_000):
             start = time.perf_counter()
