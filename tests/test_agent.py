@@ -640,6 +640,17 @@ class UnquotedValuesTests(unittest.TestCase):
         redact("kind: Secret\ndata:\n  a: b" + " " * 60_000 + "x\n")             # a line a change can bring: 17 s once
         self.assertLess(time.perf_counter() - started, 2)
 
+    def test_a_private_key_a_passphrase_and_a_pwd_are_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ('private_key = "%s"', "'privateKey': '%s',", 'passphrase: str = "%s"', '{"passphrase": "%s"}', r'"{\"pwd\": \"%s\"}"', "pwd => '%s'", "db_pwd = b'%s'",
+                     "DB_PWD=%s", "  - name: GPG_PASSPHRASE\n    value: %s", "Server=db;Uid=app;Pwd=%s;Database=shop", "gpg --batch --passphrase %s -c dump.sql",
+                     "+  passphrase: %s", "<gpg.passphrase>%s</gpg.passphrase>"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('private_key = "certs/server-1.pem"', 'private_key_path = "server-1.pem"', "private_key = rsa.generate_private_key(65537, 2048)", 'pwd = "/srv/app-1"', "PWD=/srv/app-1",
+                     "PWD=$(pwd)/v2", 'pwd = os.getcwd()', 'passphrase = "${GPG_PASSPHRASE_1}"', 'passphrase = f"{first1}-{second2}"', "gpg --passphrase-file /run/secrets/gpg1", "gpg --passphrase-fd 3",
+                     'passphrase = "Passphrase"', "cd -- \"$(dirname -- \"$0\")\" && pwd -P", 'private_key: "letsencrypt-account-key"', 'PWD = "base-1"'):
+            self.assertEqual(redact(line), line)
+
     def test_settings_references_and_code_are_left_to_read(self):
         from agentic_code_review.agent.redact import redact
         for line in ("ENV MAX_TOKENS=4096", "ENV POSTGRES_PASSWORD_FILE=/run/secrets/pg", "ENV API_TOKEN=$API_TOKEN", "ARG GITHUB_TOKEN",
