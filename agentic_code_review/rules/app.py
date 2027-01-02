@@ -87,13 +87,14 @@ def sql_formatting(path, text, lines):
 
 # A Prometheus client's method is called query as well, and PromQL has no placeholders to pass a value through. What only
 # PromQL has: a range (x[5m], also with the window filled in), an aggregation that opens an expression, its functions, a
-# label matcher.
+# label matcher, an offset that is a time (5m, or a value after a selector: SQL's is a number, after its limit).
 PROMQL = re.compile(r"""\[(?:\d+[smhdwy]|%[sdv]|\$?\{[^{}\n]*\})+(?::[^\]\n]*)?\]"""
                     r"""|[("'`,*/+<>=-]\s*(?:sum|avg|min|max|count|group|stddev|stdvar|topk|bottomk|quantile|count_values)\s*(?:(?:by|without)\s*)?\("""
                     r"""|\b(?:i?rate|increase|i?delta|histogram_quantile|label_replace|predict_linear|\w+_over_time)\s*\("""
-                    r"""|\w\{+\s*\w+\s*(?:=~|!~|!=|=)\s*\\?["'%]""")
+                    r"""|\w\{+\s*\w+\s*(?:=~|!~|!=|=)\s*\\?["'%]"""
+                    r"""|\boffset\s+-?(?:\d+|\$?\{[^{}\n]*\})[smhdwy]|(?:[\w)\]]|\}\})\s+offset\s+-?\$?[{%]""")
 # One of SQL's own words followed by what it takes; a label named from, or verb="update", is neither.
-SQL_WORD = re.compile(r"""\b(?:select|insert|update|delete|from|where|into|join|values|having|merge|truncate|drop|alter|create)\s+[\w*"'`({%$\[]""", re.I)
+SQL_WORD = re.compile(r"""\b(?:select|insert|update|delete|from|where|into|join|values|having|merge|truncate|drop|alter|create|limit)\s+[\w*"'`({%$\[]""", re.I)
 
 
 def _is_promql(call: str) -> bool:
@@ -110,8 +111,14 @@ SQL_CLAUSE = re.compile(r"(?<![\w-])(?:select|from|where|into|join|union|having|
                         r"|on\s+conflict)\b(?!=)|\b(?:sum|count|min|max|avg)\s*\(", re.I)
 
 
+# InfluxDB's Flux opens with from(bucket: "b") and pipes the rows on.
+FLUX = re.compile(r"\bfrom\(\s*bucket(?:ID)?\s*:")
+
+
 def _may_be_sql(literals: str) -> bool:
     """False for text that has words and none of SQL's own; a statement that is all variables may be anything."""
+    if FLUX.search(literals):
+        return False
     return not re.search(r"[A-Za-z]", literals) or bool(SQL_VERB.search(literals) or SQL_CLAUSE.search(literals))
 
 

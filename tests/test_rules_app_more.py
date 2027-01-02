@@ -181,6 +181,20 @@ class SqlInAStringWithQuotes(unittest.TestCase):
                           ("a.go", 'package a\n\nfunc f() { q.Query(ctx, fmt.Sprintf("rate(%s[%s])", m, w), end) }\n')):
             self.assertNotIn("ACR-APP-001", ids(name, src, kinds(name, src)), src)
 
+    def test_promqls_offset_and_influxs_flux_are_not_sql(self):
+        for name, src in (("a.py", 'prom.query(f"{metric} offset 5m")\n'), ("a.py", 'prom.query(f"up offset {window}")\n'),
+                          ("a.py", 'prom.query(f"node_memory_free_bytes{{{labels}}} offset {n}h")\n'), ("a.js", "prom.query(`${metric} offset 1d`)\n"),
+                          ("a.go", 'package a\n\nfunc f() { q.Query(ctx, fmt.Sprintf("%s offset 5m", m), end) }\n'),
+                          ("a.py", "api.query(f'from(bucket:\"{b}\") |> range(start: -1h)', org=org)\n"),
+                          ("a.py", 'api.query(f"""\nimport "strings"\nfrom(bucket: "{b}")\n  |> range(start: {start})\n""")\n'),
+                          ("a.js", "for await (const row of api.query(`from(bucket: \"${b}\") |> last()`)) {}\n")):
+            self.assertNotIn("ACR-APP-001", ids(name, src, kinds(name, src)), src)
+
+    def test_sqls_own_offset_is_reported(self):
+        for src in ('db.query(f"{base} limit {n} offset {m}")\n', 'db.query(f"{base} OFFSET {m}")\n', 'db.query(f"SELECT a FROM t OFFSET {m}")\n',
+                    'db.query(f"{base} offset 20 rows fetch next {n} rows only")\n', 'db.query(f"SELECT a FROM (bucket) WHERE b = {b}")\n'):
+            self.assertIn("ACR-APP-001", ids("a.py", src, kinds("a.py", src)), src)
+
     def test_sql_that_looks_a_little_like_promql_is_reported(self):
         for name, src in (("a.py", 'db.query(f"SELECT sum(x) FROM t WHERE id={x}")\n'),
                           ("a.py", 'db.query(f"{base} group by ({col})")\n'),
