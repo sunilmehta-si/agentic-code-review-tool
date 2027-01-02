@@ -146,6 +146,22 @@ class OpenAICompatTests(unittest.TestCase):
         for name in ("verdicts", "false_positive", "new_findings", "explanation", "summary"):
             self.assertIn(f'"{name}"', prompt)
 
+    def test_the_arguments_of_a_tool_call_may_be_an_object(self):
+        """Some servers, as Ollama's own API does, send the object itself instead of its text."""
+        root = git_repo({"a.py": "needle = 1\n"})
+        for arguments, want in (({"path": "a.py", "start_line": 1, "end_line": 1}, "needle = 1"), ('{"path": "a.py", "start_line": 1, "end_line": 1}', "needle = 1"),
+                                ({}, "Invalid arguments"), (None, "Invalid arguments"), ([1], "Invalid arguments"), (7, "Invalid arguments"), ("{oops", "not valid JSON")):
+            sent = []
+
+            def transport(payload):
+                sent.append(list(payload["messages"]))
+                if len(sent) == 1:
+                    return {"choices": [{"message": {"tool_calls": [{"id": "c1", "function": {"name": "read_file", "arguments": arguments}}]}}]}
+                return {"choices": [{"finish_reason": "stop", "message": {"content": '{"summary": "fine"}'}}]}
+            with self.subTest(arguments=arguments):
+                self.assertEqual(OpenAICompatReviewer(model="local", transport=transport).review("m", RepoTools(root, {}))["summary"], "fine")
+                self.assertIn(want, sent[1][-1]["content"])
+
     def test_a_model_that_refuses_max_tokens_and_temperature_is_asked_without_them(self):
         """What OpenAI answers for its reasoning models, one parameter at a time."""
         sent = []

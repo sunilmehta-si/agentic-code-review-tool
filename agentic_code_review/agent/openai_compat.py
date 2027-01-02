@@ -84,8 +84,9 @@ class OpenAICompatReviewer:
                 messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
                 for call in calls:
                     fn = call.get("function") or {}
+                    args = fn.get("arguments") or "{}"
                     try:
-                        args = json.loads(fn.get("arguments") or "{}")
+                        args = json.loads(args) if isinstance(args, str) else args     # some servers send the object itself
                     except ValueError:
                         text, _ = "Arguments were not valid JSON.", True
                     else:
