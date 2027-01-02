@@ -277,7 +277,10 @@ def redact(text: str) -> str:
 
     def _other(m: re.Match) -> str:
         return m.group(1) + m.group(2) + "[REDACTED]" if _credential_like(m.group(1), m.group(3)) and not FORMAT_FIELD.search(m.group(3)) else m.group(0)
-    text = SETTER.sub(_other, BACKTICKS.sub(_other, OTHER_NAME.sub(_other, text)))
+    text = OTHER_NAME.sub(_other, text)
+    if "`" in text:                              # as above: it looks far ahead
+        text = BACKTICKS.sub(_other, text)
+    text = SETTER.sub(_other, text)
 
     def _triple(m: re.Match) -> str:
         plain = NOT_A_LITERAL.match(m.group(4)) or NOT_A_VALUE.fullmatch(m.group(4)) or not _credential_like(m.group(1), m.group(4))
