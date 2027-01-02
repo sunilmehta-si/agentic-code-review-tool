@@ -535,7 +535,9 @@ HEADER = r"[\"'](?:\]\s*=|\s*[,:])\s*"
 def cors_wildcard(path, text, lines):
     """Go: rs/cors with every origin allowed, gin-contrib's allow-all flag, or the two response headers written by hand
     with a wildcard and credentials on. Browsers refuse that pair, but a server that reflects the Origin header
-    instead is the usual next step, so the intent is what is reported."""
+    instead is the usual next step, so the intent is what is reported. Not in a test, whose servers no browser visits."""
+    if _is_test(path):
+        return
     creds = re.compile(r"allow_credentials\s*=\s*True|supports_credentials\s*=\s*True|credentials\s*:\s*true"
                        r"|AllowCredentials:\s*true|Access-Control-Allow-Credentials" + HEADER + r"[\"']?true", re.I)
     if not creds.search(text):

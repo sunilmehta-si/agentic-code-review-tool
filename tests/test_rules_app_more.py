@@ -538,6 +538,12 @@ class CorsWildcard(unittest.TestCase):
                     'app.config["CORS_ORIGINS"] = ORIGINS\nCORS(app, supports_credentials=True)\n'):
             self.assertEqual(found(src), [], src)
 
+    def test_a_server_that_a_test_starts(self):
+        for name, lang, src in (("proxy_test.go", "go", 'w.Header().Set("Access-Control-Allow-Origin", "*")\nw.Header().Set("Access-Control-Allow-Credentials", "true")\n'),
+                                ("test/proxy.test.ts", "typescript", "await upstream({ 'Access-Control-Allow-Credentials': 'true', 'Access-Control-Allow-Origin': '*' });\n")):
+            self.assertNotIn("ACR-APP-009", ids(name, src, {"app", f"lang:{lang}"}), name)
+            self.assertIn("ACR-APP-009", ids("proxy" + name[name.rindex("."):], src, {"app", f"lang:{lang}"}), name)
+
     def test_a_list_of_origins_with_a_name(self):
         # as FastAPI's own documentation writes it
         use = "\napp.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True)\n"
