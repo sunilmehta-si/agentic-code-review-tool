@@ -295,6 +295,55 @@ Rules that report less:
 - `ACR-AI-005` leaves sample code in a JavaScript string alone, `ACR-AI-006` an error message that names the flag, and
   tests.
 
+#### Review round of 2 January
+
+Behaviour to know about before updating:
+
+- `acr review --all --base REF` is refused with exit 2. It reviewed every file and ignored the range.
+- `acr baseline --check` and `--prune` exit 2 when the baseline that was named is not there. `--check` passed, and `--prune`
+  wrote an empty file.
+- The pre-commit hook passes `--ai none` and follows `fail_on` of `.acr.yml`, else `high`. With `ai:` set in that file every
+  commit called the model, although the README says that the hook is fast and offline.
+
+Masking, before a file or a diff goes to the model:
+
+- Quoted values of `private_key`, `passphrase` and `pwd`, and passwords between backticks.
+- The password of an account in SQL (`IDENTIFIED BY '...'`, `WITH PASSWORD '...'`), `requirepass` and `masterauth` of Redis,
+  and a password handed to a setter (`set_password("...")`, `WithAPIKey("...")`).
+
+Reviews and reports:
+
+- An error that a model endpoint sends with status 200 is the reason given, and a tool call whose arguments are an object
+  is run.
+- The AI reviewer's search works under git's `grep.fullName` with `--root` in a subdirectory, and a new file with a page
+  break in it keeps its line numbers.
+- `--pr` of another pull request no longer sends the head commit of the event's own.
+- `await import("openai")` marks a file as AI code.
+
+Speed, on input made to be slow: `ACR-APP-005` and `010` took 21 and 35 seconds, `ACR-GHA-002` up to 64, `ACR-K8S-005` 18,
+`ACR-DOCKER-008`, `ACR-GHA-021` and the Terraform rules 005, 007, 011 and 013 a few each. All are under 3 now.
+
+Rules that find more:
+
+- `ACR-APP-001` Prisma's two `RawUnsafe` calls; `002` `promisify(exec)`, `getoutput`, `create_subprocess_shell` and Go's
+  `bash -lc`; `005` aiohttp's `ssl=False` and Node's switch in an object or an env; `007` `createHash("MD5")`.
+- `ACR-APP-006`, `015` and `018` settings made on a Flask application; `009` a named list of origins, the two headers in
+  JavaScript and Python, and Flask-CORS's default with credentials.
+- `ACR-APP-012`, `013` and `016` `self.request.GET` and `req.query["x"]`; `013` also `fs.promises`, calls that write, and
+  Go's `r.URL.Path`; `014` `cfg.MinVersion = tls.VersionTLS10`.
+- `ACR-AI-001` and `008` the `developer` role and `system_instruction`; `001` also `systemPrompt`, LangChain's
+  `("system", ...)`, and values added with `+` or `.format`; `ACR-AI-009` endless loops in JavaScript agents.
+- `ACR-DOCKER-002` `USER "root"`; `011` images mounted into a `RUN`; `ACR-K8S-019` a peer that leaves nobody out.
+
+Rules that no longer report correct code:
+
+- `ACR-APP-001` PromQL's `offset`, InfluxDB's Flux and a Go web framework's `c.Query`; `004` a loader made from
+  `SafeLoader`; `009` and `018` tests. `*.test.ts`, `*.spec.ts` and `__tests__` are known as tests.
+- `ACR-DOCKER-002` a base image named by an `ARG`; `004` a git repository at a commit; `012` `pip install -Ur FILE`.
+
+Over 56 repositories the findings went from 9,326 to 9,316: 6 new, all read, and 16 gone, 9 of those in tests and 6 about
+loaders that are safe.
+
 ## [0.12.0] - 2026-12-15
 
 23 new rules and five widened ones, 128 to 151. The Kubernetes rules now cover every control of the Pod Security
