@@ -189,8 +189,9 @@ def _only_marks(values: list[str]) -> bool:
 
 
 # SQLAlchemy takes the statement wrapped: session.execute(text(f"SELECT ...")), and TypeScript names the rows' type first:
-# pool.query<User[]>(...).
-SQL_CALL = re.compile(r"\.(execute|executemany|raw|query)(?:<[^()\n]{1,200}>)?\(\s*(?:(?:\w+\.)?text\(\s*)?", re.I)
+# pool.query<User[]>(...). Prisma's $queryRaw`...` is a tagged template, which makes each value a parameter; the two calls named
+# Unsafe take the text as it is.
+SQL_CALL = re.compile(r"\.(execute|executemany|raw|query|\$(?:query|execute)RawUnsafe)(?:<[^()\n]{1,200}>)?\(\s*(?:(?:\w+\.)?text\(\s*)?", re.I)
 F_STRING = re.compile(r"""(?:[rR]?[fF]|[fF][rR])["']""")
 PLAIN_STRING = re.compile(r"""[rRbBuU]{0,2}("{3}|'{3}|"|')""")
 BETWEEN = re.compile(r"(?:\s|\\\n)*")

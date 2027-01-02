@@ -247,6 +247,14 @@ class SqlInAStringWithQuotes(unittest.TestCase):
                     "await db.query(\n  // `SELECT ${x}`\n  sql, [id])\n", "client.query(`\n  up{job=\"${job}\"}\n`)\n"):
             self.assertEqual(self.found("store.js", src), [], src)
 
+    def test_prismas_unsafe_calls(self):
+        for src, at in (("await prisma.$queryRawUnsafe(`SELECT * FROM users WHERE id = ${id}`)\n", (1, None)),
+                        ("await tx.$executeRawUnsafe('DELETE FROM users WHERE id = ' + id)\n", (1, None)),
+                        ("await prisma.$queryRawUnsafe<User[]>(\n  `SELECT * FROM users WHERE id = ${id}`)\n", (1, 2))):
+            self.assertEqual(self.found("store.js", src), [at], src)
+        for src in ("await prisma.$queryRaw`SELECT * FROM users WHERE id = ${id}`\n", "await prisma.$queryRawUnsafe('SELECT * FROM users WHERE id = $1', id)\n"):
+            self.assertEqual(self.found("store.js", src), [], src)
+
     def test_a_percent_or_a_quote_inside_the_statement_is_not_formatting(self):
         for src in ("""cur.execute("SELECT * FROM users WHERE name LIKE '%admin%'")\n""",
                     """cur.execute("SELECT * FROM t WHERE created > '2026-01-01' AND name = %s", (name,))\n""",
