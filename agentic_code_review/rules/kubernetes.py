@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import functools
 import re
+from itertools import islice
 
 from ..models import Severity
 from .base import LINE_FILTERS, is_fixture, line_matches, make, rule
@@ -158,7 +159,7 @@ def image_pin(path, text, lines):
     for i, line in enumerate(lines, start=1):
         if "{{" in line or i in policies:
             continue
-        for ref in _images(re.sub(r"(^|\s)#.*", "", line), lines[i:]):
+        for ref in _images(re.sub(r"(^|\s)#.*", "", line), lines, i):
             if not _pinned(ref):
                 yield make(info, path, i, f"Image '{ref}' can change underneath you.")
 
@@ -168,12 +169,12 @@ def image_pin(path, text, lines):
 IMAGE = re.compile(r"(^\s*(?:-\s*)?|[{,]\s*)image\s*:\s*(?:&\S+\s+)?")
 
 
-def _images(line: str, after: list[str]):
+def _images(line: str, lines: list[str], after: int):
     """The images a line names. A block scalar (image: >-) has its text on the next line that has any."""
     for m in IMAGE.finditer(line):
         value = line[m.end():]
         if re.fullmatch(r"[|>][-+\d]*\s*", value):
-            value = next((text.strip() for text in after if text.strip()), "")
+            value = next((text.strip() for text in islice(lines, after, None) if text.strip()), "")
         ref = re.match(r"['\"]?([^'\"\s,{}\[\]]+)", value)
         if ref and ref.group(1) not in ("null", "~"):
             yield ref.group(1)

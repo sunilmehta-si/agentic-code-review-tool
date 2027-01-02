@@ -1,4 +1,5 @@
 """Kubernetes rules added in 0.12 outside Pod Security: RBAC subjects, Services, service account tokens."""
+import time
 import unittest
 
 from agentic_code_review.rules.base import run_rules
@@ -404,6 +405,15 @@ class ObjectsInsideAList(unittest.TestCase):
         for items in ("- oops\n-\n", "- apiVersion: v1\n  kind: ConfigMap\n  data:\n    a: b\n"):
             self.assertEqual(self.found(items), set(), items)
         self.assertEqual(run_rules("all.yaml", "apiVersion: v1\nkind: List\nitems: oops\n", K8S), [])
+
+
+class LongManifests(unittest.TestCase):
+    def test_a_manifest_of_two_hundred_thousand_lines(self):
+        pod = "kind: Pod\nspec:\n  containers:\n  - image: >-\n\n      nginx\n    name: web\n"
+        start = time.perf_counter()
+        found = [f.line for f in run_rules("pod.yaml", "#\n" * 200_000 + pod, K8S) if f.rule_id == "ACR-K8S-005"]
+        self.assertLess(time.perf_counter() - start, 8)                           # took 18 seconds
+        self.assertEqual(found, [200_004])
 
 
 class IngressFromNobodyInParticular(unittest.TestCase):
