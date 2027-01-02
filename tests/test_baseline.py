@@ -56,6 +56,20 @@ class BaselineTests(unittest.TestCase):
             run(self.root, "review", "--all")
         self.assertEqual(err.getvalue(), "")
 
+    def test_a_baseline_named_by_the_user_that_is_not_there_is_said_to_be_missing(self):
+        # the path starts at --root: one given from another directory suppressed nothing without a word, and --check passed
+        for config, flag, option in (("", ["--baseline", "ci/known.json"], ["--output", "ci/known.json"]), ("baseline: ci/known.json\n", [], [])):
+            (self.root / ".acr.yml").write_text(config)
+            with self.subTest(config=config), redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(run(self.root, "review", "--all", *flag)[0], 1)
+                self.assertEqual(err.getvalue(), f"acr: ci/known.json: no such file under --root {self.root.resolve()}, so no finding is suppressed.\n")
+                self.assertEqual([run(self.root, "baseline", mode, *option)[0] for mode in ("--check", "--prune")], [2, 2])
+                self.assertFalse((self.root / "ci").exists())
+        (self.root / "ci").mkdir()
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual([run(self.root, *args)[0] for args in (["baseline"], ["baseline", "--check"], ["review", "--all"])], [0, 0, 0])
+        self.assertEqual(err.getvalue(), "")
+
     def test_a_bad_entry_is_named_and_the_others_still_count(self):
         path = self.root / ".acr-baseline.json"
         run(self.root, "baseline")
