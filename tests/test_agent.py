@@ -670,6 +670,14 @@ class UnquotedValuesTests(unittest.TestCase):
                      "CREATE ROLE app1; SELECT 'password-1'", "sign in with password 'or' a key", "ALTER USER app WITH PASSWORD ''"):
             self.assertEqual(redact(line), line)
 
+    def test_the_password_of_a_redis_server_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("requirepass %s", '+masterauth "%s"', "    requirepass %s\n    masterauth x", "CMD redis-server --requirepass %s --save ''", '["redis-server", "--requirepass", "%s"]',
+                     "args:\n  - --requirepass\n  - %s", "redis-cli CONFIG SET requirepass %s"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('redis-server --requirepass "$REDIS_PASSWORD1"', "- --requirepass $(REDIS_PASSWORD)", "requirepass replace-default-auth", "set requirepass before 2026-12-31", "  masterAuth.clusterCaCertificate1"):
+            self.assertEqual(redact(line), line)
+
     def test_settings_references_and_code_are_left_to_read(self):
         from agentic_code_review.agent.redact import redact
         for line in ("ENV MAX_TOKENS=4096", "ENV POSTGRES_PASSWORD_FILE=/run/secrets/pg", "ENV API_TOKEN=$API_TOKEN", "ARG GITHUB_TOKEN",

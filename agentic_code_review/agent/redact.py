@@ -88,9 +88,9 @@ ABOUT_A_SECRET = re.compile(r"(?i)(namespace|unit|weight|seconds|resource|(passw
 UNQUOTED = re.compile(r"""(?im)(?<![\w.-])([a-z0-9_.-]{0,80}""" + _SECRET_WORD
                       + r"""[a-z0-9_.-]{0,80})(["']?[ \t]*[:=][ \t]*)([^\s'"`,;(){}\[\]\\]{8,})(?=$|[\s,;)\]}\\"'])""")
 # An option and its value as two words, or as two items of a list: --password VALUE, ["--token", "VALUE"], what
-# ACR-MCP-002 reports among a server's arguments.
+# ACR-MCP-002 reports among a server's arguments. Redis takes its password so in its configuration file too, without the dashes.
 OPTION_VALUE = re.compile(r"""(?i)(?<![\w-])(--?[\w-]{0,40}""" + _SECRET_WORD
-                          + r""")((?:["'],[ \t]{0,40}(?:\r?\n[+ -]?[ \t]{0,80})?["']|["']?\r?\n[+ -]?[ \t]{0,80}-[ \t]{1,40}["']?|[ \t]{1,40}["']?))"""
+                          + r"""|(?:--)?(?:requirepass|masterauth))((?:["'],[ \t]{0,40}(?:\r?\n[+ -]?[ \t]{0,80})?["']|["']?\r?\n[+ -]?[ \t]{0,80}-[ \t]{1,40}["']?|[ \t]{1,40}["']?))"""
                           r"""([^\s"'`,\])}\\]{8,})""")
 # The password of an account in an image, which ACR-DOCKER-013 reports: echo "root:VALUE" | chpasswd, useradd -p VALUE.
 ACCOUNT_PASSWORD = re.compile(r"""(?m)([\w.-]{1,64}:)([^\s"'|:]+)(?=["']?[ \t]{0,40}\|[ \t]{0,40}(?:sudo[ \t]+)?chpasswd\b)"""
