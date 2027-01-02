@@ -601,6 +601,16 @@ def configmap_credentials(path, text, lines):
                            f"ConfigMap '{_map(doc.get('metadata')).get('name', '')}' key '{key}' holds a credential (not shown).")
 
 
+def _everyone(peer) -> bool:
+    """Whether a from: entry leaves nobody out: every namespace and no label asked of the pod, or every address."""
+    peer = _map(peer)
+    if "namespaceSelector" in peer:
+        pods = peer.get("podSelector", {})
+        return all(isinstance(s, dict) and not any(s.values()) for s in (peer["namespaceSelector"], pods))
+    block = _map(peer.get("ipBlock"))
+    return block.get("cidr") in ("0.0.0.0/0", "::/0") and not block.get("except")
+
+
 @rule("ACR-K8S-019", "NetworkPolicy allows all ingress traffic", Severity.MEDIUM, "kubernetes", ["kubernetes"],
       fix="Replace the empty ingress rule ({}) with from: selectors (podSelector / namespaceSelector) and ports for the "
           "callers that actually need access.",
@@ -610,7 +620,8 @@ def allow_all_ingress(path, text, lines):
     for doc in _docs(text, {"NetworkPolicy"}):
         spec = _map(doc.get("spec"))
         # An empty from: is no from: at all, which is everyone; a rule that lists ports is about those ports.
-        empty = [r for r in _seq(spec.get("ingress")) if r is None or isinstance(r, dict) and not r.get("from") and not r.get("ports")]
+        empty = [r for r in _seq(spec.get("ingress")) if r is None or isinstance(r, dict) and not r.get("ports")
+                 and (not r.get("from") or any(_everyone(peer) for peer in _seq(r.get("from"))))]
         if empty:
             yield make(info, path, _at_item(spec, "ingress", empty[0]),
                        f"NetworkPolicy '{_map(doc.get('metadata')).get('name', '')}' admits traffic from every pod and namespace.")

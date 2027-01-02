@@ -426,6 +426,15 @@ class IngressFromNobodyInParticular(unittest.TestCase):
         for rule in (("- {}",), ("- from: []",), ("- from:",), ("- from: []", "  ports: []")):
             self.assertEqual(self.found(*rule), [8], rule)
 
+    def test_a_peer_that_leaves_nobody_out(self):
+        for peer in (("  - namespaceSelector: {}",), ("  - namespaceSelector:", "      matchLabels: {}"), ("  - ipBlock:", "      cidr: 0.0.0.0/0"),
+                     ("  - podSelector: {}", "  - namespaceSelector: {}"), ("  - namespaceSelector: {}", "    podSelector: {}")):
+            self.assertEqual(self.found("- from:", *peer), [8], peer)
+        for peer in (("  - namespaceSelector: {}", "    podSelector:", "      matchLabels: {app: web}"), ("  - namespaceSelector:", "      matchLabels: {team: a}"),
+                     ("  - namespaceSelector:",), ("  - ipBlock:", "      cidr: 10.0.0.0/8"), ("  - ipBlock:", "      cidr: 0.0.0.0/0", "      except: [10.0.0.0/8]"),
+                     ("  - namespaceSelector: {}", "  ports:", "  - port: 9090")):
+            self.assertEqual(self.found("- from:", *peer), [], peer)
+
     def test_a_rule_with_a_port_or_a_peer_is_narrower(self):
         for rule in (("- ports:", "  - port: 80"), ("- from: []", "  ports:", "  - port: 80"), ("- from:", "  - podSelector: {}")):
             self.assertEqual(self.found(*rule), [], rule)
