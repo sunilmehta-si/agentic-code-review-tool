@@ -320,9 +320,12 @@ def unbounded_agent_loop(path, text, lines):
     bounded = re.compile(r"max_(steps|iterations|turns|tool_calls)|\bstep(s)?\s*[<>]=?|\biteration|\bturns?\s*[<>]=?|budget|timeout"
                          r"|(?i:max_?(?:steps|iterations|turns|rounds|loops|tool_?calls))")
     for i, line in enumerate(lines, start=1):
-        if not re.match(r"^\s*(?:while\s+(True|1)\s*:|while\s*\(\s*(?:true|1)\s*\)|for\s*\(\s*;\s*;\s*\))", line):
+        loop = re.match(r"^\s*(?:(?P<python>while\s+(True|1)\s*:)|while\s*\(\s*(?:true|1)\s*\)|for\s*\(\s*;\s*;\s*\))", line)
+        if not loop:
             continue
         body = "\n".join(lines[i:i + 30])
+        if not loop.group("python") and re.search(r"await\s+\w+\.(?:next|read)\(\)", body):       # JavaScript reading a stream to its end
+            continue
         if agentic.search(body) and not bounded.search(body):
             yield make(info, path, i, f"A `{'while True' if line.lstrip().startswith('while') else 'for (;;)'}` agent loop only stops when the model decides to.")
 

@@ -100,6 +100,12 @@ class StepLimits(unittest.TestCase):
                     "while (true)" + body.replace("break;", "break;\n  if (turn >= MAX_TURNS) break;"), "while (true) {\n  const { done, value } = await reader.read();\n  if (done) break;\n}\n"):
             self.assertEqual(lines(src), [], src)
 
+    def test_a_javascript_loop_over_a_stream_of_tool_calls_ends_with_it(self):
+        src = ("while (true) {\n  const { value, done } = await iterator.next();\n  if (done) break;\n"
+               "  for (const call of value.choices[0].delta.tool_calls ?? []) add(call);\n}\n")
+        for text, lines in ((src, []), (src.replace("iterator.next()", "reader.read()"), []), (src.replace("iterator.next()", "client.next(messages)"), [1])):
+            self.assertEqual([f.line for f in run_rules("a.ts", text, {"app", "ai-code", "lang:typescript"}) if f.rule_id == "ACR-AI-009"], lines, text)
+
     def test_a_docstring_that_names_the_setting_sets_nothing(self):
         for src in ('def run(self, max_steps):\n    """Pass max_steps=None for no limit."""\n', 'raise ValueError("max_turns=None is not supported")\n'):
             self.assertEqual(self.lines(src), [], src)
