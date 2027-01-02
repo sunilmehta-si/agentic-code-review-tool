@@ -151,7 +151,7 @@ def root_user(path, text, lines):
             yield make(info, path, final["line"], "The final stage never switches away from root.")
         return
     i, l = user
-    if re.match(r"^\s*USER\s+(root|0)(:|\s|$)", l, re.I):
+    if re.match(r"^\s*USER\s+[\"']?(root|0)[\"']?(:|\s|$)", l, re.I):                 # Docker takes the quotes off
         yield make(info, path, i, "The last USER instruction is root.")
 
 

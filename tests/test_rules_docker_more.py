@@ -401,6 +401,12 @@ class NonrootBaseImage(unittest.TestCase):
             self.assertEqual("ACR-DOCKER-002" in ids("Dockerfile", f"FROM gcr.io/distroless/static-debian12:{tag}\n", DF), not user, tag)
 
 
+class UserInQuotes(unittest.TestCase):
+    def test_docker_takes_the_quotes_off(self):
+        for user, root in (('"root"', True), ("'0'", True), ('"root:root"', True), ('"0":"0"', True), ('"app"', False), ('"rooted"', False), ('"10001:0"', False)):
+            self.assertEqual("ACR-DOCKER-002" in ids("Dockerfile", f"FROM debian:13\nUSER app\nUSER {user}\n", DF), root, user)
+
+
 class LinesInsideAnInstruction(unittest.TestCase):
     """A line of a script that happens to start with an instruction's name is not one."""
 
