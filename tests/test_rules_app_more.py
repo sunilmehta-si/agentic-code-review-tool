@@ -313,6 +313,14 @@ class ShellCallHoweverItIsWritten(unittest.TestCase):
                          [(2, None), (3, None)])
         self.assertEqual(self.found('from os import system\nsystem("rm -rf " + path)\n'), [(2, None)])
 
+    def test_the_calls_that_always_start_a_shell(self):
+        for src in ('import subprocess as sp\nout = sp.getoutput(f"git log {ref}")\n', 'from subprocess import getstatusoutput\ncode, out = getstatusoutput("git log " + ref)\n',
+                    'import asyncio\np = await asyncio.create_subprocess_shell(f"git log {ref}", stdout=PIPE)\n',
+                    'from asyncio import create_subprocess_shell\np = await create_subprocess_shell(cmd)\n'):
+            self.assertEqual(self.found(src), [(2, None)], src)
+        for src in ('import asyncio\np = await asyncio.create_subprocess_exec("git", "log", ref)\n', "out = device.getoutput(port)\n"):
+            self.assertEqual(self.found(src), [], src)
+
     def test_other_calls_and_mentions_are_quiet(self):
         for src in ('import subprocess\nsubprocess.run(\n    ["ls", "-l"],\n    check=True,\n)\n',
                     "import subprocess\nsubprocess.run(cmd, shell=False)\nrender(page, shell=True)\n",

@@ -311,6 +311,7 @@ def _promised_exec(text: str) -> list[re.Match[str]]:
 
 
 RUNNERS = ("run", "call", "Popen", "check_output", "check_call")
+ALWAYS_A_SHELL = {"os": ("system", "popen"), "subprocess": ("getoutput", "getstatusoutput"), "asyncio": ("create_subprocess_shell",)}
 
 
 def _imported(text: str, module: str) -> tuple[set[str], dict[str, str]]:
@@ -332,13 +333,14 @@ def _imported(text: str, module: str) -> tuple[set[str], dict[str, str]]:
 
 def _shell_calls(text: str):
     """Calls that hand a string to a shell: subprocess's runners (group "run", which still need shell=True) and
-    os.system and os.popen (group "sh")."""
-    sub, sub_names = _imported(text, "subprocess")
-    os_, os_names = _imported(text, "os")
+    the calls that always start one, os.system and os.popen, subprocess.getoutput and asyncio's (group "sh")."""
+    imported = {module: _imported(text, module) for module in ALWAYS_A_SHELL}
+    sub, sub_names = imported["subprocess"]
     bare_run = [n for n, fn in sub_names.items() if fn in RUNNERS]
-    bare_sh = [n for n, fn in os_names.items() if fn in ("system", "popen")]
+    bare_sh = [n for module, (_, names) in imported.items() for n, fn in names.items() if fn in ALWAYS_A_SHELL[module]]
     alt = lambda names: "|".join(map(re.escape, sorted(names)))   # noqa: E731
-    parts = [rf"(?P<run>\b(?:{alt(sub)})\.(?:{'|'.join(RUNNERS)})\()", rf"(?P<sh>\b(?:{alt(os_)})\.(?:system|popen)\()"]
+    always = [rf"(?:{alt(names)})\.(?:{alt(ALWAYS_A_SHELL[module])})" for module, (names, _) in imported.items()]
+    parts = [rf"(?P<run>\b(?:{alt(sub)})\.(?:{'|'.join(RUNNERS)})\()", rf"(?P<sh>\b(?:{'|'.join(always)})\()"]
     if bare_run:
         parts[0] = parts[0][:-1] + rf"|(?<![\w.])(?<!def )(?:{alt(bare_run)})\()"
     if bare_sh:
