@@ -363,6 +363,12 @@ class HashDeclaredNotForSecurity(unittest.TestCase):
             self.assertEqual(self.found(src), [], src)
 
 
+class NodeHash(unittest.TestCase):
+    def test_the_name_in_any_case(self):
+        for name, weak in (("'md5'", True), ('"MD5"', True), ("'SHA1'", True), ("`sha1`", True), ("'sha256'", False), ("'SHA1-256'", False), ("algorithm", False)):
+            self.assertEqual("ACR-APP-007" in ids("sum.js", f"const sum = crypto.createHash({name}).update(body);\n", {"app", "lang:javascript"}), weak, name)
+
+
 class GoMinimumVersion(unittest.TestCase):
     def test_a_version_set_on_a_config_that_exists(self):
         for line, old in (("cfg.MinVersion = tls.VersionTLS10", True), ("srv.TLSConfig.MinVersion=tls.VersionTLS11", True), ("cfg.MinVersion = tls.VersionTLS12", False),

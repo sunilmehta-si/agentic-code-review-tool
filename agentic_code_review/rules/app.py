@@ -487,7 +487,7 @@ def weak_hash(path, text, lines):
         return
     if path.endswith(".go") and _is_test(path):
         return
-    pat = re.compile(r"createHash\(\s*['\"](md5|sha1)['\"]|\b(md5|sha1)\.(New|Sum)\(")   # acr:ignore[ACR-APP-007]
+    pat = re.compile(r"createHash\(\s*['\"`](?i:md5|sha-?1)['\"`]|\b(md5|sha1)\.(New|Sum)\(")   # acr:ignore[ACR-APP-007]
     yield from _code_matches(weak_hash.info, path, text, lines, pat)
 
 
