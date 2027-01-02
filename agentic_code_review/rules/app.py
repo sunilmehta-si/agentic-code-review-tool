@@ -271,7 +271,7 @@ def shell_injection(path, text, lines):
     js = re.compile(r"""(\b(child_process|childProcess|cp)\.|child_process["']\)\.|(?<![\w.$]))exec(Sync)?\(\s*""")  # acr:ignore
     # a shell asked to parse a command that is not one literal closing the call: the third argument starts with
     # something other than a quote (a variable, a Sprintf), or is a literal followed by a + rather than the )
-    go = re.compile(r"""\bexec\.Command(Context)?\(\s*""" + GO_CONTEXT + r""""(/bin/)?(sh|bash|zsh|dash|cmd|powershell)(\.exe)?",\s*"(-c|/[cC])",\s*"""
+    go = re.compile(r"""\bexec\.Command(Context)?\(\s*""" + GO_CONTEXT + r""""((/usr)?/bin/)?(sh|bash|zsh|dash|cmd|powershell)(\.exe)?",\s*"(-[a-z]{0,4}c|/[cC])",\s*"""
                     r"""(?:[^\s"]|"[^"]*"\s*[^\s)])""")
     # Python: the whole call is read, since shell=True is often on a later line of it, under whatever name the file gave
     # subprocess or its functions. A docstring or a message that shows a call makes none.

@@ -86,6 +86,9 @@ class GoContextArguments(unittest.TestCase):
             self.assertEqual(self.found(f'exec.CommandContext({ctx}, "bash", "-c", script)'), [("ACR-APP-002", 4)], ctx)
             self.assertEqual(self.found(f'exec.CommandContext({ctx}, "bash", "-c", "ls /tmp")'), [], ctx)
             self.assertEqual(self.found(f'exec.CommandContext({ctx}, name, "-c", script)'), [], ctx)
+        for shell in ('"bash", "-lc"', '"/usr/bin/bash", "-c"', '"/bin/sh", "-euc"'):
+            self.assertEqual(self.found(f"exec.Command({shell}, script)"), [("ACR-APP-002", 4)], shell)
+        self.assertEqual(self.found('exec.Command("bash", "-l", script)'), [])
         self.assertEqual(self.found('exec.Command(\n\t"sh", "-c",\n\tfmt.Sprintf("rm -rf %s", dir))'), [("ACR-APP-002", 4)])
 
 
