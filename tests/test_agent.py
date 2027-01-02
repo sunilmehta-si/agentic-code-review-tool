@@ -678,6 +678,14 @@ class UnquotedValuesTests(unittest.TestCase):
         for line in ('redis-server --requirepass "$REDIS_PASSWORD1"', "- --requirepass $(REDIS_PASSWORD)", "requirepass replace-default-auth", "set requirepass before 2026-12-31", "  masterAuth.clusterCaCertificate1"):
             self.assertEqual(redact(line), line)
 
+    def test_a_value_handed_to_a_setter_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ('user.set_password("%s")', "ds.setPassword('%s');", "option.WithAPIKey(`%s`),", 'llm.set_api_key("%s")', 'client.setToken("%s", true)'):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('user.set_password("")', 'option.WithAPIKey("OPENAI_API_KEY"),', 'agentWithSecret("prod-db-password")', "setToken('auth', 'token-value-1', ttl)", 'SetTokenCount("user-Low1", 2)',
+                     'user.set_password(password1)', "setPassword(`${prefix1}-${suffix2}`)", 'withSecret("/run/secrets/db1")'):
+            self.assertEqual(redact(line), line)
+
     def test_settings_references_and_code_are_left_to_read(self):
         from agentic_code_review.agent.redact import redact
         for line in ("ENV MAX_TOKENS=4096", "ENV POSTGRES_PASSWORD_FILE=/run/secrets/pg", "ENV API_TOKEN=$API_TOKEN", "ARG GITHUB_TOKEN",

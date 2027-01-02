@@ -42,6 +42,8 @@ OTHER_NAME = re.compile(r"""(?i)((?:passphrase|pwd|private[_-]?key)[a-z0-9_.-]{0
                         r"""[ \t]{0,20}\\*["'])([^"'\s\\]{8,})(?=\\*["'])""")
 # A value between backticks: a raw string of Go, a template of JavaScript, or code in a README ("password: `...`").
 BACKTICKS = re.compile(r"""(?i)(""" + _SECRET_WORD + r"""[a-z0-9_.-]{0,80})(["']?\]?[ \t]{0,20}(?::[ \t]{0,20}[a-z][\w.\[\]| ]{0,40}=|:=|=>|[:=])[ \t]{0,20}`["']?)(?![\[{])([^`"'\s]{8,})(?=["']?`)""")
+# The value handed to a setter: user.set_password("..."), config.setApiKey("..."), option.WithAPIKey("...").
+SETTER = re.compile(r"""(?i)((?:set|with)_?""" + _SECRET_WORD + r""")(\([ \t]{0,20}["'`])([^"'`\s]{8,})(?=["'`])""")
 # A value between three quotes, which the patterns above see as an empty string and what follows it.
 TRIPLE_QUOTED = re.compile(r"""(?i)(""" + _SECRET_WORD + r"""[a-z0-9_.-]{0,80})(["']?\]?[ \t]{0,20}(?::[ \t]{0,20}[a-z][\w.\[\]| ]{0,40})?[:=][ \t]{0,20})"""
                            r"""(""\"|''')([^"'\s]{8,})(?=\3)""")
@@ -275,7 +277,7 @@ def redact(text: str) -> str:
 
     def _other(m: re.Match) -> str:
         return m.group(1) + m.group(2) + "[REDACTED]" if _credential_like(m.group(1), m.group(3)) and not FORMAT_FIELD.search(m.group(3)) else m.group(0)
-    text = BACKTICKS.sub(_other, OTHER_NAME.sub(_other, text))
+    text = SETTER.sub(_other, BACKTICKS.sub(_other, OTHER_NAME.sub(_other, text)))
 
     def _triple(m: re.Match) -> str:
         plain = NOT_A_LITERAL.match(m.group(4)) or NOT_A_VALUE.fullmatch(m.group(4)) or not _credential_like(m.group(1), m.group(4))
