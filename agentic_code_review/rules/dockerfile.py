@@ -78,19 +78,14 @@ def _over_lines(info, path: str, lines: list[str], pattern: re.Pattern[str], wha
                 break
 
 
-def _starts(lines: list[str]) -> set[int]:
-    """The lines an instruction starts on."""
-    return {start for start, _end, _text in _instructions(lines)}
-
-
 @rule("ACR-DOCKER-001", "Base image not pinned (latest or no tag)", Severity.MEDIUM, "container", DF,
       fix="Pin the base image to a version and, ideally, a digest: FROM python:3.12-slim@sha256:...", references=[CIS])
 def base_pin(path, text, lines):
     info = base_pin.info
     stages, args = set(), {}
     for start, _end, text in _instructions(lines):
-        if not stages and (m := re.match(r"ARG\s+(.*)", text, re.I)):            # one above the first FROM is for the FROMs
-            args |= {name: _filled(value.strip("\"'"), args) for name, value in re.findall(r"""(?<!\S)(\w+)=("[^"]*"|'[^']*'|\S*)""", m.group(1))}
+        if not stages:                                   # one above the first FROM is for the FROMs
+            args |= _defaults(text, args)
         m = re.match(r"FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", text, re.I)
         if not m:
             continue
@@ -117,6 +112,13 @@ def _filled(text: str, args: dict[str, str]) -> str:
     return VARIABLE.sub(lambda m: args.get(m.group(1) or m.group(3)) or m.group(2) or args.get(m.group(1) or m.group(3), m.group(0)), text)[:500]
 
 
+def _defaults(text: str, args: dict[str, str]) -> dict[str, str]:
+    """The defaults that an ARG instruction gives its names; none for another instruction."""
+    m = re.match(r"ARG\s+(.*)", text, re.I)
+    return {name: _filled(value.strip("\"'"), args)
+            for name, value in re.findall(r"""(?<!\S)(\w+)=("[^"]*"|'[^']*'|\S*)""", m.group(1))} if m else {}
+
+
 @rule("ACR-DOCKER-002", "Image runs as root (no USER instruction)", Severity.MEDIUM, "container", DF,
       fix="Create an unprivileged user and switch to it before CMD/ENTRYPOINT: USER 10001.", references=[CIS])
 def root_user(path, text, lines):
@@ -124,13 +126,13 @@ def root_user(path, text, lines):
     # The user that counts is the final stage's: a USER in a build stage does not carry into a later FROM, unless that
     # FROM starts from the build stage itself.
     stages: list[dict] = []
-    starts = _starts(lines)
-    for i, line in enumerate(lines, start=1):
-        if i not in starts:
-            continue
+    args: dict[str, str] = {}
+    for i, _end, line in _instructions(lines):
+        if not stages:
+            args |= _defaults(line, args)
         m = re.match(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
         if m:
-            stages.append({"line": i, "ref": m.group(1).lower(), "alias": (m.group(2) or "").lower(), "user": None})
+            stages.append({"line": i, "ref": _filled(m.group(1), args).lower(), "alias": (m.group(2) or "").lower(), "user": None})
         elif re.match(r"^\s*USER\s+", line, re.I):
             if not stages:
                 stages.append({"line": 1, "ref": "", "alias": "", "user": None})

@@ -401,6 +401,17 @@ class NonrootBaseImage(unittest.TestCase):
             self.assertEqual("ACR-DOCKER-002" in ids("Dockerfile", f"FROM gcr.io/distroless/static-debian12:{tag}\n", DF), not user, tag)
 
 
+    def test_a_base_image_named_by_a_build_argument(self):
+        def found(text):
+            return [f.line for f in run_rules("Dockerfile", text, DF) if f.rule_id == "ACR-DOCKER-002"]
+        for text in ("ARG BASE=gcr.io/distroless/static:nonroot\nFROM ${BASE}\n", "ARG TAG=nonroot\nFROM gcr.io/distroless/static:$TAG AS run\nFROM run\n",
+                     "ARG LAST=app\nFROM debian:13 AS app\nUSER 10001\nFROM $LAST\n", "FROM golang:1.27 \\\n    AS app\nUSER 10001\nFROM app\n"):
+            self.assertEqual(found(text), [], text)
+        for text, line in (("ARG BASE=gcr.io/distroless/static:latest\nFROM ${BASE}\n", 2), ("ARG BASE\nFROM ${BASE}\n", 2),
+                           ("FROM debian:13 AS app\nARG TAG=nonroot\nUSER 1\nFROM gcr.io/distroless/static:$TAG\n", 4)):
+            self.assertEqual(found(text), [line], text)
+
+
 class UserInQuotes(unittest.TestCase):
     def test_docker_takes_the_quotes_off(self):
         for user, root in (('"root"', True), ("'0'", True), ('"root:root"', True), ('"0":"0"', True), ('"app"', False), ('"rooted"', False), ('"10001:0"', False)):
