@@ -552,6 +552,13 @@ class PathsJoinedFromTheRequest(unittest.TestCase):
                     "res.download(path.join(__dirname, 'files', req.params.name));"):
             self.assertTrue(self.found(src, "r.js", "javascript"), src)
 
+    def test_a_file_read_by_a_promise_or_written(self):
+        for src in ("await fs.promises.readFile(path.join(dir, req.params.name));", "await fsPromises.readFile(`./up/${req.params.name}`);",
+                    "fs.writeFileSync(path.join(dir, req.body.name), data);", "stream.pipe(fs.createWriteStream(req.query.file));", "fs.readFileSync(req.query.file)"):
+            self.assertTrue(self.found(src, "r.js", "javascript"), src)
+        for src in ("await fs.promises.writeFile(out, req.body.text);", "fs.writeFileSync(path.join(dir, 'log.txt'), req.body.text);", "await store.readFile(req.params.name);"):
+            self.assertFalse(self.found(src, "r.js", "javascript"), src)
+
     def test_a_name_that_is_cleaned_or_is_not_the_requests(self):
         for src in ('open(os.path.join(UPLOADS, secure_filename(request.args["name"])))', 'open(os.path.join(UPLOADS, name)).read(request.args["n"])',
                     'send_file(os.path.join(UPLOADS, name), download_name=request.args["as"])'):

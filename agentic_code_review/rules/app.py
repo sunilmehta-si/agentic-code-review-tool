@@ -634,7 +634,7 @@ def path_traversal(path, text, lines):
     # Joined to a directory it still says ../..: open(os.path.join(UPLOADS, request.args["name"])).
     pat = re.compile(r"\b(open|send_file|FileResponse|os\.remove|os\.unlink|shutil\.rmtree)\(\s*(os\.path\.join\([^()\n]*,\s*)?(f[\"'][^\"']*\{\s*)?(?:self\.)?request\."
                      r"(args|GET|POST|form|values|query_params|files)\b"
-                     r"|\b(res\.(sendFile|download)|fs\.(readFile|readFileSync|createReadStream|unlink|unlinkSync))\(\s*"
+                     r"|\b(res\.(sendFile|download)|(?:fs(?:\.promises)?|fsPromises|fsp)\.(?:(?:readFile|writeFile|appendFile|unlink)(?:Sync)?|createReadStream|createWriteStream))\(\s*"
                      r"(path\.(join|resolve)\([^()\n]*,\s*)?(`[^`]*\$\{\s*)?req\.(query|params|body)[.\[]"
                      # Go: a file call or a path join whose argument is read from the request or the route
                      r"|\b(os\.(Open|ReadFile|Remove|RemoveAll|Create|WriteFile|Stat)|http\.ServeFile|filepath\.Join|path\.Join)\([^\n]*?"
