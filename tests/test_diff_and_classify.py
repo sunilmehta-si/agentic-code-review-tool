@@ -732,6 +732,18 @@ class OtherLineBreakTests(unittest.TestCase):
                 Path(tmp, "p.diff").write_bytes(patch)
                 self.assertEqual(self.cli_lines(root, str(Path(tmp, "p.diff"))), [6], name)
 
+    def test_the_ai_reviewer_reads_an_untracked_file_with_the_same_line_numbers(self):
+        from agentic_code_review.diff import unified_text
+        from tests.helpers import git_repo
+        root = git_repo({"README.md": "x\n"})
+        for mark in (b"\x0c\n", "s = 'a\u2028b'\n".encode(), b"s = 'a\rb'\n", b"s = 1\r\n", b""):
+            (root / "new.py").write_bytes(b"import os\n" + mark + b"os.system(cmd)\n")
+            text = unified_text(root, None, None)
+            lines = text[text.index("@@"):].split("\n")
+            line = 3 if mark else 2
+            self.assertEqual(lines[0], f"@@ -0,0 +1,{line} @@", mark)
+            self.assertEqual(lines[line], "+os.system(cmd)", mark)
+
     def cli_lines(self, root, patch):
         import io
         import json
