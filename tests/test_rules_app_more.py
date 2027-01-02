@@ -363,6 +363,13 @@ class HashDeclaredNotForSecurity(unittest.TestCase):
             self.assertEqual(self.found(src), [], src)
 
 
+class GoMinimumVersion(unittest.TestCase):
+    def test_a_version_set_on_a_config_that_exists(self):
+        for line, old in (("cfg.MinVersion = tls.VersionTLS10", True), ("srv.TLSConfig.MinVersion=tls.VersionTLS11", True), ("cfg.MinVersion = tls.VersionTLS12", False),
+                          ("if cfg.MinVersion == tls.VersionTLS10 {", False), ("cfg.MaxVersion = tls.VersionTLS10", False)):
+            self.assertEqual("ACR-APP-014" in ids("srv.go", f"package x\n\nfunc f() {{\n\t{line}\n}}\n", {"app", "lang:go"}), old, line)
+
+
 class BracketsInsideStrings(unittest.TestCase):
     def found(self, src, rule_id, path="job.py", kind="lang:python"):
         return [f.line for f in run_rules(path, src, {"app", kind}) if f.rule_id == rule_id]

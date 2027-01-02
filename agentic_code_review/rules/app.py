@@ -652,7 +652,7 @@ def weak_tls(path, text, lines):
     since Go 1.22 both clients and servers default to TLS 1.2. Tests pin old versions to test the rejection of them."""
     pat = re.compile(r"\bssl\.PROTOCOL_(SSLv2|SSLv3|TLSv1|TLSv1_1)\b|\bTLSVersion\.(SSLv3|TLSv1|TLSv1_1)\b"
                      r"|\bminVersion\s*:\s*['\"](TLSv1|TLSv1\.1)['\"]|\bsecureProtocol\s*:\s*['\"](SSLv2|SSLv3|TLSv1|TLSv1_1)_method"
-                     r"|\bMinVersion:\s*tls\.(VersionSSL30|VersionTLS10|VersionTLS11)\b")
+                     r"|\bMinVersion(?::|\s*=)\s*tls\.(VersionSSL30|VersionTLS10|VersionTLS11)\b")
     if path.endswith(".go") and _is_test(path):
         return
     yield from _code_matches(weak_tls.info, path, text, lines, pat)
