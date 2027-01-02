@@ -200,6 +200,12 @@ class PackagesAsTheShellReadsThem(unittest.TestCase):
                     "pip install -c constraints.txt gunicorn", "pip install --constraint=constraints.txt gunicorn"):
             self.assertEqual(self.details(cmd), [], cmd)
 
+    def test_short_options_written_as_one_word(self):
+        for cmd in ("pip install -Ur requirements.txt", "pip install -qr requirements.txt", "pip3 install -qqUr dev.txt -Uc constraints.txt", "pip install -Ue src"):
+            self.assertEqual(self.details(cmd), [], cmd)
+        for cmd in ("pip install -Ur requirements.txt gunicorn", "pip install -qU gunicorn", "pip install -Ue src gunicorn"):
+            self.assertEqual(self.details(cmd), ["'gunicorn' has no version."], cmd)
+
     def test_a_template_placeholder_is_a_variable(self):
         for cmd in ("pip install ${{ MLFLOW_INSTALL }}", "pip install {{ packages | join(' ') }}", "pip install flask=={{ version }}",
                     "npm install -g pnpm@{{ pnpm_version }}"):

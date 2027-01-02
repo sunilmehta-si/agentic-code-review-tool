@@ -393,6 +393,8 @@ OPTIONS_WITH_VALUES = {"-r", "--requirement", "-e", "--editable", "-t", "--targe
                        "--build-constraint", "--build-constraints", "-b", "--extra", "--refresh-package"}
 
 
+# pip's short options written as one word, the last of which takes a value: -Ur requirements.txt is -U -r requirements.txt.
+PIP_BUNDLE = re.compile(r"(?<!\S)-([qvUI]{1,4})([rectif])(?=\s)")
 NPM_SCOPED = re.compile(r"@[\w.-]+/[\w.-]+(@\S+)?")      # @scope/package, not a path
 
 
@@ -432,7 +434,7 @@ def unpinned_install(path, text, lines):
             if m.group("go"):
                 loose_all.append(f"'{m.group('go')}' moves with the branch")
                 continue
-            args = _words(m.group("pip") or m.group("npm") or "")
+            args = _words(PIP_BUNDLE.sub(r"-\1 -\2", m.group("pip")) if m.group("pip") else m.group("npm") or "")
             if m.group("npm") is not None and not {"-g", "--global", "--location=global"} & set(args):
                 continue                               # without the flag, before or after the package, package.json pins it
             # The word after an option that takes a value is that value, not a package: --only-binary :all:,
