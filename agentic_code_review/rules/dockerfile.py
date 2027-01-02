@@ -202,8 +202,12 @@ def add_url(path, text, lines):
             continue
         # Any source, bare or in quotes, also in the JSON form, ADD ["https://...", "/opt/"]. The last path is the target.
         sources = re.findall(r"[^\s\"',\[\]]+", m.group("paths"))[:-1]
-        if url := next((s for s in sources if re.match(r"https?://", s, re.I)), None):
+        if url := next((s for s in sources if re.match(r"https?://", s, re.I) and not GIT_COMMIT.search(s)), None):
             yield make(add_url.info, path, next((i for i in range(start, end + 1) if url in lines[i - 1]), start))
+
+
+# ADD https://github.com/org/repo.git#<commit>, or #<commit>:<directory>: git names a commit by the hash of what is in it.
+GIT_COMMIT = re.compile(r"\.git#[0-9a-f]{40}(?::|$)")
 
 
 SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN(?!IZ)|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)

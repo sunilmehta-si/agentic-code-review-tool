@@ -377,6 +377,16 @@ class AddRemoteUrl(unittest.TestCase):
             self.assertEqual(found(text), [], text)
 
 
+    def test_a_git_repository_at_a_commit_is_verified(self):
+        commit = "0123456789abcdef" * 2 + "01234567"
+        for url in (f"https://github.com/org/repo.git#{commit}", f"https://github.com/org/repo.git#{commit}:deploy"):
+            self.assertFalse(self.found(f"ADD --keep-git-dir=true {url} /src"), url)
+        for url in ("https://github.com/org/repo.git", "https://github.com/org/repo.git#main", "https://github.com/org/repo.git#v1.2.3:deploy",
+                    f"https://example.com/tool.tgz#{commit}"):
+            self.assertTrue(self.found(f"ADD {url} /src"), url)
+        self.assertTrue(self.found(f"ADD https://github.com/org/repo.git#{commit} https://example.com/tool.tgz /src/"))
+
+
 class CopyFromAnImage(unittest.TestCase):
     def found(self, text):
         return [f.line for f in run_rules("Dockerfile", text, DF) if f.rule_id == "ACR-DOCKER-011"]
