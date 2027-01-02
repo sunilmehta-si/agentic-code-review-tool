@@ -524,6 +524,10 @@ def jwt_unverified(path, text, lines):
         yield from _calls_with(jwt_unverified.info, path, text, lines, r"\bjwt\.decode\(", r"\bverify\s*=\s*False\b")
 
 
+# A response header given its value, by a call, in an object or through brackets: ("Name", "x"), "Name": "x", ["Name"] = "x".
+HEADER = r"[\"'](?:\]\s*=|\s*[,:])\s*"
+
+
 @rule("ACR-APP-009", "CORS allows any origin together with credentials", Severity.HIGH, "app-security", PY + JS + GO,
       fix="List the exact trusted origins. Never combine a wildcard or reflected origin with credentials (cookies, auth headers).",
       references=["https://developer.mozilla.org/en-US/docs/Web/HTTP/CORS"])
@@ -532,12 +536,12 @@ def cors_wildcard(path, text, lines):
     with a wildcard and credentials on. Browsers refuse that pair, but a server that reflects the Origin header
     instead is the usual next step, so the intent is what is reported."""
     creds = re.compile(r"allow_credentials\s*=\s*True|supports_credentials\s*=\s*True|credentials\s*:\s*true"
-                       r"|AllowCredentials:\s*true|Access-Control-Allow-Credentials\",\s*\"true", re.I)
+                       r"|AllowCredentials:\s*true|Access-Control-Allow-Credentials" + HEADER + r"[\"']?true", re.I)
     if not creds.search(text):
         return
-    wildcard = re.compile(r"""allow_origins\s*=\s*\[\s*["']\*["']|origins\s*=\s*["']\*["']|origin\s*:\s*(["']\*["']|true\b)"""
+    wildcard = re.compile(r"""(?i:origins)\s*(?::[^=\n]{1,80})?=\s*\[\s*["']\*["']|origins\s*=\s*["']\*["']|origin\s*:\s*(["']\*["']|true\b)"""
                           r"""|CORS\([^)]*resources\s*=\s*\{[^}]*["']origins["']\s*:\s*["']\*["']"""
-                          r"""|AllowedOrigins:\s*\[\]string\{\s*"\*"|AllowAllOrigins:\s*true|Access-Control-Allow-Origin",\s*"\*\"""")   # acr:ignore[ACR-APP-009]
+                          r"""|AllowedOrigins:\s*\[\]string\{\s*"\*"|AllowAllOrigins:\s*true|Access-Control-Allow-Origin""" + HEADER + r"""["']\*["']""")   # acr:ignore[ACR-APP-009]
     yield from line_matches(cors_wildcard.info, path, lines, wildcard)
 
 

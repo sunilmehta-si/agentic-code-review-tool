@@ -495,6 +495,24 @@ class CorsWildcard(unittest.TestCase):
         self.assertNotIn("ACR-APP-009", ids("server.js", "app.use(cors({ origin: '*' }));\n", {"app", "lang:javascript"}))
 
 
+    def test_the_two_headers_in_each_language_and_form(self):
+        call = "res.setHeader('Access-Control-Allow-Origin', '{}');\nres.setHeader('Access-Control-Allow-Credentials', {});\n"
+        entry = 'headers: {{\n  "Access-Control-Allow-Origin": "{}",\n  "Access-Control-Allow-Credentials": {},\n}}\n'
+        item = 'r.headers["Access-Control-Allow-Origin"] = "{}"\nr.headers["Access-Control-Allow-Credentials"] = {}\n'
+        for name, lang, src in (("a.js", "javascript", call), ("a.ts", "typescript", entry), ("a.py", "python", item)):
+            for origin, allowed, loose in (("*", '"true"', True), ("*", '"false"', False), ("https://app.example.com", '"true"', False)):
+                self.assertEqual("ACR-APP-009" in ids(name, src.format(origin, allowed), {"app", f"lang:{lang}"}), loose, src)
+        self.assertIn("ACR-APP-009", ids("a.ts", entry.format("*", "true"), {"app", "lang:typescript"}))
+
+    def test_a_list_of_origins_with_a_name(self):
+        # as FastAPI's own documentation writes it
+        use = "\napp.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True)\n"
+        for listed, lines in (('origins = ["*"]', [1]), ('ALLOWED_ORIGINS: list[str] = ["*"]', [1]), ('origins = ["https://app.example.com"]', []), ('methods = ["*"]', [])):
+            found = [f.line for f in run_rules("main.py", listed + use, {"app", "lang:python"}) if f.rule_id == "ACR-APP-009"]
+            self.assertEqual(found, lines, listed)
+        self.assertNotIn("ACR-APP-009", ids("main.py", 'origins = ["*"]' + use.replace("True", "False"), {"app", "lang:python"}))
+
+
 class PathsJoinedFromTheRequest(unittest.TestCase):
     def found(self, src, path="v.py", lang="python"):
         return "ACR-APP-013" in ids(path, src + "\n", {"app", f"lang:{lang}"})
