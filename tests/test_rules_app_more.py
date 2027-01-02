@@ -525,6 +525,16 @@ class UnsafeLoads(unittest.TestCase):
             self.assertEqual(self.found(src), [], src)
         self.assertEqual(self.found("a, b = pickle.load(f), pickle.load(g)\n"), [1])
 
+    def test_a_safe_loader_under_a_name_of_the_files_own(self):
+        fallback = "try:\n    from yaml import {} as Loader\nexcept ImportError:\n    from yaml import {} as Loader\nc = yaml.load(f, Loader=Loader)\n"
+        for src in (fallback.format("CSafeLoader", "SafeLoader"), "class Loader(yaml.SafeLoader):\n    pass\nc = yaml.load_all(text, Loader)\n",
+                    "L = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)\nc = yaml.load(\n    f,\n    Loader=L,\n)\n", "_Loader = yaml.CSafeLoader\nc = yaml.load(f, _Loader)\n"):
+            self.assertEqual(self.found(src), [], src)
+        for src, line in ((fallback.format("CLoader", "Loader"), 5), (fallback.format("CLoader", "SafeLoader"), 5),
+                          ("class Loader(yaml.Loader):\n    pass\nc = yaml.load(text, Loader)\n", 3), ("class L(yaml.SafeLoader):\n    pass\nc = yaml.load(L)\n", 3),
+                          ("class L(yaml.SafeLoader):\n    pass\nc = yaml.load(f, Loader=yaml.Loader)\n", 3)):
+            self.assertEqual(self.found(src), [line], src)
+
     def test_several_yaml_documents_and_a_shelf(self):
         for src in ("docs = list(yaml.load_all(f, Loader=yaml.FullLoader))\n", "docs = yaml.load_all(f)\n", "docs = yaml.unsafe_load_all(f)\n",
                     "db = shelve.open(path)\n"):

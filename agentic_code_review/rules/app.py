@@ -392,8 +392,11 @@ def unsafe_deserialise(path, text, lines):
               if re.search(r"\ballow_pickle\s*=\s*True\b", _bracketed(text, m.start(), "("))]
     # ruamel.yaml's `yaml = YAML()` is safe or round-trip unless told otherwise, and its load takes no Loader
     if not RUAMEL.search(text):
-        spans += [m.start() for m in _calls_to(text, "yaml", ("load", "load_all"))
-                  if not re.search(r"SafeLoader|BaseLoader", _bracketed(text, m.start(), "("))]
+        safe = _safe_loaders(text)
+        for m in _calls_to(text, "yaml", ("load", "load_all")):
+            call = _bracketed(text, m.start(), "(")
+            if not re.search(r"SafeLoader|BaseLoader", call) and safe.isdisjoint(re.findall(r"[=,]\s*(\w+)\s*(?=[,)])", call)):
+                spans.append(m.start())
     strings = _python_strings(text)
     spans = [pos for pos in spans if not _within(strings, pos)]
     first = {_line(text, pos): pos for pos in sorted(spans, reverse=True)}          # one finding for a line
@@ -403,6 +406,18 @@ def unsafe_deserialise(path, text, lines):
 PICKLES = {"pickle": ("load", "loads", "Unpickler"), "cPickle": ("load", "loads", "Unpickler"), "_pickle": ("load", "loads", "Unpickler"),
            "dill": ("load", "loads", "Unpickler"), "joblib": ("load",), "pandas": ("read_pickle",), "pd": ("read_pickle",),
            "yaml": ("unsafe_load", "unsafe_load_all"), "shelve": ("open",)}       # a shelf unpickles what is read from it
+
+
+SAFE_LOADER = r"(?:\w+\.)?C?(?:Safe|Base)Loader\b"
+
+
+def _safe_loaders(text: str) -> set[str]:
+    """What the file calls a safe YAML loader of its own: a class made from one, or the C loader under another name, which
+    PyYAML's documentation imports with the Python one to fall back on. A name that is also given another loader is not one."""
+    named = re.finditer(rf"^[ \t]*class[ \t]+(\w+)\([ \t]*{SAFE_LOADER}|\bC?(?:Safe|Base)Loader[ \t]+as[ \t]+(\w+)"
+                        rf"|^[ \t]*(\w+)[ \t]*=[ \t]*(?:getattr\([^()\n]*[ \t])?{SAFE_LOADER}", text, re.M)
+    other = re.findall(r"\bC?(?:Full|Unsafe)?Loader[ \t]+as[ \t]+(\w+)", text)
+    return {next(filter(None, m.groups())) for m in named} - set(other)
 
 
 def _calls_to(text: str, module: str, functions: tuple[str, ...], *usual: str):
