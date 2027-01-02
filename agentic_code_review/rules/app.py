@@ -619,8 +619,8 @@ def xxe(path, text, lines):
           "otherwise attackers use your domain to send users to phishing pages.",
       references=["https://cheatsheetseries.owasp.org/cheatsheets/Unvalidated_Redirects_and_Forwards_Cheat_Sheet.html"])
 def open_redirect(path, text, lines):
-    pat = re.compile(r"\b(redirect|HttpResponseRedirect|RedirectResponse)\(\s*request\.(args|GET|POST|form|values|query_params)\b"
-                     r"|\bres\.redirect\(\s*(\d{3}\s*,\s*)?req\.(query|params|body)\."
+    pat = re.compile(r"\b(redirect|HttpResponseRedirect|RedirectResponse)\(\s*(?:self\.)?request\.(args|GET|POST|form|values|query_params)\b"
+                     r"|\bres\.redirect\(\s*(\d{3}\s*,\s*)?req\.(query|params|body)[.\[]"
                      r"|\bhttp\.Redirect\(\s*\w+,\s*\w+,\s*(r|req|request)\.(URL\.Query\(\)\.Get|FormValue|PostFormValue|URL\.Query\(\)\[)"
                      r"|\bc\.Redirect\(\s*[\w.]+,\s*c\.(Query|Param|PostForm|DefaultQuery)\(")
     yield from line_matches(open_redirect.info, path, lines, pat)
@@ -632,10 +632,10 @@ def open_redirect(path, text, lines):
       references=["https://owasp.org/www-community/attacks/Path_Traversal"])
 def path_traversal(path, text, lines):
     # Joined to a directory it still says ../..: open(os.path.join(UPLOADS, request.args["name"])).
-    pat = re.compile(r"\b(open|send_file|FileResponse|os\.remove|os\.unlink|shutil\.rmtree)\(\s*(os\.path\.join\([^()\n]*,\s*)?(f[\"'][^\"']*\{\s*)?request\."
+    pat = re.compile(r"\b(open|send_file|FileResponse|os\.remove|os\.unlink|shutil\.rmtree)\(\s*(os\.path\.join\([^()\n]*,\s*)?(f[\"'][^\"']*\{\s*)?(?:self\.)?request\."
                      r"(args|GET|POST|form|values|query_params|files)\b"
                      r"|\b(res\.(sendFile|download)|fs\.(readFile|readFileSync|createReadStream|unlink|unlinkSync))\(\s*"
-                     r"(path\.(join|resolve)\([^()\n]*,\s*)?(`[^`]*\$\{\s*)?req\.(query|params|body)\."
+                     r"(path\.(join|resolve)\([^()\n]*,\s*)?(`[^`]*\$\{\s*)?req\.(query|params|body)[.\[]"
                      # Go: a file call or a path join whose argument is read from the request or the route
                      r"|\b(os\.(Open|ReadFile|Remove|RemoveAll|Create|WriteFile|Stat)|http\.ServeFile|filepath\.Join|path\.Join)\([^\n]*?"
                      r"((r|req|request)\.(URL\.Query\(\)\.Get|FormValue|PostFormValue|URL\.Path|PathValue)\(|mux\.Vars\(|chi\.URLParam\(|"
@@ -686,9 +686,9 @@ def insecure_cookie(path, text, lines):
           "plain substring matching; a crafted pattern can pin a CPU for minutes.",
       references=["https://owasp.org/www-community/attacks/Regular_expression_Denial_of_Service_-_ReDoS"])
 def regex_injection(path, text, lines):
-    pat = re.compile(r"\bre\.(compile|search|match|fullmatch|findall|sub|split)\(\s*(f[\"'][^\"']*\{\s*)?request\."
+    pat = re.compile(r"\bre\.(compile|search|match|fullmatch|findall|sub|split)\(\s*(f[\"'][^\"']*\{\s*)?(?:self\.)?request\."
                      r"(args|GET|POST|form|values|query_params|json)\b"
-                     r"|\bnew RegExp\(\s*(`[^`]*\$\{\s*)?req\.(query|params|body)\.")
+                     r"|\bnew RegExp\(\s*(`[^`]*\$\{\s*)?req\.(query|params|body)[.\[]")
     yield from line_matches(regex_injection.info, path, lines, pat)
 
 

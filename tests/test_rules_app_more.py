@@ -522,6 +522,24 @@ class CorsWildcard(unittest.TestCase):
         self.assertNotIn("ACR-APP-009", ids("main.py", 'origins = ["*"]' + use.replace("True", "False"), {"app", "lang:python"}))
 
 
+class NamesTheRequestGoesBy(unittest.TestCase):
+    """A Django class-based view has the request as self.request, and Express's query is often read with brackets."""
+
+    def test_the_request_of_a_class_based_view(self):
+        for line, rule_id in (('return redirect(self.request.GET.get("next"))', "ACR-APP-012"), ('return FileResponse(open(self.request.GET["file"], "rb"))', "ACR-APP-013"),
+                              ('open(f"/srv/{self.request.GET[\'name\']}")', "ACR-APP-013"), ('re.compile(self.request.GET["q"])', "ACR-APP-016")):
+            self.assertEqual(ids("views.py", line + "\n", {"app", "lang:python"}), [rule_id], line)
+        for line in ('redirect(self.request.build_absolute_uri("/"))', 'redirect(self.get_success_url())', 'redirect(other.request.GET["next"])'):
+            self.assertEqual(ids("views.py", line + "\n", {"app", "lang:python"}), [], line)
+
+    def test_a_field_in_brackets(self):
+        for line, rule_id in (('res.redirect(req.query["next"]);', "ACR-APP-012"), ("res.redirect(302, req.body['url']);", "ACR-APP-012"),
+                              ('res.sendFile(path.join(root, req.params["file"]));', "ACR-APP-013"), ("new RegExp(req.query['q'], 'i');", "ACR-APP-016")):
+            self.assertEqual(ids("r.ts", line + "\n", {"app", "lang:typescript"}), [rule_id], line)
+        for line in ('res.redirect(ROUTES[req.query["next"]]);', "res.sendFile(names[req.params['file']]);"):
+            self.assertEqual(ids("r.ts", line + "\n", {"app", "lang:typescript"}), [], line)
+
+
 class PathsJoinedFromTheRequest(unittest.TestCase):
     def found(self, src, path="v.py", lang="python"):
         return "ACR-APP-013" in ids(path, src + "\n", {"app", f"lang:{lang}"})
