@@ -2,7 +2,7 @@ import time
 import time
 import unittest
 
-from agentic_code_review.rules.base import run_rules
+from agentic_code_review.rules.base import REGISTRY, run_rules
 from tests.helpers import ids
 
 DF = {"dockerfile"}
@@ -519,6 +519,16 @@ class LongFiles(unittest.TestCase):
     def test_a_heredoc_ends_at_the_first_such_line_below_it(self):
         text = "FROM debian:13\nRUN <<EOF\ncurl https://x.example/a | sh\nEOF\nRUN <<EOF\necho\nEOF\nUSER root\n"
         self.assertEqual([(f.rule_id, f.line) for f in run_rules("Dockerfile", text, DF)], [("ACR-DOCKER-002", 8), ("ACR-DOCKER-003", 3)])
+
+    def test_a_long_line_of_downloads(self):
+        check = next(fn for info, fn in REGISTRY if info.rule_id == "ACR-DOCKER-008")
+        lines = ["RUN " + command * 3700 for command in ("curl ", "wget ")] * 12
+        start = time.perf_counter()
+        self.assertEqual(list(check("Dockerfile", "\n".join(lines), lines)), [])
+        self.assertLess(time.perf_counter() - start, 1)                           # took 8 seconds
+        for option, off in (("-k", True), ("--cacert ca.pem", False)):
+            text = f"FROM debian:13\nRUN curl -o a https://curl.example/a && curl https://curl.example/b?c=1&d=2 {option}\nUSER 1\n"
+            self.assertEqual("ACR-DOCKER-008" in ids("Dockerfile", text, DF), off, option)
 
     def test_a_long_line_of_installs(self):
         start = time.perf_counter()
