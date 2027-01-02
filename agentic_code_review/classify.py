@@ -64,7 +64,7 @@ def kinds(path: str, text: str) -> set[str]:
 _MODULE_REFS = (
     re.compile(r"^[ \t]*from\s+([\w.]+)\s+import\b", re.M),             # python: from x import y
     re.compile(r"""\bfrom\s+['"]([^'"]+)['"]"""),                   # js/ts: import ... from "x"
-    re.compile(r"""\brequire\(\s*['"]([^'"]+)['"]"""),              # js: require("x")
+    re.compile(r"""\b(?:require|import)\(\s*['"]([^'"]+)['"]"""),     # js: require("x"), await import("x")
     re.compile(r"""^[ \t]*import\s+['"]([^'"]+)['"]""", re.M),          # js: import "x"
 )
 
@@ -99,7 +99,7 @@ def _matches_hint(module: str, hint: str) -> bool:
     return module == hint or module.startswith(hint + ".") or module.startswith(hint + "/")
 
 
-VERCEL_AI = re.compile(r"""(?:\bfrom\s+|\brequire\(\s*)(['"])ai\1""")  # quoted, so not a Python package of one's own named ai
+VERCEL_AI = re.compile(r"""(?:\bfrom\s+|\b(?:require|import)\(\s*)(['"])ai\1""")  # quoted, so not a Python package of one's own named ai
 
 
 def _imports_ai(text: str) -> bool:

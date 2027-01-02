@@ -98,6 +98,12 @@ class AiImportDetectionTests(unittest.TestCase):
         for path, text in (("a.py", "import os as openai\n"), ("a.py", "from ai import rules\n"), ("a.py", "x = 'import openai'\n")):
             self.assertNotIn("ai-code", kinds(path, text), text)
 
+    def test_an_import_inside_javascript_code(self):
+        for text in ('const { OpenAI } = await import("openai");\n', "const sdk = import('@anthropic-ai/sdk')\n", 'const { generateText } = await import(\n  "ai"\n)\n'):
+            self.assertIn("ai-code", kinds("route.ts", text), text)
+        for text in ('const m = await import("./openai")\n', "await reimport('openai')\n", 'const m = await import("ai-button")\n'):
+            self.assertNotIn("ai-code", kinds("route.ts", text), text)
+
     def test_the_names_the_libraries_are_imported_by(self):
         # LangChain and AutoGen ship as langchain_openai, langchain_core, autogen_agentchat; Google's SDK is imported
         # from the google namespace
