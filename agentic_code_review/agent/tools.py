@@ -171,9 +171,10 @@ class RepoTools:
         if not pattern or len(pattern) > MAX_PATTERN:
             return f"Pattern must be 1-{MAX_PATTERN} characters."
         # -z prints names as they are: git otherwise quotes one with a non-ASCII letter, and `"caf\303\251/.env"` or a name
-        # with a colon in it did not look like a credentials file. The settings stop the user's git config adding to a line.
-        proc = subprocess.run(["git", "-C", str(self.root), "-c", "color.grep=false", "-c", "grep.column=false", "grep", "-z", "-n",
-                               "-I", "-E", "--max-count", "5", "-e", pattern], capture_output=True, timeout=30)
+        # with a colon in it did not look like a credentials file. The settings stop the user's git config adding to a line or
+        # naming a file from the top of the repository, where --root may be a directory in it.
+        proc = subprocess.run(["git", "-C", str(self.root), "-c", "color.grep=false", "-c", "grep.column=false",
+                               "-c", "grep.fullName=false", "grep", "-z", "-n", "-I", "-E", "--max-count", "5", "-e", pattern], capture_output=True, timeout=30)
         if proc.returncode not in (0, 1):
             return f"Search failed: {proc.stderr.decode(errors='replace').strip()[:200]}"
         hits = []

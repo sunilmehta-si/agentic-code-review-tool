@@ -445,6 +445,15 @@ class HiddenSecretPathTests(unittest.TestCase):
             self.assertIn("latin.py:1:", hits)
 
 
+class SearchSettingsTests(unittest.TestCase):
+    def test_the_users_git_settings_do_not_change_what_a_search_returns(self):
+        import subprocess
+        root = git_repo({"svc/app.py": "needle = 1\n"})
+        for config in (("grep.fullName", "true"), ("grep.column", "true"), ("color.grep", "always"), ("grep.patternType", "fixed")):
+            subprocess.run(["git", "-C", str(root), "config", *config], check=True)
+            self.assertEqual(RepoTools(root / "svc", {}).call("search_repo", {"pattern": "need(le)"}), ("app.py:1:needle = 1", False), config)
+
+
 class MaskedBeforeCutTests(unittest.TestCase):
     """What the tools return is cut out of the file after it was masked, not masked after it was cut."""
 
