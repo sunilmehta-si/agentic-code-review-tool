@@ -504,6 +504,15 @@ class CorsWildcard(unittest.TestCase):
                 self.assertEqual("ACR-APP-009" in ids(name, src.format(origin, allowed), {"app", f"lang:{lang}"}), loose, src)
         self.assertIn("ACR-APP-009", ids("a.ts", entry.format("*", "true"), {"app", "lang:typescript"}))
 
+    def test_flask_cors_lets_every_origin_in_by_default(self):
+        found = lambda src: [(f.line, f.end_line) for f in run_rules("app.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-009"]  # noqa: E731
+        self.assertEqual(found("CORS(app, supports_credentials=True)\n"), [(1, None)])
+        self.assertEqual(found("CORS(\n    app,\n    supports_credentials=True,\n)\n"), [(1, 4)])
+        for src in ("CORS(app)\n", 'CORS(app, origins=["https://app.example.com"], supports_credentials=True)\n', "CORS(app, origins=ORIGINS, supports_credentials=True)\n",
+                    'CORS(app, resources={r"/api/*": {"origins": ORIGINS}}, supports_credentials=True)\n', "CORS(app, supports_credentials=True, **options)\n",
+                    'app.config["CORS_ORIGINS"] = ORIGINS\nCORS(app, supports_credentials=True)\n'):
+            self.assertEqual(found(src), [], src)
+
     def test_a_list_of_origins_with_a_name(self):
         # as FastAPI's own documentation writes it
         use = "\napp.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True)\n"

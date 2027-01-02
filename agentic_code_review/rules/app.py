@@ -543,6 +543,10 @@ def cors_wildcard(path, text, lines):
                           r"""|CORS\([^)]*resources\s*=\s*\{[^}]*["']origins["']\s*:\s*["']\*["']"""
                           r"""|AllowedOrigins:\s*\[\]string\{\s*"\*"|AllowAllOrigins:\s*true|Access-Control-Allow-Origin""" + HEADER + r"""["']\*["']""")   # acr:ignore[ACR-APP-009]
     yield from line_matches(cors_wildcard.info, path, lines, wildcard)
+    # Flask-CORS answers every origin with its own name unless the call or the application's settings list them
+    if path.endswith((".py", ".pyi")) and not re.search(r"\bCORS_(?:ORIGINS|RESOURCES)\b", text):
+        yield from _calls_with(cors_wildcard.info, path, text, lines, r"(?<![\w.])CORS\(",
+                               r"(?s)\A(?!.*(?:\borigins\b|\bresources\b|\*\*)).*\bsupports_credentials\s*=\s*True\b")
 
 
 @rule("ACR-APP-010", "Predictable random numbers used for a secret value", Severity.MEDIUM, "app-security", PY + JS + GO,
