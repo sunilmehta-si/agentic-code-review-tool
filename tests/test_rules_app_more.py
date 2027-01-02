@@ -584,6 +584,12 @@ class PathsJoinedFromTheRequest(unittest.TestCase):
         for src in ("await fs.promises.writeFile(out, req.body.text);", "fs.writeFileSync(path.join(dir, 'log.txt'), req.body.text);", "await store.readFile(req.params.name);"):
             self.assertFalse(self.found(src, "r.js", "javascript"), src)
 
+    def test_the_path_of_the_request_itself_in_go(self):
+        for src in ("f, err := os.Open(filepath.Join(root, r.URL.Path))", "b, err := os.ReadFile(root + r.URL.Path)", 'p := filepath.Join(dir, strings.TrimPrefix(req.URL.Path, "/files/"))'):
+            self.assertTrue(self.found("package web\n\n" + src, "f.go", "go"), src)
+        for src in ("f, err := os.Open(filepath.Join(root, filepath.Clean(r.URL.Path)))", "u.Path = path.Join(u.Path, r.URL.Path)", "if r.URL.Path == \"/\" {", "os.Stat(index) // r.URL.Pathname"):
+            self.assertFalse(self.found("package web\n\n" + src, "f.go", "go"), src)
+
     def test_a_name_that_is_cleaned_or_is_not_the_requests(self):
         for src in ('open(os.path.join(UPLOADS, secure_filename(request.args["name"])))', 'open(os.path.join(UPLOADS, name)).read(request.args["n"])',
                     'send_file(os.path.join(UPLOADS, name), download_name=request.args["as"])'):

@@ -640,8 +640,10 @@ def path_traversal(path, text, lines):
                      r"(path\.(join|resolve)\([^()\n]*,\s*)?(`[^`]*\$\{\s*)?req\.(query|params|body)[.\[]"
                      # Go: a file call or a path join whose argument is read from the request or the route
                      r"|\b(os\.(Open|ReadFile|Remove|RemoveAll|Create|WriteFile|Stat)|http\.ServeFile|filepath\.Join|path\.Join)\([^\n]*?"
-                     r"((r|req|request)\.(URL\.Query\(\)\.Get|FormValue|PostFormValue|URL\.Path|PathValue)\(|mux\.Vars\(|chi\.URLParam\(|"
-                     r"c\.(Param|Query|PostForm)\()")
+                     r"((r|req|request)\.(URL\.Query\(\)\.Get|FormValue|PostFormValue|PathValue)\(|mux\.Vars\(|chi\.URLParam\(|"
+                     r"c\.(Param|Query|PostForm)\()"
+                     # the request's own path; Clean of a path that starts at / leaves no .. in it, and path.Join is for URLs
+                     r"|\b(os\.(Open|ReadFile|Remove|RemoveAll|Create|WriteFile|Stat)|filepath\.Join)\((?:(?!Clean\()[^\n]){0,200}?\b(r|req|request)\.URL\.Path\b(?!\.)")
     yield from line_matches(path_traversal.info, path, lines, pat)
 
 
