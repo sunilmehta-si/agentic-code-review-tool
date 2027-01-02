@@ -302,14 +302,15 @@ def unbounded_agent_loop(path, text, lines):
     explicit = re.compile(r"\b(max_iterations|max_turns|max_steps|recursion_limit)\s*=\s*(None|-1|float\(['\"]inf)")
     training = _training_steps(text)
     yield from (f for f in _code_matches(info, path, text, lines, explicit) if f.line not in training)
-    agentic = re.compile(r"tool_calls|tool_use|stop_reason|finish_reason|run_tool|execute_tool|\.invoke\(|\.step\(")
-    bounded = re.compile(r"max_(steps|iterations|turns|tool_calls)|\bstep(s)?\s*[<>]=?|\biteration|\bturns?\s*[<>]=?|budget|timeout")
+    agentic = re.compile(r"tool_calls|tool_use|stop_reason|finish_reason|run_tool|execute_tool|\.invoke\(|\.step\(|toolCalls|finishReason|(?:run|execute|call)Tool\(")
+    bounded = re.compile(r"max_(steps|iterations|turns|tool_calls)|\bstep(s)?\s*[<>]=?|\biteration|\bturns?\s*[<>]=?|budget|timeout"
+                         r"|(?i:max_?(?:steps|iterations|turns|rounds|loops|tool_?calls))")
     for i, line in enumerate(lines, start=1):
-        if not re.match(r"^\s*while\s+(True|1)\s*:", line):
+        if not re.match(r"^\s*(?:while\s+(True|1)\s*:|while\s*\(\s*(?:true|1)\s*\)|for\s*\(\s*;\s*;\s*\))", line):
             continue
         body = "\n".join(lines[i:i + 30])
         if agentic.search(body) and not bounded.search(body):
-            yield make(info, path, i, "A `while True` agent loop only stops when the model decides to.")
+            yield make(info, path, i, f"A `{'while True' if line.lstrip().startswith('while') else 'for (;;)'}` agent loop only stops when the model decides to.")
 
 
 # max_steps=-1 is how Hugging Face's TrainingArguments, the configs built on it (SFTConfig, GRPOConfig) and Lightning's

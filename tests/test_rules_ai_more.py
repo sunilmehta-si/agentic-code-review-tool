@@ -89,6 +89,17 @@ class StepLimits(unittest.TestCase):
                     "max_steps = -1\nargs = TrainingArguments(output_dir=out, max_steps=max_steps)\n"):
             self.assertEqual(self.lines(src), [], src)
 
+    def test_a_loop_in_javascript(self):
+        def lines(src):
+            return [f.line for f in run_rules("agent.ts", src, {"app", "ai-code", "lang:typescript"}) if f.rule_id == "ACR-AI-009"]
+        body = (" {\n  const r = await client.messages.create({ model, max_tokens: 900, messages });\n  if (r.stop_reason !== 'tool_use') break;\n"
+                "  messages.push(await runTool(r));\n}\n")
+        for loop in ("while (true)", "while(1)", "for (;;)"):
+            self.assertEqual(lines(loop + body), [1], loop)
+        for src in ("for (let i = 0; i < 9; i++)" + body, "while (true)" + body.replace("break;", "break;\n  if (++n > maxSteps) break;"),
+                    "while (true)" + body.replace("break;", "break;\n  if (turn >= MAX_TURNS) break;"), "while (true) {\n  const { done, value } = await reader.read();\n  if (done) break;\n}\n"):
+            self.assertEqual(lines(src), [], src)
+
     def test_a_docstring_that_names_the_setting_sets_nothing(self):
         for src in ('def run(self, max_steps):\n    """Pass max_steps=None for no limit."""\n', 'raise ValueError("max_turns=None is not supported")\n'):
             self.assertEqual(self.lines(src), [], src)
