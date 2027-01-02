@@ -659,6 +659,17 @@ class UnquotedValuesTests(unittest.TestCase):
                      "const secretPath = `/run/secrets/db1`", "the token = `Authorization` header", "password: `$DB_PASSWORD1`"):
             self.assertEqual(redact(line), line)
 
+    def test_the_password_of_an_account_in_sql_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("CREATE USER 'app'@'%%' IDENTIFIED BY '%s';", "create user app identified by \"%s\";", "ALTER USER 'a'@'h' IDENTIFIED WITH mysql_native_password BY '%s';",
+                     "+    IDENTIFIED BY '%s'", "ALTER ROLE app WITH LOGIN PASSWORD '%s';", "psql -c \"create role app login encrypted password '%s'\"",
+                     "  WITH PASSWORD '%s'", "CREATE LOGIN app WITH PASSWORD = N'%s';", 'db.Exec("CREATE USER app WITH PASSWORD \'%s\'")', r"sh -c 'echo \"create user a password \'%s\'\"'"):
+            for value in (self.VALUE, "postgres"):
+                self.assertEqual(redact(line % value), line % "[REDACTED]")
+        for line in ("CREATE USER app IDENTIFIED BY '$DB_PW1';", "CREATE USER app PASSWORD '{password}'", "f\"ALTER USER app WITH PASSWORD '%s'\"", "CREATE USER app WITH PASSWORD '${PW}'", "-- clusters identified by 'server-1', 'name-2'",
+                     "CREATE ROLE app1; SELECT 'password-1'", "sign in with password 'or' a key", "ALTER USER app WITH PASSWORD ''"):
+            self.assertEqual(redact(line), line)
+
     def test_settings_references_and_code_are_left_to_read(self):
         from agentic_code_review.agent.redact import redact
         for line in ("ENV MAX_TOKENS=4096", "ENV POSTGRES_PASSWORD_FILE=/run/secrets/pg", "ENV API_TOKEN=$API_TOKEN", "ARG GITHUB_TOKEN",

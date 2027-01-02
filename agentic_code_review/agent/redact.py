@@ -104,6 +104,12 @@ MYSQL_PASSWORD = re.compile(r"""((?<![\w.@-])(?<!lib/)(?:mysql(?:dump|admin|impo
 COMMAND_PASSWORD = re.compile(r"""((?<![\w.@/-])(?:curl[ \t](?:[^\n;|\\]|\\\r?\n|\\){0,200}?(?<=\s)(?:-u[ \t]{0,20}|--user[ \t=]{1,20})["']?[^\s:"'$]{1,100}:"""
                               r"""|(?:docker|podman|buildah|nerdctl|helm|oras)[ \t](?:registry[ \t])?login[ \t](?:[^\n;&|\\]|\\\r?\n|\\){0,200}?(?<=\s)-p[ \t=]{0,20}["']?"""
                               r"""|sshpass[ \t]{1,20}-p[ \t]{0,20}["']?|redis-cli[ \t](?:[^\n;&|\\]|\\\r?\n|\\){0,200}?(?<=\s)-a[ \t]{1,20}["']?))([^\s"'\\]+)""")
+# The password of an account in SQL: CREATE USER app IDENTIFIED BY '...' (MySQL, Oracle's too), ALTER ROLE app PASSWORD '...'
+# (PostgreSQL), CREATE LOGIN app WITH PASSWORD = N'...' (SQL Server). On a line without its CREATE the words have to be in
+# capitals: "a cluster identified by 'name'" is a sentence.
+SQL_PASSWORD = re.compile(r"""((?i:\b(?:create|alter)[ \t]{1,20}(?:user|role|login)\b[^\n;]{0,200}?[ \t](?:password|identified[ \t][^\n;]{0,60}?\bby(?:[ \t]{1,20}password)?))"""
+                          r"""|\bIDENTIFIED[ \t](?:WITH[ \t][^\s;]{1,40}[ \t]{1,20})?BY(?:[ \t]{1,20}PASSWORD)?|\b(?:WITH|ENCRYPTED)[ \t]{1,20}PASSWORD)"""
+                          r"""([ \t]{0,20}=?[ \t]{0,20}N?\\?["'])([^"'\s\\]+)(?=\\?["'])""")
 PORTS = re.compile(r"[\d.:]*:\d+(/\w+)?")
 # An entry with the name in one field and the value in the next, in YAML, JSON or Terraform: a container's env in a
 # Kubernetes manifest, an ECS task or a Helm values file. The value follows on the same line or on the next one.
@@ -339,7 +345,12 @@ def redact(text: str) -> str:
         value = m.group(2)
         plain = NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or FORMAT_FIELD.fullmatch(value) or PORTS.fullmatch(value)
         return m.group(0) if plain else m.group(1) + "[REDACTED]"
-    text = COMMAND_PASSWORD.sub(_command, MYSQL_PASSWORD.sub(_command, text))
+
+    def _sql(m: re.Match) -> str:
+        value = m.group(3)
+        plain = NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or FORMAT_FIELD.fullmatch(value)
+        return m.group(0) if plain else m.group(1) + m.group(2) + "[REDACTED]"
+    text = SQL_PASSWORD.sub(_sql, COMMAND_PASSWORD.sub(_command, MYSQL_PASSWORD.sub(_command, text)))
     text = OPTION_VALUE.sub(_option, ACCOUNT_PASSWORD.sub(_account, text))
     text = ENV_STYLE.sub(_env, ENV_LEGACY.sub(_env_legacy, _redact_entries(_redact_secrets(text))))
     return UNQUOTED.sub(_unquoted, QUOTED_NAME.sub(_value, GENERIC_TO_MASK.sub(_value, text)))
