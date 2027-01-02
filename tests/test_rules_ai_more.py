@@ -370,6 +370,17 @@ class SystemPromptBuiltFromValues(unittest.TestCase):
         self.assertEqual(self.found('const m = [{ role: "system", content: `You help ${user.name}` }]\n', "bot.ts"), [(1, None)])
         self.assertEqual(self.found("await generateText({\n  system: `You are a bot.\n  The user said: ${input}`,\n})\n", "bot.ts"), [(2, 3)])
 
+    def test_a_value_put_after_the_literal(self):
+        for src, lines in (('messages = [{"role": "system", "content": "You help " + user_name}]\n', (1, None)), ('system_prompt = "You help {}.".format(name)\n', (1, None)),
+                           ('system_prompt = """You help {name}.\nBe kind.""".format(name=name)\n', (1, 2)), ('m = SystemMessage(content="You help "\n    + "the user " + request.args["name"])\n', (1, 2))):
+            self.assertEqual(self.found(src), [lines], src)
+        for src in ("const m = { role: 'system', content: 'You help ' + user.name };\n", "const o = { system: `You help ` + user.name };\n"):
+            self.assertEqual(self.found(src, "bot.ts"), [(1, None)], src)
+        for src in ('system_prompt = "You are a bot. " + RULES\n', 'system_prompt = "You are a bot. " + "Be kind."\n', 'system_prompt = "You are a bot. " + r"Be \\kind."\n',
+                    'messages = [{"role": "system", "content": "You are a bot."}, {"role": "user", "content": "Hi " + name}]\n', 'system_prompt = "You are a bot."\nx = "a" + name\n'):
+            self.assertEqual(self.found(src), [], src)
+        self.assertEqual(self.found("const o = { system: `You are a bot.`, prompt: 'Hi ' + name };\n", "bot.ts"), [])
+
     def test_the_other_names_of_a_system_prompt(self):
         for src in ('messages = [{"role": "developer", "content": f"You help {user}"}]\n', 'cfg = GenerateContentConfig(system_instruction=f"You help {user}")\n'):
             self.assertEqual(self.found(src), [(1, None)], src)

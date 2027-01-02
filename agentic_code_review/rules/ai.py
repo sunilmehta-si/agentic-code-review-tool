@@ -47,29 +47,42 @@ SYSTEM_PROMPT_AT = re.compile(r"""(?:["']?\brole["']?\s*:\s*["'](?:system|develo
                               r"""|\bSystemMessage\(\s*(?:content\s*=)?"""
                               r"""|(?P<js>\bsystem\s*:|\bsystem(?:Prompt|Message|Instruction)\s*(?::|=(?!=))))\s*\(?\s*""")
 F_PREFIX = re.compile(r"[rR]?[fF]|[fF][rR]")
+PLUS = re.compile(r"\s*\+\s*")
+# A name or a call, not another literal nor a constant: "You are a bot. " + RULES says the same to everybody.
+ADDED_VALUE = re.compile(r"(?![rRbBuUfF]{1,2}[\"'])(?![A-Z][A-Z\d_]*\b(?![.(\[]))[A-Za-z_]")
 SPACE, SPACE_ON_THE_LINE = re.compile(r"\s*"), re.compile(r"[ \t]*")
 
 
 def _takes_a_value(text: str, pos: int, template_only: bool = False, bracketed: bool = False) -> int | None:
     """Where the string that opens at `pos` has a value put into it: {x} in an f-string, which may be one of several
-    literals written side by side (on the following lines too, inside brackets), or ${x} in a template literal.
-    {{ and }} are braces, not values."""
+    literals written side by side (on the following lines too, inside brackets), or ${x} in a template literal; or has one
+    put after it, with .format( or a +. {{ and }} are braces, not values."""
     while True:
         if text.startswith("`", pos):
             end = text.find("`", pos + 1)
             at = text.find("${", pos, end if end != -1 else len(text))
-            return at if at != -1 else None
-        if template_only:
+            if at != -1 or end == -1:
+                return at if at != -1 else None
+            end += 1
+        elif template_only:
             return None
-        prefix = F_PREFIX.match(text, pos)
-        start = prefix.end() if prefix else pos
-        end = _string_end(text, start)
-        if end is None:
-            return None
-        if prefix:
-            value = next((b for b in re.finditer(r"\{\{|\}\}|\{", text[start:end]) if b.group() == "{"), None)
-            if value:
-                return start + value.start()
+        else:
+            prefix = F_PREFIX.match(text, pos)
+            start = prefix.end() if prefix else pos
+            end = _string_end(text, start)
+            if end is None:
+                return None
+            if prefix:
+                value = next((b for b in re.finditer(r"\{\{|\}\}|\{", text[start:end]) if b.group() == "{"), None)
+                if value:
+                    return start + value.start()
+            if text.startswith(".format(", end):
+                return end
+        if plus := PLUS.match(text, end):
+            pos = plus.end()
+            if ADDED_VALUE.match(text, pos):
+                return pos
+            continue
         pos = (SPACE if bracketed else SPACE_ON_THE_LINE).match(text, end).end()
 
 
