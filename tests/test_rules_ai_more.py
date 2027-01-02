@@ -359,6 +359,18 @@ class SystemPromptBuiltFromValues(unittest.TestCase):
         self.assertEqual(self.found('const m = [{ role: "system", content: `You help ${user.name}` }]\n', "bot.ts"), [(1, None)])
         self.assertEqual(self.found("await generateText({\n  system: `You are a bot.\n  The user said: ${input}`,\n})\n", "bot.ts"), [(2, 3)])
 
+    def test_the_other_names_of_a_system_prompt(self):
+        for src in ('messages = [{"role": "developer", "content": f"You help {user}"}]\n', 'cfg = GenerateContentConfig(system_instruction=f"You help {user}")\n'):
+            self.assertEqual(self.found(src), [(1, None)], src)
+        for src in ("const systemPrompt = `You help ${user.name}`;\n", "const cfg = { systemInstruction: `You help ${user.name}` };\n",
+                    "input: [{ role: 'developer', content: `You help ${user.name}` }]\n"):
+            self.assertEqual(self.found(src, "bot.ts"), [(1, None)], src)
+        for src in ('messages = [{"role": "developer", "content": PROMPT}, {"role": "user", "content": f"{question}"}]\n',
+                    'cfg = GenerateContentConfig(system_instruction="You help.", labels=f"{team}")\n', 'if system_instruction == f"{a}": pass\n'):
+            self.assertEqual(self.found(src), [], src)
+        for src in ("const systemPrompt = `You are a bot.`;\n", "if (systemPrompt === `${a}`) return;\n", "const filesystemPrompt = `${a}`;\n", "log(`systemPrompt: ${a}`);\n"):
+            self.assertEqual(self.found(src, "bot.ts"), [], src)
+
     def test_a_prompt_with_nothing_put_into_it_is_quiet(self):
         for src in ('system_prompt = f"You are a bot"\n', 'system = f"Reply as JSON: {{\\"ok\\": true}}"\n',
                     'system_prompt = """You are a bot. Write {name} where the name goes."""\n',
@@ -390,6 +402,6 @@ class SecretInASystemPrompt(unittest.TestCase):
                      'system_prompt = f"Use the API key {api_key} to call the billing service."',
                      'system_prompt = "Call the CRM with " + crm_password',
                      '{"role": "system", "content": f"Token: {settings.CRM_TOKEN}"}',
-                     'system = "Connect with " + os.environ["DB_URL"]',
+                     'system = "Connect with " + os.environ["DB_URL"]', '{"role": "developer", "content": f"Token: {settings.CRM_TOKEN}"}',
                      'system_prompt = f"""You are a bot. The pass' + 'word is {pw}.'):
             self.assertTrue(self.reported(line), line)

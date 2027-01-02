@@ -41,10 +41,11 @@ def prompt_injection(path, text, lines):
         yield f
 
 
-SYSTEM_PROMPT_AT = re.compile(r"""(?:["']?\brole["']?\s*:\s*["']system["']\s*,\s*["']?content["']?\s*:"""
-                              r"""|\bsystem(?:_prompt|_message)?\s*=(?!=)"""
+# OpenAI's reasoning models call the system message "developer", and Gemini calls the prompt system_instruction.
+SYSTEM_PROMPT_AT = re.compile(r"""(?:["']?\brole["']?\s*:\s*["'](?:system|developer)["']\s*,\s*["']?content["']?\s*:"""
+                              r"""|\bsystem(?:_prompt|_message|_instruction)?\s*=(?!=)"""
                               r"""|\bSystemMessage\(\s*(?:content\s*=)?"""
-                              r"""|(?P<js>\bsystem\s*:))\s*\(?\s*""")
+                              r"""|(?P<js>\bsystem\s*:|\bsystem(?:Prompt|Message|Instruction)\s*(?::|=(?!=))))\s*\(?\s*""")
 F_PREFIX = re.compile(r"[rR]?[fF]|[fF][rR]")
 SPACE, SPACE_ON_THE_LINE = re.compile(r"\s*"), re.compile(r"[ \t]*")
 
@@ -274,7 +275,7 @@ def system_prompt_secret(path, text, lines):
     """A credential is in the prompt when a value is put into it (an f-string field, a + or an environment read named
     like one) or when its text states one: "the admin password is ...", "api key: ...". A prompt that only talks about
     them ("never ask users for their password", "you are a secretary") holds none."""
-    start = re.compile(r"""["']role["']\s*:\s*["']system["']|\bsystem(_prompt|_message)?\s*=|SystemMessage\(""", re.I)
+    start = re.compile(r"""["']role["']\s*:\s*["'](?:system|developer)["']|\bsystem(_prompt|_message|_instruction)?\s*=|SystemMessage\(""", re.I)
     for f in line_matches(system_prompt_secret.info, path, lines, start):
         rest = lines[f.line - 1][start.search(lines[f.line - 1]).end():]
         # a triple-quoted prompt goes on below: what the line holds of it is its text
