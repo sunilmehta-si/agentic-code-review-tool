@@ -74,8 +74,11 @@ def sql_formatting(path, text, lines):
         f.end_line = last if last > line else None
         yield f
     for m in sql_go.finditer(text):
-        call = _bracketed(text, m.start(), "(")
         if m.group("literal") is not None and not _joined_in_go(text, m.end()):
+            continue
+        call = _bracketed(text, m.start(), "(")
+        # a web framework's c.Query("filter" + name) reads the address; Where and Raw take a piece of a statement
+        if m.group(1) not in ("Where", "Raw") and not _may_be_sql(_go_literals(call)):
             continue
         sprintf = _bracketed(text, m.end() - 1, "(") if m.group("literal") is None else ""
         if _only_marks(GO_STRING.sub("", sprintf).strip("(), \t\n").split(",") if sprintf else _put_in(text, m.end())):
@@ -144,6 +147,18 @@ def _literals(text: str, pos: int) -> str:
 
 GO_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"|`[^`]*`')
 PLUS = re.compile(r"\s*\+\s*")
+GO_VERB = re.compile(r"%[-+# 0]{0,5}(?:\[\d+\])?[a-zA-Z]")
+
+
+def _go_literals(call: str) -> str:
+    """The words of the string literals that open near the start of a Go call, one literal to a line, with a NUL for each
+    value that Sprintf puts in."""
+    out, pos = [], 0
+    while quote := re.compile("[\"`]").search(call, pos, 1000):
+        literal = GO_STRING.match(call, quote.start())
+        out.append(literal.group()[1:-1].replace("\\n", "\n") if literal else "")
+        pos = (literal or quote).end()
+    return GO_VERB.sub("\0", "\n".join(out))
 
 
 def _joined_in_go(text: str, pos: int) -> bool:

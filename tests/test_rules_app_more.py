@@ -71,6 +71,16 @@ class GoContextArguments(unittest.TestCase):
         for body in ('db.Exec("DROP TABLE " + name)', 'db.Query("SELECT a " +\n\t"FROM t WHERE id = " + id)', "db.Query(`SELECT a FROM t WHERE id = ` + id)"):
             self.assertEqual(self.found(body), [("ACR-APP-001", 4)], body)
 
+    def test_a_query_of_the_address_or_a_command_is_not_sql(self):
+        for body in ('v := c.Query("page" + suffix)', 'v := c.Query(fmt.Sprintf("filter[%s]", name))', 'v := c.Query(\n\t"sort_" +\n\t\tfield)',
+                     'out, err := pod.Exec(ctx, fmt.Sprintf("cat /proc/%d/status", pid))'):
+            self.assertEqual(self.found(body), [], body)
+
+    def test_a_statement_of_any_kind_or_a_piece_of_one(self):
+        for body in ('db.Exec(fmt.Sprintf("VACUUM %s", t))', 'db.Query(fmt.Sprintf("%s %s", base, where))', 'db.Query("\\n  WITH a AS (" + q + ") TABLE a")',
+                     'db.Where("name = \'" + name + "\'")', 'db.Raw(fmt.Sprintf("lower(%s)", column))', "db.Exec(`\n\tDROP TABLE ` + name)"):
+            self.assertEqual(self.found(body), [("ACR-APP-001", 4)], body)
+
     def test_a_shell_after_any_context(self):
         for ctx in ("ctx", "context.Background()", "r.Context()", "s.ctx"):
             self.assertEqual(self.found(f'exec.CommandContext({ctx}, "bash", "-c", script)'), [("ACR-APP-002", 4)], ctx)
