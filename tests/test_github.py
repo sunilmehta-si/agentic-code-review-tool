@@ -47,6 +47,14 @@ class GitHubReviewTests(unittest.TestCase):
         self.assertTrue(sent[0][1].endswith("/repos/o/r/pulls/7/comments?per_page=100&page=1"))
         self.assertTrue(sent[1][1].endswith("/repos/o/r/pulls/7/reviews"))
 
+    def test_another_pull_request_than_the_events_does_not_get_the_events_commit(self):
+        for pr, sha in ((7, "abc123"), (None, "abc123"), (8, None)):
+            sent = []
+            post_review(self.result, Severity.HIGH, pr=pr, request=lambda m, u, t, b: sent.append((u, b)) or ([] if m == "GET" else {}))
+            url, body = sent[-1]
+            self.assertTrue(url.endswith(f"/pulls/{pr or 7}/reviews"))
+            self.assertEqual(body.get("commit_id"), sha, pr)
+
     def test_falls_back_to_summary_when_github_rejects_positions(self):
         attempts = []
 

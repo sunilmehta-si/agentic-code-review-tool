@@ -33,7 +33,8 @@ class GitHubError(RuntimeError):
 
 
 def pr_context(repo: str | None = None, pr: int | None = None) -> tuple[str, int, str | None]:
-    """Repository, PR number and head SHA from arguments or the Actions event payload."""
+    """Repository, PR number and head SHA from arguments or the Actions event payload. The SHA is the one of the event's
+    pull request, so for another one it is None, and GitHub takes that one's latest commit."""
     event: dict = {}
     path = os.environ.get("GITHUB_EVENT_PATH")
     if path and os.path.exists(path):
@@ -44,7 +45,7 @@ def pr_context(repo: str | None = None, pr: int | None = None) -> tuple[str, int
     number = pr or pull.get("number")
     if not repo or not number:
         raise GitHubError("Not a pull request context: pass --pr and set GITHUB_REPOSITORY, or run on a pull_request event.")
-    return repo, int(number), (pull.get("head") or {}).get("sha")
+    return repo, int(number), (pull.get("head") or {}).get("sha") if int(number) == pull.get("number") else None
 
 
 def _retry_after(exc: urllib.error.HTTPError, text: str, attempt: int) -> float | None:
