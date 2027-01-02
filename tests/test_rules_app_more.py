@@ -411,6 +411,22 @@ class JavaScriptTests(unittest.TestCase):
             self.assertEqual(ids(path, self.SRC, kinds(path, self.SRC)), self.FOUND, path)
 
 
+class FlaskSettings(unittest.TestCase):
+    """Flask's own way to set one is app.config["NAME"] = value; a class or a dict of settings is the other."""
+
+    def test_a_check_turned_off_in_app_config(self):
+        for name, rule_id in (("WTF_CSRF_ENABLED", "ACR-APP-018"), ("WTF_CSRF_CHECK_DEFAULT", "ACR-APP-018"),
+                              ("SESSION_COOKIE_SECURE", "ACR-APP-015"), ("SESSION_COOKIE_HTTPONLY", "ACR-APP-015")):
+            for line in (f'app.config["{name}"] = False', f"app.config['{name}'] = False", f'SETTINGS = {{"{name}": False}}', f"app.config.update({name}=False)", f"    {name} = False"):
+                self.assertEqual(ids("app.py", line + "\n", {"app", "lang:python"}), [rule_id], line)
+                self.assertEqual(ids("app.py", line.replace("False", "True") + "\n", {"app", "lang:python"}), [], line)
+            self.assertEqual(ids("app.py", f'if app.config["{name}"] == False:\n    warn()\n', {"app", "lang:python"}), [], name)
+
+    def test_a_test_client_posts_without_a_token(self):
+        for path in ("tests/conftest.py", "app/test_forms.py"):
+            self.assertEqual(ids(path, 'app.config["WTF_CSRF_ENABLED"] = False\n', {"app", "lang:python"}), [], path)
+
+
 class CookieFlags(unittest.TestCase):
     def found(self, src):
         return [(f.line, f.end_line) for f in run_rules("app.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-015"]

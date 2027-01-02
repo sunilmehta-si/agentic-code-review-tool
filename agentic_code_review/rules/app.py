@@ -463,6 +463,10 @@ def tls_off(path, text, lines):
 NEGATED = re.compile(r"(?i)skip|disable|insecure|bypass|without|(?:^|_)(?:no|not|dont)_")
 
 
+# A setting given its value: DEBUG = True in a module or a class, app.config["DEBUG"] = True, or "DEBUG": True in a dict.
+SET = r"(?:[\"']\])?[\"']?\s*[=:]\s*"
+
+
 @rule("ACR-APP-006", "Debug mode enabled in application code", Severity.MEDIUM, "app-security", PY,
       fix="Drive debug from configuration that is off by default; never ship debug=True.")
 def debug_on(path, text, lines):
@@ -650,7 +654,7 @@ def weak_tls(path, text, lines):
 def insecure_cookie(path, text, lines):
     """Go: an http.Cookie literal whose Name says session, auth, token, sid or jwt and which does not set both Secure
     and HttpOnly to true (Go's zero values are false, so leaving them out is leaving them off). Tests are skipped."""
-    pat = re.compile(r"\b(SESSION|CSRF)_COOKIE_(SECURE|HTTPONLY)\s*=\s*False\b|\bhttpOnly\s*:\s*false\b")
+    pat = re.compile(r"\b(SESSION|CSRF)_COOKIE_(SECURE|HTTPONLY)" + SET + r"False\b|\bhttpOnly\s*:\s*false\b")
     yield from line_matches(insecure_cookie.info, path, lines, pat)
     if path.endswith((".py", ".pyi")):
         yield from _calls_with(insecure_cookie.info, path, text, lines, r"\bset_cookie\(", r"\b(secure|httponly)\s*=\s*False\b")
@@ -696,8 +700,11 @@ def django_allowed_hosts(path, text, lines):
           "with a token header (not a cookie), and say so in a comment.",
       references=["https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html"])
 def csrf_off(path, text, lines):
+    """A test client posts forms without a token, so a test turns the check off for itself."""
+    if _is_test(path):
+        return
     # a class-based view takes the decorator through method_decorator, alone or in a list
-    pat = re.compile(r"^\s*@csrf_exempt\b|^\s*@method_decorator\(\s*[\[(]?[^)\]]*\bcsrf_exempt\b|\bWTF_CSRF_ENABLED\s*[=:]\s*False\b|\bWTF_CSRF_CHECK_DEFAULT\s*[=:]\s*False\b")
+    pat = re.compile(r"^\s*@csrf_exempt\b|^\s*@method_decorator\(\s*[\[(]?[^)\]]*\bcsrf_exempt\b|\bWTF_CSRF_(?:ENABLED|CHECK_DEFAULT)" + SET + r"False\b")
     yield from line_matches(csrf_off.info, path, lines, pat)
 
 
