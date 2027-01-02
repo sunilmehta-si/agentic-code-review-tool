@@ -399,6 +399,16 @@ class CopyFromAnImage(unittest.TestCase):
         self.assertEqual(self.found("FROM debian:13\nRUN cat > Dockerfile.out <<EOF\nCOPY --from=busybox /bin/sh /s\nEOF\n"), [])
 
 
+    def test_an_image_mounted_into_a_run(self):
+        for text, line in (("RUN --mount=from=uv,source=/uv,target=/bin/uv uv sync", 2), ("RUN --mount=type=bind,from=ghcr.io/astral-sh/uv:latest,source=/uv,target=/bin/uv uv sync", 2),
+                           ("RUN --mount=type=cache,target=/root/.cache \\\n    --mount=source=/uv,target=/bin/uv,from=ghcr.io/astral-sh/uv \\\n    uv sync", 3)):
+            self.assertEqual(self.found(f"FROM debian:13\n{text}\n"), [line], text)
+        for text in ("RUN --mount=from=ghcr.io/astral-sh/uv:0.13.5,source=/uv,target=/bin/uv uv sync", "RUN --mount=type=bind,from=build,source=/app,target=/app make",
+                     "RUN --mount=type=bind,from=0,source=/app,target=/app make", "RUN --mount=type=secret,id=from uv sync", "RUN tool --mount=from=uv",
+                     "RUN --mount=from=${UV},source=/uv,target=/bin/uv uv sync"):
+            self.assertEqual(self.found(f"FROM golang:1.27 AS build\nFROM debian:13\n{text}\n"), [], text)
+
+
 class NonrootBaseImage(unittest.TestCase):
     def test_the_rule_runs_on_a_distroless_nonroot_image(self):
         for ref in ("gcr.io/distroless/static:nonroot", "gcr.io/distroless/cc-debian12:debug-nonroot"):

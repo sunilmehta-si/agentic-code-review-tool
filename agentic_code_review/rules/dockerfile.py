@@ -363,16 +363,21 @@ def copy_from_pin(path, text, lines):
     instructions = list(_instructions(lines))
     stages = {m.group(1).lower() for *_, text in instructions if (m := re.match(r"FROM\s+(?:--\S+\s+)*\S+\s+AS\s+(\S+)", text, re.I))}
     for start, end, text in instructions:
-        m = re.match(r"(?:ONBUILD\s+)?COPY\s+(?:--(?!from=)\S+\s+)*--from=(\S+)", text, re.I)
-        if not m:
-            continue
-        i = next((i for i in range(start, end + 1) if "--from=" in lines[i - 1].lower()), start)
-        ref = m.group(1).strip("\"'")
-        if ref.lower() in stages or ref.isdigit() or "@sha256:" in ref or "$" in ref:
-            continue
-        name = ref.rsplit("/", 1)[-1]
-        if ":" not in name or name.endswith(":latest"):
-            yield make(info, path, i, f"'{ref}' can change between builds.")
+        m = re.match(r"(?:ONBUILD\s+)?COPY\s+(?:--(?!from=)\S+\s+)*--from=(?P<ref>\S+)", text, re.I)
+        for ref in [m.group("ref").strip("\"'")] if m else _mounted_from(text):
+            if ref.lower() in stages or ref.isdigit() or "@sha256:" in ref or "$" in ref:
+                continue
+            i = next((i for i in range(start, end + 1) if re.search(r"\bfrom=[\"']?" + re.escape(ref), lines[i - 1], re.I)), start)
+            name = ref.rsplit("/", 1)[-1]
+            if ":" not in name or name.endswith(":latest"):
+                yield make(info, path, i, f"'{ref}' can change between builds.")
+
+
+def _mounted_from(text: str) -> list[str]:
+    """What the mounts of a RUN take files from: RUN --mount=from=ghcr.io/astral-sh/uv,source=/uv,target=/bin/uv uv sync."""
+    flags = re.match(r"(?:ONBUILD\s+)?RUN((?:\s+--\S+)+)", text, re.I)
+    mounts = re.findall(r"--mount=(\S+)", flags.group(1), re.I) if flags else []
+    return [option[5:] for mount in mounts for option in mount.strip("\"'").split(",") if option.lower().startswith("from=")]
 
 
 # pip and npm options whose value is the next word (pip install --help, npm help install).
