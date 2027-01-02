@@ -76,6 +76,30 @@ class NoAiTests(unittest.TestCase):
             self.assertEqual("AI review skipped" in err.getvalue(), asked, (env, flags))
 
 
+class PreCommitHookTests(unittest.TestCase):
+    def test_the_hook_asks_no_model_and_keeps_the_gate_of_the_repositorys_config(self):
+        import io
+        import os
+        import shlex
+        import subprocess
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+
+        import yaml
+
+        from agentic_code_review.cli import main
+        hook = yaml.safe_load((Path(__file__).resolve().parents[1] / ".pre-commit-hooks.yaml").read_text())[0]
+        args = shlex.split(hook["entry"])[1:]
+        for config, code in (("ai: openai\n", 1), ("ai: openai\nfail_on: critical\n", 0), ("fail_on: low\n", 1)):
+            root = git_repo({"a.py": "x = 1\n", ".acr.yml": config})
+            (root / "a.py").write_text("os.system(cmd)\n")                                    # high
+            subprocess.run(["git", "-C", str(root), "add", "a.py"], check=True)
+            with mock.patch.dict(os.environ, {"ACR_AI": "", "ACR_MODEL": ""}), redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main([*args, "--root", str(root)]), code, config)
+            self.assertIn("ACR-APP-002", out.getvalue())
+            self.assertNotIn("AI review", out.getvalue() + err.getvalue(), config)
+
+
 class InitCommandTests(unittest.TestCase):
     def test_init_writes_a_valid_starter_and_refuses_to_overwrite(self):
         import io
