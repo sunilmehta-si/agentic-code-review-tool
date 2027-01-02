@@ -3,7 +3,8 @@
   name: agentic-code-review-tool
   description: Review staged lines for security issues in app, infrastructure and AI/agent code.
   # --staged reviews the index, so unstaged edits neither block nor slip into the commit review.
-  entry: acr review --staged --no-scanners --fail-on high
+  # --ai none: an `ai:` in .acr.yml is for CI, and would send every commit to a model. The gate is that file's, else high.
+  entry: acr review --staged --no-scanners --ai none
   language: python
   pass_filenames: false
   always_run: true

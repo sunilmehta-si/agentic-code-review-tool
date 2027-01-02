@@ -71,11 +71,24 @@ class GoContextArguments(unittest.TestCase):
         for body in ('db.Exec("DROP TABLE " + name)', 'db.Query("SELECT a " +\n\t"FROM t WHERE id = " + id)', "db.Query(`SELECT a FROM t WHERE id = ` + id)"):
             self.assertEqual(self.found(body), [("ACR-APP-001", 4)], body)
 
+    def test_a_query_of_the_address_or_a_command_is_not_sql(self):
+        for body in ('v := c.Query("page" + suffix)', 'v := c.Query(fmt.Sprintf("filter[%s]", name))', 'v := c.Query(\n\t"sort_" +\n\t\tfield)',
+                     'out, err := pod.Exec(ctx, fmt.Sprintf("cat /proc/%d/status", pid))'):
+            self.assertEqual(self.found(body), [], body)
+
+    def test_a_statement_of_any_kind_or_a_piece_of_one(self):
+        for body in ('db.Exec(fmt.Sprintf("VACUUM %s", t))', 'db.Query(fmt.Sprintf("%s %s", base, where))', 'db.Query("\\n  WITH a AS (" + q + ") TABLE a")',
+                     'db.Where("name = \'" + name + "\'")', 'db.Raw(fmt.Sprintf("lower(%s)", column))', "db.Exec(`\n\tDROP TABLE ` + name)"):
+            self.assertEqual(self.found(body), [("ACR-APP-001", 4)], body)
+
     def test_a_shell_after_any_context(self):
         for ctx in ("ctx", "context.Background()", "r.Context()", "s.ctx"):
             self.assertEqual(self.found(f'exec.CommandContext({ctx}, "bash", "-c", script)'), [("ACR-APP-002", 4)], ctx)
             self.assertEqual(self.found(f'exec.CommandContext({ctx}, "bash", "-c", "ls /tmp")'), [], ctx)
             self.assertEqual(self.found(f'exec.CommandContext({ctx}, name, "-c", script)'), [], ctx)
+        for shell in ('"bash", "-lc"', '"/usr/bin/bash", "-c"', '"/bin/sh", "-euc"'):
+            self.assertEqual(self.found(f"exec.Command({shell}, script)"), [("ACR-APP-002", 4)], shell)
+        self.assertEqual(self.found('exec.Command("bash", "-l", script)'), [])
         self.assertEqual(self.found('exec.Command(\n\t"sh", "-c",\n\tfmt.Sprintf("rm -rf %s", dir))'), [("ACR-APP-002", 4)])
 
 
@@ -105,6 +118,15 @@ class JavaScriptExecOverLines(unittest.TestCase):
         self.assertEqual(self.found("child_process.exec(\n  'git clone ' + url,\n  done,\n);\n"), [(1, 2)])
         self.assertEqual(self.found("exec(`\n  cd ${dir}\n  make\n`);\n"), [(1, 2)])
         self.assertEqual(self.found("exec(`ls ${dir}`);\n"), [(1, None)])
+
+    def test_the_promise_form_of_exec(self):
+        for made in ("const execAsync = promisify(exec);\n", "const execAsync = util.promisify(child_process.exec);\n", "export const execAsync =\n  promisify(exec);\n"):
+            at = made.count("\n") + 1
+            self.assertEqual(self.found(made + "await execAsync(`git log ${ref}`);\n"), [(at, None)], made)
+            self.assertEqual(self.found(made + "const { stdout } = await execAsync(\n  'git log ' + ref);\n"), [(at, at + 1)], made)
+            self.assertEqual(self.found(made + "await execAsync('git log');\nawait repo.execAsync(`git log ${ref}`);\n"), [], made)
+        for made in ("const execAsync = promisify(execFile);\n", "const execAsync = promisify(pipeline);\n", ""):
+            self.assertEqual(self.found(made + "await execAsync(`git log ${ref}`);\n"), [], made)
 
     def test_a_command_with_no_value_in_it(self):
         for src in ("execSync(\n  `git status`,\n  { cwd: `${root}/x` },\n);\n", "execSync(\n  'make',\n  { env: a + b },\n);\n",
@@ -181,6 +203,20 @@ class SqlInAStringWithQuotes(unittest.TestCase):
                           ("a.go", 'package a\n\nfunc f() { q.Query(ctx, fmt.Sprintf("rate(%s[%s])", m, w), end) }\n')):
             self.assertNotIn("ACR-APP-001", ids(name, src, kinds(name, src)), src)
 
+    def test_promqls_offset_and_influxs_flux_are_not_sql(self):
+        for name, src in (("a.py", 'prom.query(f"{metric} offset 5m")\n'), ("a.py", 'prom.query(f"up offset {window}")\n'),
+                          ("a.py", 'prom.query(f"node_memory_free_bytes{{{labels}}} offset {n}h")\n'), ("a.js", "prom.query(`${metric} offset 1d`)\n"),
+                          ("a.go", 'package a\n\nfunc f() { q.Query(ctx, fmt.Sprintf("%s offset 5m", m), end) }\n'),
+                          ("a.py", "api.query(f'from(bucket:\"{b}\") |> range(start: -1h)', org=org)\n"),
+                          ("a.py", 'api.query(f"""\nimport "strings"\nfrom(bucket: "{b}")\n  |> range(start: {start})\n""")\n'),
+                          ("a.js", "for await (const row of api.query(`from(bucket: \"${b}\") |> last()`)) {}\n")):
+            self.assertNotIn("ACR-APP-001", ids(name, src, kinds(name, src)), src)
+
+    def test_sqls_own_offset_is_reported(self):
+        for src in ('db.query(f"{base} limit {n} offset {m}")\n', 'db.query(f"{base} OFFSET {m}")\n', 'db.query(f"SELECT a FROM t OFFSET {m}")\n',
+                    'db.query(f"{base} offset 20 rows fetch next {n} rows only")\n', 'db.query(f"SELECT a FROM (bucket) WHERE b = {b}")\n'):
+            self.assertIn("ACR-APP-001", ids("a.py", src, kinds("a.py", src)), src)
+
     def test_sql_that_looks_a_little_like_promql_is_reported(self):
         for name, src in (("a.py", 'db.query(f"SELECT sum(x) FROM t WHERE id={x}")\n'),
                           ("a.py", 'db.query(f"{base} group by ({col})")\n'),
@@ -247,6 +283,14 @@ class SqlInAStringWithQuotes(unittest.TestCase):
                     "await db.query(\n  // `SELECT ${x}`\n  sql, [id])\n", "client.query(`\n  up{job=\"${job}\"}\n`)\n"):
             self.assertEqual(self.found("store.js", src), [], src)
 
+    def test_prismas_unsafe_calls(self):
+        for src, at in (("await prisma.$queryRawUnsafe(`SELECT * FROM users WHERE id = ${id}`)\n", (1, None)),
+                        ("await tx.$executeRawUnsafe('DELETE FROM users WHERE id = ' + id)\n", (1, None)),
+                        ("await prisma.$queryRawUnsafe<User[]>(\n  `SELECT * FROM users WHERE id = ${id}`)\n", (1, 2))):
+            self.assertEqual(self.found("store.js", src), [at], src)
+        for src in ("await prisma.$queryRaw`SELECT * FROM users WHERE id = ${id}`\n", "await prisma.$queryRawUnsafe('SELECT * FROM users WHERE id = $1', id)\n"):
+            self.assertEqual(self.found("store.js", src), [], src)
+
     def test_a_percent_or_a_quote_inside_the_statement_is_not_formatting(self):
         for src in ("""cur.execute("SELECT * FROM users WHERE name LIKE '%admin%'")\n""",
                     """cur.execute("SELECT * FROM t WHERE created > '2026-01-01' AND name = %s", (name,))\n""",
@@ -271,6 +315,14 @@ class ShellCallHoweverItIsWritten(unittest.TestCase):
         self.assertEqual(self.found("from subprocess import Popen, run as launch\nPopen(cmd, shell=True)\nlaunch(cmd, shell=True)\n"),
                          [(2, None), (3, None)])
         self.assertEqual(self.found('from os import system\nsystem("rm -rf " + path)\n'), [(2, None)])
+
+    def test_the_calls_that_always_start_a_shell(self):
+        for src in ('import subprocess as sp\nout = sp.getoutput(f"git log {ref}")\n', 'from subprocess import getstatusoutput\ncode, out = getstatusoutput("git log " + ref)\n',
+                    'import asyncio\np = await asyncio.create_subprocess_shell(f"git log {ref}", stdout=PIPE)\n',
+                    'from asyncio import create_subprocess_shell\np = await create_subprocess_shell(cmd)\n'):
+            self.assertEqual(self.found(src), [(2, None)], src)
+        for src in ('import asyncio\np = await asyncio.create_subprocess_exec("git", "log", ref)\n', "out = device.getoutput(port)\n"):
+            self.assertEqual(self.found(src), [], src)
 
     def test_other_calls_and_mentions_are_quiet(self):
         for src in ('import subprocess\nsubprocess.run(\n    ["ls", "-l"],\n    check=True,\n)\n',
@@ -311,6 +363,19 @@ class HashDeclaredNotForSecurity(unittest.TestCase):
             self.assertEqual(self.found(src), [], src)
 
 
+class NodeHash(unittest.TestCase):
+    def test_the_name_in_any_case(self):
+        for name, weak in (("'md5'", True), ('"MD5"', True), ("'SHA1'", True), ("`sha1`", True), ("'sha256'", False), ("'SHA1-256'", False), ("algorithm", False)):
+            self.assertEqual("ACR-APP-007" in ids("sum.js", f"const sum = crypto.createHash({name}).update(body);\n", {"app", "lang:javascript"}), weak, name)
+
+
+class GoMinimumVersion(unittest.TestCase):
+    def test_a_version_set_on_a_config_that_exists(self):
+        for line, old in (("cfg.MinVersion = tls.VersionTLS10", True), ("srv.TLSConfig.MinVersion=tls.VersionTLS11", True), ("cfg.MinVersion = tls.VersionTLS12", False),
+                          ("if cfg.MinVersion == tls.VersionTLS10 {", False), ("cfg.MaxVersion = tls.VersionTLS10", False)):
+            self.assertEqual("ACR-APP-014" in ids("srv.go", f"package x\n\nfunc f() {{\n\t{line}\n}}\n", {"app", "lang:go"}), old, line)
+
+
 class BracketsInsideStrings(unittest.TestCase):
     def found(self, src, rule_id, path="job.py", kind="lang:python"):
         return [f.line for f in run_rules(path, src, {"app", kind}) if f.rule_id == rule_id]
@@ -336,11 +401,50 @@ class DebugMode(unittest.TestCase):
         self.assertEqual(self.found('app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)\n'), [(1, None)])
         self.assertEqual(self.found("app.run(\n    port=5000,\n    debug=True,\n)\n"), [(1, 4)])
 
+    def test_debug_set_on_the_application(self):
+        for line in ("app.debug = True", 'app.config["DEBUG"] = True', "    self.app.config['DEBUG'] = True", "application.debug = True"):
+            self.assertEqual(self.found(line + "\n"), [(1, None)], line)
+            self.assertEqual(ids("tests/test_views.py", line + "\n", {"app", "lang:python"}), [], line)
+        for line in ("app.debug = settings.debug", "app.debug == True", 'app.config["DEBUG"] = False', "app.config['DEBUG_TB'] = True", "log.debug = True"):
+            self.assertEqual(self.found(line + "\n"), [], line)
+
     def test_other_calls_and_mentions_are_quiet(self):
         for src in ("app.run(\n    port=5000,\n    # debug=True,\n)\n", "app.run(port=port(debug=True))\n",
                     "asyncio.run(main(), debug=True)\n", 'app.run(title="debug=True")\n',
                     'def serve():\n    """Never app.run(debug=True) in production."""\n', "app.run(debug=False)\n"):
             self.assertEqual(self.found(src), [], src)
+
+
+class JavaScriptTests(unittest.TestCase):
+    """A test beside the code it tests, the usual place in a JavaScript project, is known by its name."""
+    SRC = ('import OpenAI from "openai";\nconst agent = new https.Agent({ rejectUnauthorized: false });\n'
+           "await db.query(`INSERT INTO users VALUES ('${name}')`);\nconst ai = new OpenAI({ dangerouslyAllowBrowser: true });\n"
+           'await ai.responses.create({ model, input: "hi" });\n')
+    FOUND = ["ACR-AI-005", "ACR-AI-006", "ACR-APP-001", "ACR-APP-005"]
+
+    def test_a_test_by_its_name_or_its_directory(self):
+        for path in ("src/db.test.ts", "src/db.spec.ts", "app/Login.test.tsx", "lib/db.spec.mjs", "src/__tests__/db.ts"):
+            self.assertEqual(ids(path, self.SRC, kinds(path, self.SRC)), [], path)
+
+    def test_a_file_that_only_sounds_like_one(self):
+        for path in ("src/db.ts", "src/latest.ts", "src/test.config.ts", "src/spec.ts", "src/contest.test/db.ts"):
+            self.assertEqual(ids(path, self.SRC, kinds(path, self.SRC)), self.FOUND, path)
+
+
+class FlaskSettings(unittest.TestCase):
+    """Flask's own way to set one is app.config["NAME"] = value; a class or a dict of settings is the other."""
+
+    def test_a_check_turned_off_in_app_config(self):
+        for name, rule_id in (("WTF_CSRF_ENABLED", "ACR-APP-018"), ("WTF_CSRF_CHECK_DEFAULT", "ACR-APP-018"),
+                              ("SESSION_COOKIE_SECURE", "ACR-APP-015"), ("SESSION_COOKIE_HTTPONLY", "ACR-APP-015")):
+            for line in (f'app.config["{name}"] = False', f"app.config['{name}'] = False", f'SETTINGS = {{"{name}": False}}', f"app.config.update({name}=False)", f"    {name} = False"):
+                self.assertEqual(ids("app.py", line + "\n", {"app", "lang:python"}), [rule_id], line)
+                self.assertEqual(ids("app.py", line.replace("False", "True") + "\n", {"app", "lang:python"}), [], line)
+            self.assertEqual(ids("app.py", f'if app.config["{name}"] == False:\n    warn()\n', {"app", "lang:python"}), [], name)
+
+    def test_a_test_client_posts_without_a_token(self):
+        for path in ("tests/conftest.py", "app/test_forms.py"):
+            self.assertEqual(ids(path, 'app.config["WTF_CSRF_ENABLED"] = False\n', {"app", "lang:python"}), [], path)
 
 
 class CookieFlags(unittest.TestCase):
@@ -386,6 +490,18 @@ class TlsVerification(unittest.TestCase):
         for src in ("configuration.verify_ssl = True\n", "no_verify_ssl = False\n", "verify_signature = False\n"):
             self.assertEqual(self.found(src), [], src)
 
+    def test_aiohttps_connector(self):
+        for src in ("conn = aiohttp.TCPConnector(ssl=False)\n", "s = ClientSession(connector=TCPConnector(limit=10, ssl = False))\n"):
+            self.assertEqual(self.found(src), [1], src)
+        for src in ("conn = aiohttp.TCPConnector(ssl=ctx)\n", "pool = asyncpg.create_pool(dsn, ssl=False)\n", "a = TCPConnector(limit=5); connect(ssl=False)\n"):
+            self.assertEqual(self.found(src), [], src)
+
+    def test_nodes_switch_however_it_is_set(self):
+        for line, off in (("process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';", True), ('process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0";', True),
+                          ("spawn(cmd, { env: { NODE_TLS_REJECT_UNAUTHORIZED: '0' } });", True), ('process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "1";', False),
+                          ("if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') warn();", False)):
+            self.assertEqual("ACR-APP-005" in ids("client.ts", line + "\n", {"app", "lang:typescript"}), off, line)
+
     def test_the_standard_librarys_way_to_check_no_certificate(self):
         for src in ("ctx.verify_mode = ssl.CERT_NONE\n", 'urllib3.PoolManager(cert_reqs="CERT_NONE")\n', "ssl.wrap_socket(s, cert_reqs=ssl.CERT_NONE)\n",
                     "ctx.verify_mode = CERT_NONE\n"):
@@ -404,6 +520,57 @@ class CorsWildcard(unittest.TestCase):
         self.assertNotIn("ACR-APP-009", ids("server.js", "app.use(cors({ origin: '*' }));\n", {"app", "lang:javascript"}))
 
 
+    def test_the_two_headers_in_each_language_and_form(self):
+        call = "res.setHeader('Access-Control-Allow-Origin', '{}');\nres.setHeader('Access-Control-Allow-Credentials', {});\n"
+        entry = 'headers: {{\n  "Access-Control-Allow-Origin": "{}",\n  "Access-Control-Allow-Credentials": {},\n}}\n'
+        item = 'r.headers["Access-Control-Allow-Origin"] = "{}"\nr.headers["Access-Control-Allow-Credentials"] = {}\n'
+        for name, lang, src in (("a.js", "javascript", call), ("a.ts", "typescript", entry), ("a.py", "python", item)):
+            for origin, allowed, loose in (("*", '"true"', True), ("*", '"false"', False), ("https://app.example.com", '"true"', False)):
+                self.assertEqual("ACR-APP-009" in ids(name, src.format(origin, allowed), {"app", f"lang:{lang}"}), loose, src)
+        self.assertIn("ACR-APP-009", ids("a.ts", entry.format("*", "true"), {"app", "lang:typescript"}))
+
+    def test_flask_cors_lets_every_origin_in_by_default(self):
+        found = lambda src: [(f.line, f.end_line) for f in run_rules("app.py", src, {"app", "lang:python"}) if f.rule_id == "ACR-APP-009"]  # noqa: E731
+        self.assertEqual(found("CORS(app, supports_credentials=True)\n"), [(1, None)])
+        self.assertEqual(found("CORS(\n    app,\n    supports_credentials=True,\n)\n"), [(1, 4)])
+        for src in ("CORS(app)\n", 'CORS(app, origins=["https://app.example.com"], supports_credentials=True)\n', "CORS(app, origins=ORIGINS, supports_credentials=True)\n",
+                    'CORS(app, resources={r"/api/*": {"origins": ORIGINS}}, supports_credentials=True)\n', "CORS(app, supports_credentials=True, **options)\n",
+                    'app.config["CORS_ORIGINS"] = ORIGINS\nCORS(app, supports_credentials=True)\n'):
+            self.assertEqual(found(src), [], src)
+
+    def test_a_server_that_a_test_starts(self):
+        for name, lang, src in (("proxy_test.go", "go", 'w.Header().Set("Access-Control-Allow-Origin", "*")\nw.Header().Set("Access-Control-Allow-Credentials", "true")\n'),
+                                ("test/proxy.test.ts", "typescript", "await upstream({ 'Access-Control-Allow-Credentials': 'true', 'Access-Control-Allow-Origin': '*' });\n")):
+            self.assertNotIn("ACR-APP-009", ids(name, src, {"app", f"lang:{lang}"}), name)
+            self.assertIn("ACR-APP-009", ids("proxy" + name[name.rindex("."):], src, {"app", f"lang:{lang}"}), name)
+
+    def test_a_list_of_origins_with_a_name(self):
+        # as FastAPI's own documentation writes it
+        use = "\napp.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True)\n"
+        for listed, lines in (('origins = ["*"]', [1]), ('ALLOWED_ORIGINS: list[str] = ["*"]', [1]), ('origins = ["https://app.example.com"]', []), ('methods = ["*"]', [])):
+            found = [f.line for f in run_rules("main.py", listed + use, {"app", "lang:python"}) if f.rule_id == "ACR-APP-009"]
+            self.assertEqual(found, lines, listed)
+        self.assertNotIn("ACR-APP-009", ids("main.py", 'origins = ["*"]' + use.replace("True", "False"), {"app", "lang:python"}))
+
+
+class NamesTheRequestGoesBy(unittest.TestCase):
+    """A Django class-based view has the request as self.request, and Express's query is often read with brackets."""
+
+    def test_the_request_of_a_class_based_view(self):
+        for line, rule_id in (('return redirect(self.request.GET.get("next"))', "ACR-APP-012"), ('return FileResponse(open(self.request.GET["file"], "rb"))', "ACR-APP-013"),
+                              ('open(f"/srv/{self.request.GET[\'name\']}")', "ACR-APP-013"), ('re.compile(self.request.GET["q"])', "ACR-APP-016")):
+            self.assertEqual(ids("views.py", line + "\n", {"app", "lang:python"}), [rule_id], line)
+        for line in ('redirect(self.request.build_absolute_uri("/"))', 'redirect(self.get_success_url())', 'redirect(other.request.GET["next"])'):
+            self.assertEqual(ids("views.py", line + "\n", {"app", "lang:python"}), [], line)
+
+    def test_a_field_in_brackets(self):
+        for line, rule_id in (('res.redirect(req.query["next"]);', "ACR-APP-012"), ("res.redirect(302, req.body['url']);", "ACR-APP-012"),
+                              ('res.sendFile(path.join(root, req.params["file"]));', "ACR-APP-013"), ("new RegExp(req.query['q'], 'i');", "ACR-APP-016")):
+            self.assertEqual(ids("r.ts", line + "\n", {"app", "lang:typescript"}), [rule_id], line)
+        for line in ('res.redirect(ROUTES[req.query["next"]]);', "res.sendFile(names[req.params['file']]);"):
+            self.assertEqual(ids("r.ts", line + "\n", {"app", "lang:typescript"}), [], line)
+
+
 class PathsJoinedFromTheRequest(unittest.TestCase):
     def found(self, src, path="v.py", lang="python"):
         return "ACR-APP-013" in ids(path, src + "\n", {"app", f"lang:{lang}"})
@@ -415,6 +582,19 @@ class PathsJoinedFromTheRequest(unittest.TestCase):
         for src in ("fs.readFile(path.join(dir, req.params.name), cb);", "res.sendFile(path.resolve(root, req.query.file));",
                     "res.download(path.join(__dirname, 'files', req.params.name));"):
             self.assertTrue(self.found(src, "r.js", "javascript"), src)
+
+    def test_a_file_read_by_a_promise_or_written(self):
+        for src in ("await fs.promises.readFile(path.join(dir, req.params.name));", "await fsPromises.readFile(`./up/${req.params.name}`);",
+                    "fs.writeFileSync(path.join(dir, req.body.name), data);", "stream.pipe(fs.createWriteStream(req.query.file));", "fs.readFileSync(req.query.file)"):
+            self.assertTrue(self.found(src, "r.js", "javascript"), src)
+        for src in ("await fs.promises.writeFile(out, req.body.text);", "fs.writeFileSync(path.join(dir, 'log.txt'), req.body.text);", "await store.readFile(req.params.name);"):
+            self.assertFalse(self.found(src, "r.js", "javascript"), src)
+
+    def test_the_path_of_the_request_itself_in_go(self):
+        for src in ("f, err := os.Open(filepath.Join(root, r.URL.Path))", "b, err := os.ReadFile(root + r.URL.Path)", 'p := filepath.Join(dir, strings.TrimPrefix(req.URL.Path, "/files/"))'):
+            self.assertTrue(self.found("package web\n\n" + src, "f.go", "go"), src)
+        for src in ("f, err := os.Open(filepath.Join(root, filepath.Clean(r.URL.Path)))", "u.Path = path.Join(u.Path, r.URL.Path)", "if r.URL.Path == \"/\" {", "os.Stat(index) // r.URL.Pathname"):
+            self.assertFalse(self.found("package web\n\n" + src, "f.go", "go"), src)
 
     def test_a_name_that_is_cleaned_or_is_not_the_requests(self):
         for src in ('open(os.path.join(UPLOADS, secure_filename(request.args["name"])))', 'open(os.path.join(UPLOADS, name)).read(request.args["n"])',
@@ -476,6 +656,16 @@ class UnsafeLoads(unittest.TestCase):
                     "import numpy as np\na = np.load(p)\n"):
             self.assertEqual(self.found(src), [], src)
         self.assertEqual(self.found("a, b = pickle.load(f), pickle.load(g)\n"), [1])
+
+    def test_a_safe_loader_under_a_name_of_the_files_own(self):
+        fallback = "try:\n    from yaml import {} as Loader\nexcept ImportError:\n    from yaml import {} as Loader\nc = yaml.load(f, Loader=Loader)\n"
+        for src in (fallback.format("CSafeLoader", "SafeLoader"), "class Loader(yaml.SafeLoader):\n    pass\nc = yaml.load_all(text, Loader)\n",
+                    "L = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)\nc = yaml.load(\n    f,\n    Loader=L,\n)\n", "_Loader = yaml.CSafeLoader\nc = yaml.load(f, _Loader)\n"):
+            self.assertEqual(self.found(src), [], src)
+        for src, line in ((fallback.format("CLoader", "Loader"), 5), (fallback.format("CLoader", "SafeLoader"), 5),
+                          ("class Loader(yaml.Loader):\n    pass\nc = yaml.load(text, Loader)\n", 3), ("class L(yaml.SafeLoader):\n    pass\nc = yaml.load(L)\n", 3),
+                          ("class L(yaml.SafeLoader):\n    pass\nc = yaml.load(f, Loader=yaml.Loader)\n", 3)):
+            self.assertEqual(self.found(src), [line], src)
 
     def test_several_yaml_documents_and_a_shelf(self):
         for src in ("docs = list(yaml.load_all(f, Loader=yaml.FullLoader))\n", "docs = yaml.load_all(f)\n", "docs = yaml.unsafe_load_all(f)\n",
@@ -616,6 +806,12 @@ class CallsWithoutAnEnd(unittest.TestCase):
             self.assertLess(time.perf_counter() - start, 8, path)                 # took 40 seconds and more
         self.assertEqual([f.line for f in run_rules("a.py", "\n\n  \n\teval = f\neval(x)\n", {"app", "lang:python"})], [])
         self.assertEqual([f.line for f in run_rules("a.py", "\n\n  \n\teval_ = f\neval(x)\n", {"app", "lang:python"})], [5])
+
+    def test_a_long_word_such_as_an_image_in_base64(self):
+        for word in ("iVBORw0KGgoAAAANSUhEUgAA" * 790, "token" * 3800):
+            start = time.perf_counter()
+            run_rules("a.py", f'x = "{word}"\n' * 20, {"app", "lang:python"})
+            self.assertLess(time.perf_counter() - start, 4, word[:10])            # took 21 and 35 seconds
 
     def test_a_name_looked_for_between_others(self):
         for text in ("for requests " * 800 + "\n", "def f(a,\n" * 30_000, "from hashlib import (\n" * 10_000):

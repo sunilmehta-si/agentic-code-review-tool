@@ -748,6 +748,14 @@ class HeadWithoutBaseTests(unittest.TestCase):
             self.assertEqual(main(["review", "--head", "feature", "--no-scanners"]), 2)
         self.assertIn("--head needs --base", err.getvalue())
 
+    def test_a_base_branch_with_all_is_refused_rather_than_ignored(self):
+        root = str(git_repo({"app.py": "eval(x)\n"}))
+        for more in ([], ["--head", "HEAD"]):
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(["review", "--root", root, "--all", "--base", "HEAD", "--fail-on", "never", "--no-scanners", *more]), 2)
+            self.assertIn("--all cannot be combined with --base", err.getvalue())
+            self.assertEqual(out.getvalue(), "")
+
 
 class SarifUriTests(unittest.TestCase):
     def test_uris_are_valid(self):

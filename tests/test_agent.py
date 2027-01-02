@@ -146,6 +146,22 @@ class OpenAICompatTests(unittest.TestCase):
         for name in ("verdicts", "false_positive", "new_findings", "explanation", "summary"):
             self.assertIn(f'"{name}"', prompt)
 
+    def test_the_arguments_of_a_tool_call_may_be_an_object(self):
+        """Some servers, as Ollama's own API does, send the object itself instead of its text."""
+        root = git_repo({"a.py": "needle = 1\n"})
+        for arguments, want in (({"path": "a.py", "start_line": 1, "end_line": 1}, "needle = 1"), ('{"path": "a.py", "start_line": 1, "end_line": 1}', "needle = 1"),
+                                ({}, "Invalid arguments"), (None, "Invalid arguments"), ([1], "Invalid arguments"), (7, "Invalid arguments"), ("{oops", "not valid JSON")):
+            sent = []
+
+            def transport(payload):
+                sent.append(list(payload["messages"]))
+                if len(sent) == 1:
+                    return {"choices": [{"message": {"tool_calls": [{"id": "c1", "function": {"name": "read_file", "arguments": arguments}}]}}]}
+                return {"choices": [{"finish_reason": "stop", "message": {"content": '{"summary": "fine"}'}}]}
+            with self.subTest(arguments=arguments):
+                self.assertEqual(OpenAICompatReviewer(model="local", transport=transport).review("m", RepoTools(root, {}))["summary"], "fine")
+                self.assertIn(want, sent[1][-1]["content"])
+
     def test_a_model_that_refuses_max_tokens_and_temperature_is_asked_without_them(self):
         """What OpenAI answers for its reasoning models, one parameter at a time."""
         sent = []
@@ -169,6 +185,16 @@ class OpenAICompatTests(unittest.TestCase):
             raise AgentError("Model endpoint returned HTTP 400: temperature and max_completion_tokens are both wrong")
         with self.assertRaisesRegex(AgentError, "both wrong"):
             OpenAICompatReviewer(model="m", transport=refused).review("m", tools)
+
+    def test_an_error_sent_in_place_of_an_answer_is_the_reason_given(self):
+        """A proxy that has already answered 200 when the model behind it fails puts the error into the body."""
+        tools = RepoTools(git_repo({"a.py": "x\n"}), {})
+        for answer in ({"error": {"message": "Provider returned error", "code": 502}}, {"choices": [], "error": "Provider returned error"},
+                       {"choices": [{"finish_reason": "error", "message": {"content": ""}, "error": {"message": "Provider returned error"}}]}):
+            with self.assertRaisesRegex(AgentError, "^The model endpoint answered with an error: Provider returned error$"):
+                OpenAICompatReviewer(model="m", transport=lambda payload: answer).review("m", tools)
+        fine = {"error": None, "choices": [{"finish_reason": "stop", "message": {"content": '{"summary": "fine"}'}}]}
+        self.assertEqual(OpenAICompatReviewer(model="m", transport=lambda payload: fine).review("m", tools)["summary"], "fine")
 
     def test_a_dropped_connection_is_retried(self):
         import http.client
@@ -429,6 +455,15 @@ class HiddenSecretPathTests(unittest.TestCase):
             self.assertIn("latin.py:1:", hits)
 
 
+class SearchSettingsTests(unittest.TestCase):
+    def test_the_users_git_settings_do_not_change_what_a_search_returns(self):
+        import subprocess
+        root = git_repo({"svc/app.py": "needle = 1\n"})
+        for config in (("grep.fullName", "true"), ("grep.column", "true"), ("color.grep", "always"), ("grep.patternType", "fixed")):
+            subprocess.run(["git", "-C", str(root), "config", *config], check=True)
+            self.assertEqual(RepoTools(root / "svc", {}).call("search_repo", {"pattern": "need(le)"}), ("app.py:1:needle = 1", False), config)
+
+
 class MaskedBeforeCutTests(unittest.TestCase):
     """What the tools return is cut out of the file after it was masked, not masked after it was cut."""
 
@@ -639,6 +674,52 @@ class UnquotedValuesTests(unittest.TestCase):
         started = time.perf_counter()
         redact("kind: Secret\ndata:\n  a: b" + " " * 60_000 + "x\n")             # a line a change can bring: 17 s once
         self.assertLess(time.perf_counter() - started, 2)
+
+    def test_a_private_key_a_passphrase_and_a_pwd_are_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ('private_key = "%s"', "'privateKey': '%s',", 'passphrase: str = "%s"', '{"passphrase": "%s"}', r'"{\"pwd\": \"%s\"}"', "pwd => '%s'", "db_pwd = b'%s'",
+                     "DB_PWD=%s", "  - name: GPG_PASSPHRASE\n    value: %s", "Server=db;Uid=app;Pwd=%s;Database=shop", "gpg --batch --passphrase %s -c dump.sql",
+                     "+  passphrase: %s", "<gpg.passphrase>%s</gpg.passphrase>"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('private_key = "certs/server-1.pem"', 'private_key_path = "server-1.pem"', "private_key = rsa.generate_private_key(65537, 2048)", 'pwd = "/srv/app-1"', "PWD=/srv/app-1",
+                     "PWD=$(pwd)/v2", 'pwd = os.getcwd()', 'passphrase = "${GPG_PASSPHRASE_1}"', 'passphrase = f"{first1}-{second2}"', "gpg --passphrase-file /run/secrets/gpg1", "gpg --passphrase-fd 3",
+                     'passphrase = "Passphrase"', "cd -- \"$(dirname -- \"$0\")\" && pwd -P", 'private_key: "letsencrypt-account-key"', 'PWD = "base-1"'):
+            self.assertEqual(redact(line), line)
+
+    def test_a_value_between_backticks_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("const pass" + "word = `%s`;", "api" + "Key := `%s`", "- ClientSec" + "ret: `%s`", "{db_pass" + "word: `%s`}", "Tok" + "en: `'%s'`"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ("const token = `${prefix1}-${suffix2}`;", "want := Token: `\"progressToken\":12345`", "const tokenIDs = `[11,12,13,14,15]`", "token: `token-review-1`", "Set password: `<your-password1>`",
+                     "const secretPath = `/run/secrets/db1`", "the token = `Authorization` header", "password: `$DB_PASSWORD1`"):
+            self.assertEqual(redact(line), line)
+
+    def test_the_password_of_an_account_in_sql_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("CREATE USER 'app'@'%%' IDENTIFIED BY '%s';", "create user app identified by \"%s\";", "ALTER USER 'a'@'h' IDENTIFIED WITH mysql_native_password BY '%s';",
+                     "+    IDENTIFIED BY '%s'", "ALTER ROLE app WITH LOGIN PASSWORD '%s';", "psql -c \"create role app login encrypted password '%s'\"",
+                     "  WITH PASSWORD '%s'", "CREATE LOGIN app WITH PASSWORD = N'%s';", 'db.Exec("CREATE USER app WITH PASSWORD \'%s\'")', r"sh -c 'echo \"create user a password \'%s\'\"'"):
+            for value in (self.VALUE, "postgres"):
+                self.assertEqual(redact(line % value), line % "[REDACTED]")
+        for line in ("CREATE USER app IDENTIFIED BY '$DB_PW1';", "CREATE USER app PASSWORD '{password}'", "f\"ALTER USER app WITH PASSWORD '%s'\"", "CREATE USER app WITH PASSWORD '${PW}'", "-- clusters identified by 'server-1', 'name-2'",
+                     "CREATE ROLE app1; SELECT 'password-1'", "sign in with password 'or' a key", "ALTER USER app WITH PASSWORD ''"):
+            self.assertEqual(redact(line), line)
+
+    def test_the_password_of_a_redis_server_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("requirepass %s", '+masterauth "%s"', "    requirepass %s\n    masterauth x", "CMD redis-server --requirepass %s --save ''", '["redis-server", "--requirepass", "%s"]',
+                     "args:\n  - --requirepass\n  - %s", "redis-cli CONFIG SET requirepass %s"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('redis-server --requirepass "$REDIS_PASSWORD1"', "- --requirepass $(REDIS_PASSWORD)", "requirepass replace-default-auth", "set requirepass before 2026-12-31", "  masterAuth.clusterCaCertificate1"):
+            self.assertEqual(redact(line), line)
+
+    def test_a_value_handed_to_a_setter_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ('user.set_password("%s")', "ds.setPassword('%s');", "option.WithAPIKey(`%s`),", 'llm.set_api_key("%s")', 'client.setToken("%s", true)'):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ('user.set_password("")', 'option.WithAPIKey("OPENAI_API_KEY"),', 'agentWithSecret("prod-db-password")', "setToken('auth', 'token-value-1', ttl)", 'SetTokenCount("user-Low1", 2)',
+                     'user.set_password(password1)', "setPassword(`${prefix1}-${suffix2}`)", 'withSecret("/run/secrets/db1")'):
+            self.assertEqual(redact(line), line)
 
     def test_settings_references_and_code_are_left_to_read(self):
         from agentic_code_review.agent.redact import redact

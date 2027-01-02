@@ -1,4 +1,5 @@
 """Kubernetes rules added in 0.12 outside Pod Security: RBAC subjects, Services, service account tokens."""
+import time
 import unittest
 
 from agentic_code_review.rules.base import run_rules
@@ -406,6 +407,15 @@ class ObjectsInsideAList(unittest.TestCase):
         self.assertEqual(run_rules("all.yaml", "apiVersion: v1\nkind: List\nitems: oops\n", K8S), [])
 
 
+class LongManifests(unittest.TestCase):
+    def test_a_manifest_of_two_hundred_thousand_lines(self):
+        pod = "kind: Pod\nspec:\n  containers:\n  - image: >-\n\n      nginx\n    name: web\n"
+        start = time.perf_counter()
+        found = [f.line for f in run_rules("pod.yaml", "#\n" * 200_000 + pod, K8S) if f.rule_id == "ACR-K8S-005"]
+        self.assertLess(time.perf_counter() - start, 8)                           # took 18 seconds
+        self.assertEqual(found, [200_004])
+
+
 class IngressFromNobodyInParticular(unittest.TestCase):
     def found(self, *rule):
         src = ("apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web\nspec:\n  podSelector: {}\n  ingress:\n"
@@ -415,6 +425,15 @@ class IngressFromNobodyInParticular(unittest.TestCase):
     def test_an_empty_from_is_everyone(self):
         for rule in (("- {}",), ("- from: []",), ("- from:",), ("- from: []", "  ports: []")):
             self.assertEqual(self.found(*rule), [8], rule)
+
+    def test_a_peer_that_leaves_nobody_out(self):
+        for peer in (("  - namespaceSelector: {}",), ("  - namespaceSelector:", "      matchLabels: {}"), ("  - ipBlock:", "      cidr: 0.0.0.0/0"),
+                     ("  - podSelector: {}", "  - namespaceSelector: {}"), ("  - namespaceSelector: {}", "    podSelector: {}")):
+            self.assertEqual(self.found("- from:", *peer), [8], peer)
+        for peer in (("  - namespaceSelector: {}", "    podSelector:", "      matchLabels: {app: web}"), ("  - namespaceSelector:", "      matchLabels: {team: a}"),
+                     ("  - namespaceSelector:",), ("  - ipBlock:", "      cidr: 10.0.0.0/8"), ("  - ipBlock:", "      cidr: 0.0.0.0/0", "      except: [10.0.0.0/8]"),
+                     ("  - namespaceSelector: {}", "  ports:", "  - port: 9090")):
+            self.assertEqual(self.found("- from:", *peer), [], peer)
 
     def test_a_rule_with_a_port_or_a_peer_is_narrower(self):
         for rule in (("- ports:", "  - port: 80"), ("- from: []", "  ports:", "  - port: 80"), ("- from:", "  - podSelector: {}")):

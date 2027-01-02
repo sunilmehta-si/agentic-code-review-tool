@@ -8,7 +8,7 @@ from __future__ import annotations
 import base64
 import re
 
-from ..rules.dockerfile import _is_secret as env_secret
+from ..rules.dockerfile import _is_secret
 from ..rules.kubernetes import NOT_LITERAL
 from ..rules.secrets import GENERIC_TO_MASK, NAME_OR_URL_VALUE, PROVIDER_PATTERNS, SLUG_VALUE
 
@@ -32,10 +32,18 @@ ESCAPED_QUOTES = re.compile(r"""(?i)((?:password|passwd|secret|token|api[_-]?key
                             r"""(?::=|=>|[:=])[ \t]{0,20}\\+["'])([^\s"'\\]{8,})(?=\\+["'])""")
 # The same with a prefix on the string, as Python writes bytes, raw and formatted ones: PASSWORD = b"...". The colon may be
 # an annotation's.
-_SECRET_WORD = r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"
+_SECRET_WORD = r"(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"
 PREFIXED = re.compile(r"""(?i)(""" + _SECRET_WORD + r"""[a-z0-9_.-]{0,80})(["']?\]?[ \t]{0,20}(?::[ \t]{0,20}[a-z][\w.\[\]| ]{0,40})?[:=][ \t]{0,20})"""
                       r"""(br|rb|fr|rf|[bfru])(["'])([^"'\s]{8,})(?=\4)""")
 PREFIXED_QUOTE = re.compile(r"""(?i)[bfru]["']""")
+# The names that GENERIC_TO_MASK and QUOTED_NAME do not know, before a quoted value. A "pwd" is often a directory and a "private_key" a
+# file, so the value is looked at too.
+OTHER_NAME = re.compile(r"""(?i)((?:passphrase|pwd|private[_-]?key)[a-z0-9_.-]{0,80})(\\*["']?\]?[ \t]{0,20}(?::[ \t]{0,20}[a-z][\w.\[\]| ]{0,40}=|:=|=>|[:=])"""
+                        r"""[ \t]{0,20}\\*["'])([^"'\s\\]{8,})(?=\\*["'])""")
+# A value between backticks: a raw string of Go, a template of JavaScript, or code in a README ("password: `...`").
+BACKTICKS = re.compile(r"""(?i)(""" + _SECRET_WORD + r"""[a-z0-9_.-]{0,80})(["']?\]?[ \t]{0,20}(?::[ \t]{0,20}[a-z][\w.\[\]| ]{0,40}=|:=|=>|[:=])[ \t]{0,20}`["']?)(?![\[{])([^`"'\s]{8,})(?=["']?`)""")
+# The value handed to a setter: user.set_password("..."), config.setApiKey("..."), option.WithAPIKey("...").
+SETTER = re.compile(r"""(?i)((?:set|with)_?""" + _SECRET_WORD + r""")(\([ \t]{0,20}["'`])([^"'`\s]{8,})(?=["'`])""")
 # A value between three quotes, which the patterns above see as an empty string and what follows it.
 TRIPLE_QUOTED = re.compile(r"""(?i)(""" + _SECRET_WORD + r"""[a-z0-9_.-]{0,80})(["']?\]?[ \t]{0,20}(?::[ \t]{0,20}[a-z][\w.\[\]| ]{0,40})?[:=][ \t]{0,20})"""
                            r"""(""\"|''')([^"'\s]{8,})(?=\3)""")
@@ -79,12 +87,12 @@ NO_DEFAULT = re.compile(r"(?i)none|null|unset|undefined|missing|empty|dummy|test
 ABOUT_A_SECRET = re.compile(r"(?i)(namespace|unit|weight|seconds|resource|(password|token)_key)$")
 # Any other `name: value` or `name=value` (a YAML key, a properties file, a command-line option). In code the same shape
 # holds a variable, a type or a call, so only a value that looks like a credential is masked: see _credential_like.
-UNQUOTED = re.compile(r"""(?im)(?<![\w.-])([a-z0-9_.-]{0,80}(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
-                      r"""[a-z0-9_.-]{0,80})(["']?[ \t]*[:=][ \t]*)([^\s'"`,;(){}\[\]\\]{8,})(?=$|[\s,;)\]}\\"'])""")
+UNQUOTED = re.compile(r"""(?im)(?<![\w.-])([a-z0-9_.-]{0,80}""" + _SECRET_WORD
+                      + r"""[a-z0-9_.-]{0,80})(["']?[ \t]*[:=][ \t]*)([^\s'"`,;(){}\[\]\\]{8,})(?=$|[\s,;)\]}\\"'])""")
 # An option and its value as two words, or as two items of a list: --password VALUE, ["--token", "VALUE"], what
-# ACR-MCP-002 reports among a server's arguments.
-OPTION_VALUE = re.compile(r"""(?i)(?<![\w-])(--?[\w-]{0,40}(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))"""
-                          r"""((?:["'],[ \t]{0,40}(?:\r?\n[+ -]?[ \t]{0,80})?["']|["']?\r?\n[+ -]?[ \t]{0,80}-[ \t]{1,40}["']?|[ \t]{1,40}["']?))"""
+# ACR-MCP-002 reports among a server's arguments. Redis takes its password so in its configuration file too, without the dashes.
+OPTION_VALUE = re.compile(r"""(?i)(?<![\w-])(--?[\w-]{0,40}""" + _SECRET_WORD
+                          + r"""|(?:--)?(?:requirepass|masterauth))((?:["'],[ \t]{0,40}(?:\r?\n[+ -]?[ \t]{0,80})?["']|["']?\r?\n[+ -]?[ \t]{0,80}-[ \t]{1,40}["']?|[ \t]{1,40}["']?))"""
                           r"""([^\s"'`,\])}\\]{8,})""")
 # The password of an account in an image, which ACR-DOCKER-013 reports: echo "root:VALUE" | chpasswd, useradd -p VALUE.
 ACCOUNT_PASSWORD = re.compile(r"""(?m)([\w.-]{1,64}:)([^\s"'|:]+)(?=["']?[ \t]{0,40}\|[ \t]{0,40}(?:sudo[ \t]+)?chpasswd\b)"""
@@ -98,6 +106,12 @@ MYSQL_PASSWORD = re.compile(r"""((?<![\w.@-])(?<!lib/)(?:mysql(?:dump|admin|impo
 COMMAND_PASSWORD = re.compile(r"""((?<![\w.@/-])(?:curl[ \t](?:[^\n;|\\]|\\\r?\n|\\){0,200}?(?<=\s)(?:-u[ \t]{0,20}|--user[ \t=]{1,20})["']?[^\s:"'$]{1,100}:"""
                               r"""|(?:docker|podman|buildah|nerdctl|helm|oras)[ \t](?:registry[ \t])?login[ \t](?:[^\n;&|\\]|\\\r?\n|\\){0,200}?(?<=\s)-p[ \t=]{0,20}["']?"""
                               r"""|sshpass[ \t]{1,20}-p[ \t]{0,20}["']?|redis-cli[ \t](?:[^\n;&|\\]|\\\r?\n|\\){0,200}?(?<=\s)-a[ \t]{1,20}["']?))([^\s"'\\]+)""")
+# The password of an account in SQL: CREATE USER app IDENTIFIED BY '...' (MySQL, Oracle's too), ALTER ROLE app PASSWORD '...'
+# (PostgreSQL), CREATE LOGIN app WITH PASSWORD = N'...' (SQL Server). On a line without its CREATE the words have to be in
+# capitals: "a cluster identified by 'name'" is a sentence.
+SQL_PASSWORD = re.compile(r"""((?i:\b(?:create|alter)[ \t]{1,20}(?:user|role|login)\b[^\n;]{0,200}?[ \t](?:password|identified[ \t][^\n;]{0,60}?\bby(?:[ \t]{1,20}password)?))"""
+                          r"""|\bIDENTIFIED[ \t](?:WITH[ \t][^\s;]{1,40}[ \t]{1,20})?BY(?:[ \t]{1,20}PASSWORD)?|\b(?:WITH|ENCRYPTED)[ \t]{1,20}PASSWORD)"""
+                          r"""([ \t]{0,20}=?[ \t]{0,20}N?\\?["'])([^"'\s\\]+)(?=\\?["'])""")
 PORTS = re.compile(r"[\d.:]*:\d+(/\w+)?")
 # An entry with the name in one field and the value in the next, in YAML, JSON or Terraform: a container's env in a
 # Kubernetes manifest, an ECS task or a Helm values file. The value follows on the same line or on the next one.
@@ -121,6 +135,12 @@ NOT_A_LITERAL = re.compile(r"\$|\[REDACTED|[^()]*\(|(\.{0,2}|~)/[\w./-]*:?$|[A-Z
 # A name for where a secret is kept or what it is called, or a setting about tokens: secretName, tokenUrl, max_tokens.
 REFERENCE_NAME = re.compile(r"(?i)(tokens|tokeni[sz]\w*|page[_-]?token|names?|refs?|path|file|dir|url|uri|endpoint|header|type|kind|mode|ttl"
                             r"|length|count|id|env|var|field|label|prefix|suffix|format|version|enabled|required)$")
+
+
+def env_secret(name: str, value: str) -> bool:
+    """What the rules take for a secret in an environment variable, and DB_PWD or GPG_PASSPHRASE too. PWD alone is the
+    directory a shell is in."""
+    return _is_secret(re.sub(r"(?i)passphrase|(?<=[a-z0-9_])pwd", "PASSWORD", name), value)
 
 
 def _credential_like(name: str, value: str) -> bool:
@@ -255,6 +275,13 @@ def redact(text: str) -> str:
     if PREFIXED_QUOTE.search(text):
         text = PREFIXED.sub(_prefixed, text)
 
+    def _other(m: re.Match) -> str:
+        return m.group(1) + m.group(2) + "[REDACTED]" if _credential_like(m.group(1), m.group(3)) and not FORMAT_FIELD.search(m.group(3)) else m.group(0)
+    text = OTHER_NAME.sub(_other, text)
+    if "`" in text:                              # as above: it looks far ahead
+        text = BACKTICKS.sub(_other, text)
+    text = SETTER.sub(_other, text)
+
     def _triple(m: re.Match) -> str:
         plain = NOT_A_LITERAL.match(m.group(4)) or NOT_A_VALUE.fullmatch(m.group(4)) or not _credential_like(m.group(1), m.group(4))
         return m.group(0) if plain else "".join(m.groups()[:3]) + "[REDACTED]"
@@ -323,7 +350,12 @@ def redact(text: str) -> str:
         value = m.group(2)
         plain = NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or FORMAT_FIELD.fullmatch(value) or PORTS.fullmatch(value)
         return m.group(0) if plain else m.group(1) + "[REDACTED]"
-    text = COMMAND_PASSWORD.sub(_command, MYSQL_PASSWORD.sub(_command, text))
+
+    def _sql(m: re.Match) -> str:
+        value = m.group(3)
+        plain = NOT_A_LITERAL.match(value) or NOT_A_VALUE.fullmatch(value) or FORMAT_FIELD.fullmatch(value)
+        return m.group(0) if plain else m.group(1) + m.group(2) + "[REDACTED]"
+    text = SQL_PASSWORD.sub(_sql, COMMAND_PASSWORD.sub(_command, MYSQL_PASSWORD.sub(_command, text)))
     text = OPTION_VALUE.sub(_option, ACCOUNT_PASSWORD.sub(_account, text))
     text = ENV_STYLE.sub(_env, ENV_LEGACY.sub(_env_legacy, _redact_entries(_redact_secrets(text))))
     return UNQUOTED.sub(_unquoted, QUOTED_NAME.sub(_value, GENERIC_TO_MASK.sub(_value, text)))

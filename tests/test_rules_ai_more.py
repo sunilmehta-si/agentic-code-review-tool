@@ -89,6 +89,23 @@ class StepLimits(unittest.TestCase):
                     "max_steps = -1\nargs = TrainingArguments(output_dir=out, max_steps=max_steps)\n"):
             self.assertEqual(self.lines(src), [], src)
 
+    def test_a_loop_in_javascript(self):
+        def lines(src):
+            return [f.line for f in run_rules("agent.ts", src, {"app", "ai-code", "lang:typescript"}) if f.rule_id == "ACR-AI-009"]
+        body = (" {\n  const r = await client.messages.create({ model, max_tokens: 900, messages });\n  if (r.stop_reason !== 'tool_use') break;\n"
+                "  messages.push(await runTool(r));\n}\n")
+        for loop in ("while (true)", "while(1)", "for (;;)"):
+            self.assertEqual(lines(loop + body), [1], loop)
+        for src in ("for (let i = 0; i < 9; i++)" + body, "while (true)" + body.replace("break;", "break;\n  if (++n > maxSteps) break;"),
+                    "while (true)" + body.replace("break;", "break;\n  if (turn >= MAX_TURNS) break;"), "while (true) {\n  const { done, value } = await reader.read();\n  if (done) break;\n}\n"):
+            self.assertEqual(lines(src), [], src)
+
+    def test_a_javascript_loop_over_a_stream_of_tool_calls_ends_with_it(self):
+        src = ("while (true) {\n  const { value, done } = await iterator.next();\n  if (done) break;\n"
+               "  for (const call of value.choices[0].delta.tool_calls ?? []) add(call);\n}\n")
+        for text, lines in ((src, []), (src.replace("iterator.next()", "reader.read()"), []), (src.replace("iterator.next()", "client.next(messages)"), [1])):
+            self.assertEqual([f.line for f in run_rules("a.ts", text, {"app", "ai-code", "lang:typescript"}) if f.rule_id == "ACR-AI-009"], lines, text)
+
     def test_a_docstring_that_names_the_setting_sets_nothing(self):
         for src in ('def run(self, max_steps):\n    """Pass max_steps=None for no limit."""\n', 'raise ValueError("max_turns=None is not supported")\n'):
             self.assertEqual(self.lines(src), [], src)
@@ -359,6 +376,36 @@ class SystemPromptBuiltFromValues(unittest.TestCase):
         self.assertEqual(self.found('const m = [{ role: "system", content: `You help ${user.name}` }]\n', "bot.ts"), [(1, None)])
         self.assertEqual(self.found("await generateText({\n  system: `You are a bot.\n  The user said: ${input}`,\n})\n", "bot.ts"), [(2, 3)])
 
+    def test_a_value_put_after_the_literal(self):
+        for src, lines in (('messages = [{"role": "system", "content": "You help " + user_name}]\n', (1, None)), ('system_prompt = "You help {}.".format(name)\n', (1, None)),
+                           ('system_prompt = """You help {name}.\nBe kind.""".format(name=name)\n', (1, 2)), ('m = SystemMessage(content="You help "\n    + "the user " + request.args["name"])\n', (1, 2))):
+            self.assertEqual(self.found(src), [lines], src)
+        for src in ("const m = { role: 'system', content: 'You help ' + user.name };\n", "const o = { system: `You help ` + user.name };\n"):
+            self.assertEqual(self.found(src, "bot.ts"), [(1, None)], src)
+        for src in ('system_prompt = "You are a bot. " + RULES\n', 'system_prompt = "You are a bot. " + "Be kind."\n', 'system_prompt = "You are a bot. " + r"Be \\kind."\n',
+                    'messages = [{"role": "system", "content": "You are a bot."}, {"role": "user", "content": "Hi " + name}]\n', 'system_prompt = "You are a bot."\nx = "a" + name\n'):
+            self.assertEqual(self.found(src), [], src)
+        self.assertEqual(self.found("const o = { system: `You are a bot.`, prompt: 'Hi ' + name };\n", "bot.ts"), [])
+
+    def test_langchains_pair_of_a_role_and_a_text(self):
+        for src, lines in (('p = ChatPromptTemplate.from_messages([("system", f"You help {user}"), ("human", "{input}")])\n', (1, None)),
+                           ('messages = [\n    (\n        "system",\n        "You help " + user,\n    ),\n]\n', (2, 4))):
+            self.assertEqual(self.found(src), [lines], src)
+        for src in ('ChatPromptTemplate.from_messages([("system", "You help {team}."), ("human", f"{question}")])\n', 'log("system", PROMPT, f"{a}")\n', 'x = ("human", f"{question}")\n'):
+            self.assertEqual(self.found(src), [], src)
+
+    def test_the_other_names_of_a_system_prompt(self):
+        for src in ('messages = [{"role": "developer", "content": f"You help {user}"}]\n', 'cfg = GenerateContentConfig(system_instruction=f"You help {user}")\n'):
+            self.assertEqual(self.found(src), [(1, None)], src)
+        for src in ("const systemPrompt = `You help ${user.name}`;\n", "const cfg = { systemInstruction: `You help ${user.name}` };\n",
+                    "input: [{ role: 'developer', content: `You help ${user.name}` }]\n"):
+            self.assertEqual(self.found(src, "bot.ts"), [(1, None)], src)
+        for src in ('messages = [{"role": "developer", "content": PROMPT}, {"role": "user", "content": f"{question}"}]\n',
+                    'cfg = GenerateContentConfig(system_instruction="You help.", labels=f"{team}")\n', 'if system_instruction == f"{a}": pass\n'):
+            self.assertEqual(self.found(src), [], src)
+        for src in ("const systemPrompt = `You are a bot.`;\n", "if (systemPrompt === `${a}`) return;\n", "const filesystemPrompt = `${a}`;\n", "log(`systemPrompt: ${a}`);\n"):
+            self.assertEqual(self.found(src, "bot.ts"), [], src)
+
     def test_a_prompt_with_nothing_put_into_it_is_quiet(self):
         for src in ('system_prompt = f"You are a bot"\n', 'system = f"Reply as JSON: {{\\"ok\\": true}}"\n',
                     'system_prompt = """You are a bot. Write {name} where the name goes."""\n',
@@ -390,6 +437,6 @@ class SecretInASystemPrompt(unittest.TestCase):
                      'system_prompt = f"Use the API key {api_key} to call the billing service."',
                      'system_prompt = "Call the CRM with " + crm_password',
                      '{"role": "system", "content": f"Token: {settings.CRM_TOKEN}"}',
-                     'system = "Connect with " + os.environ["DB_URL"]',
+                     'system = "Connect with " + os.environ["DB_URL"]', '{"role": "developer", "content": f"Token: {settings.CRM_TOKEN}"}',
                      'system_prompt = f"""You are a bot. The pass' + 'word is {pw}.'):
             self.assertTrue(self.reported(line), line)

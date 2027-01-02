@@ -2,7 +2,7 @@ import time
 import time
 import unittest
 
-from agentic_code_review.rules.base import run_rules
+from agentic_code_review.rules.base import REGISTRY, run_rules
 from tests.helpers import ids
 
 DF = {"dockerfile"}
@@ -200,6 +200,12 @@ class PackagesAsTheShellReadsThem(unittest.TestCase):
                     "pip install -c constraints.txt gunicorn", "pip install --constraint=constraints.txt gunicorn"):
             self.assertEqual(self.details(cmd), [], cmd)
 
+    def test_short_options_written_as_one_word(self):
+        for cmd in ("pip install -Ur requirements.txt", "pip install -qr requirements.txt", "pip3 install -qqUr dev.txt -Uc constraints.txt", "pip install -Ue src"):
+            self.assertEqual(self.details(cmd), [], cmd)
+        for cmd in ("pip install -Ur requirements.txt gunicorn", "pip install -qU gunicorn", "pip install -Ue src gunicorn"):
+            self.assertEqual(self.details(cmd), ["'gunicorn' has no version."], cmd)
+
     def test_a_template_placeholder_is_a_variable(self):
         for cmd in ("pip install ${{ MLFLOW_INSTALL }}", "pip install {{ packages | join(' ') }}", "pip install flask=={{ version }}",
                     "npm install -g pnpm@{{ pnpm_version }}"):
@@ -377,6 +383,16 @@ class AddRemoteUrl(unittest.TestCase):
             self.assertEqual(found(text), [], text)
 
 
+    def test_a_git_repository_at_a_commit_is_verified(self):
+        commit = "0123456789abcdef" * 2 + "01234567"
+        for url in (f"https://github.com/org/repo.git#{commit}", f"https://github.com/org/repo.git#{commit}:deploy"):
+            self.assertFalse(self.found(f"ADD --keep-git-dir=true {url} /src"), url)
+        for url in ("https://github.com/org/repo.git", "https://github.com/org/repo.git#main", "https://github.com/org/repo.git#v1.2.3:deploy",
+                    f"https://example.com/tool.tgz#{commit}"):
+            self.assertTrue(self.found(f"ADD {url} /src"), url)
+        self.assertTrue(self.found(f"ADD https://github.com/org/repo.git#{commit} https://example.com/tool.tgz /src/"))
+
+
 class CopyFromAnImage(unittest.TestCase):
     def found(self, text):
         return [f.line for f in run_rules("Dockerfile", text, DF) if f.rule_id == "ACR-DOCKER-011"]
@@ -389,6 +405,16 @@ class CopyFromAnImage(unittest.TestCase):
         self.assertEqual(self.found("FROM debian:13\nRUN cat > Dockerfile.out <<EOF\nCOPY --from=busybox /bin/sh /s\nEOF\n"), [])
 
 
+    def test_an_image_mounted_into_a_run(self):
+        for text, line in (("RUN --mount=from=uv,source=/uv,target=/bin/uv uv sync", 2), ("RUN --mount=type=bind,from=ghcr.io/astral-sh/uv:latest,source=/uv,target=/bin/uv uv sync", 2),
+                           ("RUN --mount=type=cache,target=/root/.cache \\\n    --mount=source=/uv,target=/bin/uv,from=ghcr.io/astral-sh/uv \\\n    uv sync", 3)):
+            self.assertEqual(self.found(f"FROM debian:13\n{text}\n"), [line], text)
+        for text in ("RUN --mount=from=ghcr.io/astral-sh/uv:0.13.5,source=/uv,target=/bin/uv uv sync", "RUN --mount=type=bind,from=build,source=/app,target=/app make",
+                     "RUN --mount=type=bind,from=0,source=/app,target=/app make", "RUN --mount=type=secret,id=from uv sync", "RUN tool --mount=from=uv",
+                     "RUN --mount=from=${UV},source=/uv,target=/bin/uv uv sync"):
+            self.assertEqual(self.found(f"FROM golang:1.27 AS build\nFROM debian:13\n{text}\n"), [], text)
+
+
 class NonrootBaseImage(unittest.TestCase):
     def test_the_rule_runs_on_a_distroless_nonroot_image(self):
         for ref in ("gcr.io/distroless/static:nonroot", "gcr.io/distroless/cc-debian12:debug-nonroot"):
@@ -399,6 +425,23 @@ class NonrootBaseImage(unittest.TestCase):
         for tag, user in (("nonroot-amd64", True), ("nonroot-arm64", True), ("debug-nonroot-arm64@sha256:" + "a" * 64, True),
                           ("latest-amd64", False), ("debug-arm64", False)):
             self.assertEqual("ACR-DOCKER-002" in ids("Dockerfile", f"FROM gcr.io/distroless/static-debian12:{tag}\n", DF), not user, tag)
+
+
+    def test_a_base_image_named_by_a_build_argument(self):
+        def found(text):
+            return [f.line for f in run_rules("Dockerfile", text, DF) if f.rule_id == "ACR-DOCKER-002"]
+        for text in ("ARG BASE=gcr.io/distroless/static:nonroot\nFROM ${BASE}\n", "ARG TAG=nonroot\nFROM gcr.io/distroless/static:$TAG AS run\nFROM run\n",
+                     "ARG LAST=app\nFROM debian:13 AS app\nUSER 10001\nFROM $LAST\n", "FROM golang:1.27 \\\n    AS app\nUSER 10001\nFROM app\n"):
+            self.assertEqual(found(text), [], text)
+        for text, line in (("ARG BASE=gcr.io/distroless/static:latest\nFROM ${BASE}\n", 2), ("ARG BASE\nFROM ${BASE}\n", 2),
+                           ("FROM debian:13 AS app\nARG TAG=nonroot\nUSER 1\nFROM gcr.io/distroless/static:$TAG\n", 4)):
+            self.assertEqual(found(text), [line], text)
+
+
+class UserInQuotes(unittest.TestCase):
+    def test_docker_takes_the_quotes_off(self):
+        for user, root in (('"root"', True), ("'0'", True), ('"root:root"', True), ('"0":"0"', True), ('"app"', False), ('"rooted"', False), ('"10001:0"', False)):
+            self.assertEqual("ACR-DOCKER-002" in ids("Dockerfile", f"FROM debian:13\nUSER app\nUSER {user}\n", DF), root, user)
 
 
 class LinesInsideAnInstruction(unittest.TestCase):
@@ -476,6 +519,16 @@ class LongFiles(unittest.TestCase):
     def test_a_heredoc_ends_at_the_first_such_line_below_it(self):
         text = "FROM debian:13\nRUN <<EOF\ncurl https://x.example/a | sh\nEOF\nRUN <<EOF\necho\nEOF\nUSER root\n"
         self.assertEqual([(f.rule_id, f.line) for f in run_rules("Dockerfile", text, DF)], [("ACR-DOCKER-002", 8), ("ACR-DOCKER-003", 3)])
+
+    def test_a_long_line_of_downloads(self):
+        check = next(fn for info, fn in REGISTRY if info.rule_id == "ACR-DOCKER-008")
+        lines = ["RUN " + command * 3700 for command in ("curl ", "wget ")] * 12
+        start = time.perf_counter()
+        self.assertEqual(list(check("Dockerfile", "\n".join(lines), lines)), [])
+        self.assertLess(time.perf_counter() - start, 1)                           # took 8 seconds
+        for option, off in (("-k", True), ("--cacert ca.pem", False)):
+            text = f"FROM debian:13\nRUN curl -o a https://curl.example/a && curl https://curl.example/b?c=1&d=2 {option}\nUSER 1\n"
+            self.assertEqual("ACR-DOCKER-008" in ids("Dockerfile", text, DF), off, option)
 
     def test_a_long_line_of_installs(self):
         start = time.perf_counter()

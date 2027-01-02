@@ -241,7 +241,7 @@ def unified_text(root: Path, base: str | None, head: str | None, staged: bool = 
     for path in _untracked(root):
         p = root / path
         try:
-            body = p.read_text(errors="replace")
+            body = source_text(p.read_bytes())       # with the line numbers of the findings
         except OSError:
             continue
         added = body.splitlines()

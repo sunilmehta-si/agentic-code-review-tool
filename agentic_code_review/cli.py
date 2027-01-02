@@ -253,6 +253,10 @@ def _cmd_review(args: argparse.Namespace) -> int:
     if args.staged and (args.full or args.base):
         print("acr: --staged cannot be combined with --all or --base.", file=sys.stderr)
         return 2
+    if args.full and args.base:
+        # Every file was reviewed, as it is on disk, and the range was quietly ignored.
+        print("acr: --all cannot be combined with --base: it reviews every file, not what changed since a branch.", file=sys.stderr)
+        return 2
     diff_text = None
     if args.diff_file:
         if args.staged or args.full or args.base:
@@ -281,7 +285,7 @@ def _cmd_review(args: argparse.Namespace) -> int:
     _report_failed(result)
     from . import baseline as baseline_mod
     root, baseline = Path(args.root).resolve(), args.baseline or cfg.baseline or baseline_mod.DEFAULT_PATH
-    _report_unusable(root, baseline)
+    _report_unusable(root, baseline, named=bool(args.baseline or cfg.baseline))
     baseline_mod.apply(root, result, baseline_mod.load(root, baseline))
     if args.timings:
         for name, secs in sorted(result.timings.items(), key=lambda kv: -kv[1]):
@@ -343,14 +347,19 @@ def _report_failed(result: ReviewResult) -> None:
         print(f"acr: {name} failed, so its checks did not run: {why}", file=sys.stderr)
 
 
-def _report_unusable(root: Path, path: str) -> None:
+def _report_unusable(root: Path, path: str, named: bool) -> bool:
+    """Say what keeps the baseline from being used. True when nothing of it can be: it is no baseline, or a file that the
+    user `named` is not there. Without the default one there is none, which is fine."""
     from . import baseline as baseline_mod
+    if missing := named and not (root / path).is_file():
+        print(f"acr: {path}: no such file under --root {root}, so no finding is suppressed.", file=sys.stderr)
     if wrong := baseline_mod.problem(root, path):
         print(f"acr: {path}: not a baseline, so it suppresses nothing: {wrong}.", file=sys.stderr)
     if places := baseline_mod.unusable(root, path):
         one = len(places) == 1
         print(f"acr: {path}: skipped entr{'y' if one else 'ies'} {', '.join(map(str, places))}, which ha{'s' if one else 've'} "
               f"no usable fingerprint or count; {'it suppresses' if one else 'they suppress'} nothing.", file=sys.stderr)
+    return missing or bool(wrong)
 
 
 def _cmd_baseline(args: argparse.Namespace) -> int:
@@ -368,10 +377,8 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
                     custom_rules=tuple(cfg.custom_rules))
     _report_failed(result)
     path = args.output or cfg.baseline or baseline_mod.DEFAULT_PATH
-    if args.check or args.prune:
-        _report_unusable(root, path)
-        if baseline_mod.problem(root, path):
-            return 2
+    if (args.check or args.prune) and _report_unusable(root, path, named=bool(args.output or cfg.baseline)):
+        return 2
     if (args.check or args.prune) and (left := len(baseline_mod.unchecked(root, result, path))):
         print(f"acr: {left} entr{'y' if left == 1 else 'ies'} not checked: the scanner that reported "
               f"{'it' if left == 1 else 'them'} did not run.")

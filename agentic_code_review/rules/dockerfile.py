@@ -78,19 +78,14 @@ def _over_lines(info, path: str, lines: list[str], pattern: re.Pattern[str], wha
                 break
 
 
-def _starts(lines: list[str]) -> set[int]:
-    """The lines an instruction starts on."""
-    return {start for start, _end, _text in _instructions(lines)}
-
-
 @rule("ACR-DOCKER-001", "Base image not pinned (latest or no tag)", Severity.MEDIUM, "container", DF,
       fix="Pin the base image to a version and, ideally, a digest: FROM python:3.12-slim@sha256:...", references=[CIS])
 def base_pin(path, text, lines):
     info = base_pin.info
     stages, args = set(), {}
     for start, _end, text in _instructions(lines):
-        if not stages and (m := re.match(r"ARG\s+(.*)", text, re.I)):            # one above the first FROM is for the FROMs
-            args |= {name: _filled(value.strip("\"'"), args) for name, value in re.findall(r"""(?<!\S)(\w+)=("[^"]*"|'[^']*'|\S*)""", m.group(1))}
+        if not stages:                                   # one above the first FROM is for the FROMs
+            args |= _defaults(text, args)
         m = re.match(r"FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", text, re.I)
         if not m:
             continue
@@ -117,6 +112,13 @@ def _filled(text: str, args: dict[str, str]) -> str:
     return VARIABLE.sub(lambda m: args.get(m.group(1) or m.group(3)) or m.group(2) or args.get(m.group(1) or m.group(3), m.group(0)), text)[:500]
 
 
+def _defaults(text: str, args: dict[str, str]) -> dict[str, str]:
+    """The defaults that an ARG instruction gives its names; none for another instruction."""
+    m = re.match(r"ARG\s+(.*)", text, re.I)
+    return {name: _filled(value.strip("\"'"), args)
+            for name, value in re.findall(r"""(?<!\S)(\w+)=("[^"]*"|'[^']*'|\S*)""", m.group(1))} if m else {}
+
+
 @rule("ACR-DOCKER-002", "Image runs as root (no USER instruction)", Severity.MEDIUM, "container", DF,
       fix="Create an unprivileged user and switch to it before CMD/ENTRYPOINT: USER 10001.", references=[CIS])
 def root_user(path, text, lines):
@@ -124,13 +126,13 @@ def root_user(path, text, lines):
     # The user that counts is the final stage's: a USER in a build stage does not carry into a later FROM, unless that
     # FROM starts from the build stage itself.
     stages: list[dict] = []
-    starts = _starts(lines)
-    for i, line in enumerate(lines, start=1):
-        if i not in starts:
-            continue
+    args: dict[str, str] = {}
+    for i, _end, line in _instructions(lines):
+        if not stages:
+            args |= _defaults(line, args)
         m = re.match(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
         if m:
-            stages.append({"line": i, "ref": m.group(1).lower(), "alias": (m.group(2) or "").lower(), "user": None})
+            stages.append({"line": i, "ref": _filled(m.group(1), args).lower(), "alias": (m.group(2) or "").lower(), "user": None})
         elif re.match(r"^\s*USER\s+", line, re.I):
             if not stages:
                 stages.append({"line": 1, "ref": "", "alias": "", "user": None})
@@ -151,7 +153,7 @@ def root_user(path, text, lines):
             yield make(info, path, final["line"], "The final stage never switches away from root.")
         return
     i, l = user
-    if re.match(r"^\s*USER\s+(root|0)(:|\s|$)", l, re.I):
+    if re.match(r"^\s*USER\s+[\"']?(root|0)[\"']?(:|\s|$)", l, re.I):                 # Docker takes the quotes off
         yield make(info, path, i, "The last USER instruction is root.")
 
 
@@ -200,8 +202,12 @@ def add_url(path, text, lines):
             continue
         # Any source, bare or in quotes, also in the JSON form, ADD ["https://...", "/opt/"]. The last path is the target.
         sources = re.findall(r"[^\s\"',\[\]]+", m.group("paths"))[:-1]
-        if url := next((s for s in sources if re.match(r"https?://", s, re.I)), None):
+        if url := next((s for s in sources if re.match(r"https?://", s, re.I) and not GIT_COMMIT.search(s)), None):
             yield make(add_url.info, path, next((i for i in range(start, end + 1) if url in lines[i - 1]), start))
+
+
+# ADD https://github.com/org/repo.git#<commit>, or #<commit>:<directory>: git names a commit by the hash of what is in it.
+GIT_COMMIT = re.compile(r"\.git#[0-9a-f]{40}(?::|$)")
 
 
 SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN(?!IZ)|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)
@@ -300,8 +306,9 @@ def world_writable(path, text, lines):
 # Download and install commands told to skip TLS or signature checks; shared with the workflow rule ACR-GHA-021.
 # curl's -k is its own only up to the end of its command (&&, ; or |): kubectl apply -k, sort -k 2 and kill -KILL after
 # it are not, and neither is -K, which names a config file. An & alone is part of a URL's query string.
-VERIFICATION_OFF = re.compile(r"\bcurl\b[^|&;\n]*(?:&(?!&)[^|&;\n]*)*\s(-(?-i:[a-zA-Z]*k[a-zA-Z]*)|--insecure)\b"
-                              r"|\bwget\b[^|\n]*--no-check-certificate"
+# From the last curl before the option: from each of them, a long line would be read to its end again and again.
+VERIFICATION_OFF = re.compile(r"\bcurl\b(?:(?!\bcurl\b)(?:[^|&;\n]|&(?!&)))*\s(-(?-i:[a-zA-Z]*k[a-zA-Z]*)|--insecure)\b"
+                              r"|\bwget\b(?:(?!\bwget\b)[^|\n])*--no-check-certificate"
                               r"|--trusted-host\b|strict-ssl(\s+|=)false|--allow-untrusted\b|--allow-unauthenticated\b"
                               r"|--nogpgcheck\b|http\.sslVerify(\s+|=)false\b|GIT_SSL_NO_VERIFY|PIP_TRUSTED_HOST", re.I)
 
@@ -357,16 +364,21 @@ def copy_from_pin(path, text, lines):
     instructions = list(_instructions(lines))
     stages = {m.group(1).lower() for *_, text in instructions if (m := re.match(r"FROM\s+(?:--\S+\s+)*\S+\s+AS\s+(\S+)", text, re.I))}
     for start, end, text in instructions:
-        m = re.match(r"(?:ONBUILD\s+)?COPY\s+(?:--(?!from=)\S+\s+)*--from=(\S+)", text, re.I)
-        if not m:
-            continue
-        i = next((i for i in range(start, end + 1) if "--from=" in lines[i - 1].lower()), start)
-        ref = m.group(1).strip("\"'")
-        if ref.lower() in stages or ref.isdigit() or "@sha256:" in ref or "$" in ref:
-            continue
-        name = ref.rsplit("/", 1)[-1]
-        if ":" not in name or name.endswith(":latest"):
-            yield make(info, path, i, f"'{ref}' can change between builds.")
+        m = re.match(r"(?:ONBUILD\s+)?COPY\s+(?:--(?!from=)\S+\s+)*--from=(?P<ref>\S+)", text, re.I)
+        for ref in [m.group("ref").strip("\"'")] if m else _mounted_from(text):
+            if ref.lower() in stages or ref.isdigit() or "@sha256:" in ref or "$" in ref:
+                continue
+            i = next((i for i in range(start, end + 1) if re.search(r"\bfrom=[\"']?" + re.escape(ref), lines[i - 1], re.I)), start)
+            name = ref.rsplit("/", 1)[-1]
+            if ":" not in name or name.endswith(":latest"):
+                yield make(info, path, i, f"'{ref}' can change between builds.")
+
+
+def _mounted_from(text: str) -> list[str]:
+    """What the mounts of a RUN take files from: RUN --mount=from=ghcr.io/astral-sh/uv,source=/uv,target=/bin/uv uv sync."""
+    flags = re.match(r"(?:ONBUILD\s+)?RUN((?:\s+--\S+)+)", text, re.I)
+    mounts = re.findall(r"--mount=(\S+)", flags.group(1), re.I) if flags else []
+    return [option[5:] for mount in mounts for option in mount.strip("\"'").split(",") if option.lower().startswith("from=")]
 
 
 # pip and npm options whose value is the next word (pip install --help, npm help install).
@@ -382,6 +394,8 @@ OPTIONS_WITH_VALUES = {"-r", "--requirement", "-e", "--editable", "-t", "--targe
                        "--build-constraint", "--build-constraints", "-b", "--extra", "--refresh-package"}
 
 
+# pip's short options written as one word, the last of which takes a value: -Ur requirements.txt is -U -r requirements.txt.
+PIP_BUNDLE = re.compile(r"(?<!\S)-([qvUI]{1,4})([rectif])(?=\s)")
 NPM_SCOPED = re.compile(r"@[\w.-]+/[\w.-]+(@\S+)?")      # @scope/package, not a path
 
 
@@ -421,7 +435,7 @@ def unpinned_install(path, text, lines):
             if m.group("go"):
                 loose_all.append(f"'{m.group('go')}' moves with the branch")
                 continue
-            args = _words(m.group("pip") or m.group("npm") or "")
+            args = _words(PIP_BUNDLE.sub(r"-\1 -\2", m.group("pip")) if m.group("pip") else m.group("npm") or "")
             if m.group("npm") is not None and not {"-g", "--global", "--location=global"} & set(args):
                 continue                               # without the flag, before or after the package, package.json pins it
             # The word after an option that takes a value is that value, not a package: --only-binary :all:,

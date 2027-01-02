@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import functools
 import re
+from itertools import islice
 
 from ..models import Severity
 from .base import LINE_FILTERS, is_fixture, line_matches, make, rule
@@ -158,7 +159,7 @@ def image_pin(path, text, lines):
     for i, line in enumerate(lines, start=1):
         if "{{" in line or i in policies:
             continue
-        for ref in _images(re.sub(r"(^|\s)#.*", "", line), lines[i:]):
+        for ref in _images(re.sub(r"(^|\s)#.*", "", line), lines, i):
             if not _pinned(ref):
                 yield make(info, path, i, f"Image '{ref}' can change underneath you.")
 
@@ -168,12 +169,12 @@ def image_pin(path, text, lines):
 IMAGE = re.compile(r"(^\s*(?:-\s*)?|[{,]\s*)image\s*:\s*(?:&\S+\s+)?")
 
 
-def _images(line: str, after: list[str]):
+def _images(line: str, lines: list[str], after: int):
     """The images a line names. A block scalar (image: >-) has its text on the next line that has any."""
     for m in IMAGE.finditer(line):
         value = line[m.end():]
         if re.fullmatch(r"[|>][-+\d]*\s*", value):
-            value = next((text.strip() for text in after if text.strip()), "")
+            value = next((text.strip() for text in islice(lines, after, None) if text.strip()), "")
         ref = re.match(r"['\"]?([^'\"\s,{}\[\]]+)", value)
         if ref and ref.group(1) not in ("null", "~"):
             yield ref.group(1)
@@ -600,6 +601,16 @@ def configmap_credentials(path, text, lines):
                            f"ConfigMap '{_map(doc.get('metadata')).get('name', '')}' key '{key}' holds a credential (not shown).")
 
 
+def _everyone(peer) -> bool:
+    """Whether a from: entry leaves nobody out: every namespace and no label asked of the pod, or every address."""
+    peer = _map(peer)
+    if "namespaceSelector" in peer:
+        pods = peer.get("podSelector", {})
+        return all(isinstance(s, dict) and not any(s.values()) for s in (peer["namespaceSelector"], pods))
+    block = _map(peer.get("ipBlock"))
+    return block.get("cidr") in ("0.0.0.0/0", "::/0") and not block.get("except")
+
+
 @rule("ACR-K8S-019", "NetworkPolicy allows all ingress traffic", Severity.MEDIUM, "kubernetes", ["kubernetes"],
       fix="Replace the empty ingress rule ({}) with from: selectors (podSelector / namespaceSelector) and ports for the "
           "callers that actually need access.",
@@ -609,7 +620,8 @@ def allow_all_ingress(path, text, lines):
     for doc in _docs(text, {"NetworkPolicy"}):
         spec = _map(doc.get("spec"))
         # An empty from: is no from: at all, which is everyone; a rule that lists ports is about those ports.
-        empty = [r for r in _seq(spec.get("ingress")) if r is None or isinstance(r, dict) and not r.get("from") and not r.get("ports")]
+        empty = [r for r in _seq(spec.get("ingress")) if r is None or isinstance(r, dict) and not r.get("ports")
+                 and (not r.get("from") or any(_everyone(peer) for peer in _seq(r.get("from"))))]
         if empty:
             yield make(info, path, _at_item(spec, "ingress", empty[0]),
                        f"NetworkPolicy '{_map(doc.get('metadata')).get('name', '')}' admits traffic from every pod and namespace.")

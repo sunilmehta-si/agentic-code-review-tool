@@ -41,34 +41,49 @@ def prompt_injection(path, text, lines):
         yield f
 
 
-SYSTEM_PROMPT_AT = re.compile(r"""(?:["']?\brole["']?\s*:\s*["']system["']\s*,\s*["']?content["']?\s*:"""
-                              r"""|\bsystem(?:_prompt|_message)?\s*=(?!=)"""
+# OpenAI's reasoning models call the system message "developer", and Gemini calls the prompt system_instruction.
+SYSTEM_PROMPT_AT = re.compile(r"""(?:["']?\brole["']?\s*:\s*["'](?:system|developer)["']\s*,\s*["']?content["']?\s*:"""
+                              r"""|\(\s*["']system["']\s*,"""                     # LangChain's messages: ("system", "You are ...")
+                              r"""|\bsystem(?:_prompt|_message|_instruction)?\s*=(?!=)"""
                               r"""|\bSystemMessage\(\s*(?:content\s*=)?"""
-                              r"""|(?P<js>\bsystem\s*:))\s*\(?\s*""")
+                              r"""|(?P<js>\bsystem\s*:|\bsystem(?:Prompt|Message|Instruction)\s*(?::|=(?!=))))\s*\(?\s*""")
 F_PREFIX = re.compile(r"[rR]?[fF]|[fF][rR]")
+PLUS = re.compile(r"\s*\+\s*")
+# A name or a call, not another literal nor a constant: "You are a bot. " + RULES says the same to everybody.
+ADDED_VALUE = re.compile(r"(?![rRbBuUfF]{1,2}[\"'])(?![A-Z][A-Z\d_]*\b(?![.(\[]))[A-Za-z_]")
 SPACE, SPACE_ON_THE_LINE = re.compile(r"\s*"), re.compile(r"[ \t]*")
 
 
 def _takes_a_value(text: str, pos: int, template_only: bool = False, bracketed: bool = False) -> int | None:
     """Where the string that opens at `pos` has a value put into it: {x} in an f-string, which may be one of several
-    literals written side by side (on the following lines too, inside brackets), or ${x} in a template literal.
-    {{ and }} are braces, not values."""
+    literals written side by side (on the following lines too, inside brackets), or ${x} in a template literal; or has one
+    put after it, with .format( or a +. {{ and }} are braces, not values."""
     while True:
         if text.startswith("`", pos):
             end = text.find("`", pos + 1)
             at = text.find("${", pos, end if end != -1 else len(text))
-            return at if at != -1 else None
-        if template_only:
+            if at != -1 or end == -1:
+                return at if at != -1 else None
+            end += 1
+        elif template_only:
             return None
-        prefix = F_PREFIX.match(text, pos)
-        start = prefix.end() if prefix else pos
-        end = _string_end(text, start)
-        if end is None:
-            return None
-        if prefix:
-            value = next((b for b in re.finditer(r"\{\{|\}\}|\{", text[start:end]) if b.group() == "{"), None)
-            if value:
-                return start + value.start()
+        else:
+            prefix = F_PREFIX.match(text, pos)
+            start = prefix.end() if prefix else pos
+            end = _string_end(text, start)
+            if end is None:
+                return None
+            if prefix:
+                value = next((b for b in re.finditer(r"\{\{|\}\}|\{", text[start:end]) if b.group() == "{"), None)
+                if value:
+                    return start + value.start()
+            if text.startswith(".format(", end):
+                return end
+        if plus := PLUS.match(text, end):
+            pos = plus.end()
+            if ADDED_VALUE.match(text, pos):
+                return pos
+            continue
         pos = (SPACE if bracketed else SPACE_ON_THE_LINE).match(text, end).end()
 
 
@@ -274,7 +289,7 @@ def system_prompt_secret(path, text, lines):
     """A credential is in the prompt when a value is put into it (an f-string field, a + or an environment read named
     like one) or when its text states one: "the admin password is ...", "api key: ...". A prompt that only talks about
     them ("never ask users for their password", "you are a secretary") holds none."""
-    start = re.compile(r"""["']role["']\s*:\s*["']system["']|\bsystem(_prompt|_message)?\s*=|SystemMessage\(""", re.I)
+    start = re.compile(r"""["']role["']\s*:\s*["'](?:system|developer)["']|\bsystem(_prompt|_message|_instruction)?\s*=|SystemMessage\(""", re.I)
     for f in line_matches(system_prompt_secret.info, path, lines, start):
         rest = lines[f.line - 1][start.search(lines[f.line - 1]).end():]
         # a triple-quoted prompt goes on below: what the line holds of it is its text
@@ -301,14 +316,18 @@ def unbounded_agent_loop(path, text, lines):
     explicit = re.compile(r"\b(max_iterations|max_turns|max_steps|recursion_limit)\s*=\s*(None|-1|float\(['\"]inf)")
     training = _training_steps(text)
     yield from (f for f in _code_matches(info, path, text, lines, explicit) if f.line not in training)
-    agentic = re.compile(r"tool_calls|tool_use|stop_reason|finish_reason|run_tool|execute_tool|\.invoke\(|\.step\(")
-    bounded = re.compile(r"max_(steps|iterations|turns|tool_calls)|\bstep(s)?\s*[<>]=?|\biteration|\bturns?\s*[<>]=?|budget|timeout")
+    agentic = re.compile(r"tool_calls|tool_use|stop_reason|finish_reason|run_tool|execute_tool|\.invoke\(|\.step\(|toolCalls|finishReason|(?:run|execute|call)Tool\(")
+    bounded = re.compile(r"max_(steps|iterations|turns|tool_calls)|\bstep(s)?\s*[<>]=?|\biteration|\bturns?\s*[<>]=?|budget|timeout"
+                         r"|(?i:max_?(?:steps|iterations|turns|rounds|loops|tool_?calls))")
     for i, line in enumerate(lines, start=1):
-        if not re.match(r"^\s*while\s+(True|1)\s*:", line):
+        loop = re.match(r"^\s*(?:(?P<python>while\s+(True|1)\s*:)|while\s*\(\s*(?:true|1)\s*\)|for\s*\(\s*;\s*;\s*\))", line)
+        if not loop:
             continue
         body = "\n".join(lines[i:i + 30])
+        if not loop.group("python") and re.search(r"await\s+\w+\.(?:next|read)\(\)", body):       # JavaScript reading a stream to its end
+            continue
         if agentic.search(body) and not bounded.search(body):
-            yield make(info, path, i, "A `while True` agent loop only stops when the model decides to.")
+            yield make(info, path, i, f"A `{'while True' if line.lstrip().startswith('while') else 'for (;;)'}` agent loop only stops when the model decides to.")
 
 
 # max_steps=-1 is how Hugging Face's TrainingArguments, the configs built on it (SFTConfig, GRPOConfig) and Lightning's

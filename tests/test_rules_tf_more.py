@@ -1,7 +1,7 @@
 import time
 import unittest
 
-from agentic_code_review.rules.base import run_rules
+from agentic_code_review.rules.base import REGISTRY, run_rules
 
 TF = {"terraform"}
 
@@ -393,3 +393,16 @@ class LongFiles(unittest.TestCase):
     def test_a_file_that_ends_inside_a_statement(self):
         for effect, lines in (("Allow", [3]), ("Deny", [])):
             self.assertEqual(found(f'statement {{\n  effect = "{effect}"\n  actions = ["*"]\n', "ACR-TF-004"), [(n, "") for n in lines], effect)
+
+    def test_thousands_of_settings_to_place_in_thousands_of_blocks(self):
+        trail = 'resource "aws_cloudtrail" "t" {\n enable_logging=false\n}\n'
+        url = 'resource "aws_lambda_function_url" "u" {\n authorization_type="NONE"\n}\n'
+        cluster = 'module "a" { public_access_cidrs = ["10.0.0.0/8"] }\n' * 11_000 + "endpoint_public_access=true\n" * 14_000
+        project = 'resource "google_project" "p" {}\n' * 15_000 + "deletion_protection=false\n" * 18_000
+        for rule, text, count in (("ACR-TF-011", trail * 16_000, 16_000), ("ACR-TF-013", url * 13_000, 13_000),
+                                  ("ACR-TF-005", cluster, 14_000), ("ACR-TF-007", project, 18_000)):
+            check = next(fn for info, fn in REGISTRY if info.rule_id == rule)
+            start = time.perf_counter()
+            lines = [f.line for f in check("main.tf", text, text.splitlines())]
+            self.assertLess(time.perf_counter() - start, 1.5, rule)                 # took 2 to 7 seconds
+            self.assertEqual(len(lines), count, rule)

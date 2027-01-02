@@ -74,8 +74,11 @@ def sql_formatting(path, text, lines):
         f.end_line = last if last > line else None
         yield f
     for m in sql_go.finditer(text):
-        call = _bracketed(text, m.start(), "(")
         if m.group("literal") is not None and not _joined_in_go(text, m.end()):
+            continue
+        call = _bracketed(text, m.start(), "(")
+        # a web framework's c.Query("filter" + name) reads the address; Where and Raw take a piece of a statement
+        if m.group(1) not in ("Where", "Raw") and not _may_be_sql(_go_literals(call)):
             continue
         sprintf = _bracketed(text, m.end() - 1, "(") if m.group("literal") is None else ""
         if _only_marks(GO_STRING.sub("", sprintf).strip("(), \t\n").split(",") if sprintf else _put_in(text, m.end())):
@@ -87,13 +90,14 @@ def sql_formatting(path, text, lines):
 
 # A Prometheus client's method is called query as well, and PromQL has no placeholders to pass a value through. What only
 # PromQL has: a range (x[5m], also with the window filled in), an aggregation that opens an expression, its functions, a
-# label matcher.
+# label matcher, an offset that is a time (5m, or a value after a selector: SQL's is a number, after its limit).
 PROMQL = re.compile(r"""\[(?:\d+[smhdwy]|%[sdv]|\$?\{[^{}\n]*\})+(?::[^\]\n]*)?\]"""
                     r"""|[("'`,*/+<>=-]\s*(?:sum|avg|min|max|count|group|stddev|stdvar|topk|bottomk|quantile|count_values)\s*(?:(?:by|without)\s*)?\("""
                     r"""|\b(?:i?rate|increase|i?delta|histogram_quantile|label_replace|predict_linear|\w+_over_time)\s*\("""
-                    r"""|\w\{+\s*\w+\s*(?:=~|!~|!=|=)\s*\\?["'%]""")
+                    r"""|\w\{+\s*\w+\s*(?:=~|!~|!=|=)\s*\\?["'%]"""
+                    r"""|\boffset\s+-?(?:\d+|\$?\{[^{}\n]*\})[smhdwy]|(?:[\w)\]]|\}\})\s+offset\s+-?\$?[{%]""")
 # One of SQL's own words followed by what it takes; a label named from, or verb="update", is neither.
-SQL_WORD = re.compile(r"""\b(?:select|insert|update|delete|from|where|into|join|values|having|merge|truncate|drop|alter|create)\s+[\w*"'`({%$\[]""", re.I)
+SQL_WORD = re.compile(r"""\b(?:select|insert|update|delete|from|where|into|join|values|having|merge|truncate|drop|alter|create|limit)\s+[\w*"'`({%$\[]""", re.I)
 
 
 def _is_promql(call: str) -> bool:
@@ -110,8 +114,14 @@ SQL_CLAUSE = re.compile(r"(?<![\w-])(?:select|from|where|into|join|union|having|
                         r"|on\s+conflict)\b(?!=)|\b(?:sum|count|min|max|avg)\s*\(", re.I)
 
 
+# InfluxDB's Flux opens with from(bucket: "b") and pipes the rows on.
+FLUX = re.compile(r"\bfrom\(\s*bucket(?:ID)?\s*:")
+
+
 def _may_be_sql(literals: str) -> bool:
     """False for text that has words and none of SQL's own; a statement that is all variables may be anything."""
+    if FLUX.search(literals):
+        return False
     return not re.search(r"[A-Za-z]", literals) or bool(SQL_VERB.search(literals) or SQL_CLAUSE.search(literals))
 
 
@@ -137,6 +147,18 @@ def _literals(text: str, pos: int) -> str:
 
 GO_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"|`[^`]*`')
 PLUS = re.compile(r"\s*\+\s*")
+GO_VERB = re.compile(r"%[-+# 0]{0,5}(?:\[\d+\])?[a-zA-Z]")
+
+
+def _go_literals(call: str) -> str:
+    """The words of the string literals that open near the start of a Go call, one literal to a line, with a NUL for each
+    value that Sprintf puts in."""
+    out, pos = [], 0
+    while quote := re.compile("[\"`]").search(call, pos, 1000):
+        literal = GO_STRING.match(call, quote.start())
+        out.append(literal.group()[1:-1].replace("\\n", "\n") if literal else "")
+        pos = (literal or quote).end()
+    return GO_VERB.sub("\0", "\n".join(out))
 
 
 def _joined_in_go(text: str, pos: int) -> bool:
@@ -189,8 +211,9 @@ def _only_marks(values: list[str]) -> bool:
 
 
 # SQLAlchemy takes the statement wrapped: session.execute(text(f"SELECT ...")), and TypeScript names the rows' type first:
-# pool.query<User[]>(...).
-SQL_CALL = re.compile(r"\.(execute|executemany|raw|query)(?:<[^()\n]{1,200}>)?\(\s*(?:(?:\w+\.)?text\(\s*)?", re.I)
+# pool.query<User[]>(...). Prisma's $queryRaw`...` is a tagged template, which makes each value a parameter; the two calls named
+# Unsafe take the text as it is.
+SQL_CALL = re.compile(r"\.(execute|executemany|raw|query|\$(?:query|execute)RawUnsafe)(?:<[^()\n]{1,200}>)?\(\s*(?:(?:\w+\.)?text\(\s*)?", re.I)
 F_STRING = re.compile(r"""(?:[rR]?[fF]|[fF][rR])["']""")
 PLAIN_STRING = re.compile(r"""[rRbBuU]{0,2}("{3}|'{3}|"|')""")
 BETWEEN = re.compile(r"(?:\s|\\\n)*")
@@ -248,7 +271,7 @@ def shell_injection(path, text, lines):
     js = re.compile(r"""(\b(child_process|childProcess|cp)\.|child_process["']\)\.|(?<![\w.$]))exec(Sync)?\(\s*""")  # acr:ignore
     # a shell asked to parse a command that is not one literal closing the call: the third argument starts with
     # something other than a quote (a variable, a Sprintf), or is a literal followed by a + rather than the )
-    go = re.compile(r"""\bexec\.Command(Context)?\(\s*""" + GO_CONTEXT + r""""(/bin/)?(sh|bash|zsh|dash|cmd|powershell)(\.exe)?",\s*"(-c|/[cC])",\s*"""
+    go = re.compile(r"""\bexec\.Command(Context)?\(\s*""" + GO_CONTEXT + r""""((/usr)?/bin/)?(sh|bash|zsh|dash|cmd|powershell)(\.exe)?",\s*"(-[a-z]{0,4}c|/[cC])",\s*"""
                     r"""(?:[^\s"]|"[^"]*"\s*[^\s)])""")
     # Python: the whole call is read, since shell=True is often on a later line of it, under whatever name the file gave
     # subprocess or its functions. A docstring or a message that shows a call makes none.
@@ -267,7 +290,7 @@ def shell_injection(path, text, lines):
             f.end_line = last if last > line else None
         yield f
     built = {}                                          # line of the call -> where its command has a value put into it
-    for m in js.finditer(text) if not path.endswith((".py", ".pyi", ".go")) else ():
+    for m in [*js.finditer(text), *_promised_exec(text)] if not path.endswith((".py", ".pyi", ".go")) else ():
         joined = re.compile(r"[^)\n]*\+").match(text, m.end())
         end = _template_value(text, m.end()) if text.startswith("`", m.end()) else joined and joined.end()
         if end:
@@ -281,7 +304,14 @@ def shell_injection(path, text, lines):
     yield from _report_spans(info, path, text, lines, calls.values(), "")
 
 
+def _promised_exec(text: str) -> list[re.Match[str]]:
+    """Calls of exec by the name that a file gives its promise form: const execAsync = promisify(exec)."""
+    names = set(re.findall(r"(?<![\w$.])([\w$]+)\s*=\s*(?:\w+\.)?promisify\(\s*(?:\w+\.)?exec\s*\)", text))
+    return [m for m in re.finditer(r"(?<![\w$.])([\w$]+)\(\s*", text) if m.group(1) in names] if names else []
+
+
 RUNNERS = ("run", "call", "Popen", "check_output", "check_call")
+ALWAYS_A_SHELL = {"os": ("system", "popen"), "subprocess": ("getoutput", "getstatusoutput"), "asyncio": ("create_subprocess_shell",)}
 
 
 def _imported(text: str, module: str) -> tuple[set[str], dict[str, str]]:
@@ -303,13 +333,14 @@ def _imported(text: str, module: str) -> tuple[set[str], dict[str, str]]:
 
 def _shell_calls(text: str):
     """Calls that hand a string to a shell: subprocess's runners (group "run", which still need shell=True) and
-    os.system and os.popen (group "sh")."""
-    sub, sub_names = _imported(text, "subprocess")
-    os_, os_names = _imported(text, "os")
+    the calls that always start one, os.system and os.popen, subprocess.getoutput and asyncio's (group "sh")."""
+    imported = {module: _imported(text, module) for module in ALWAYS_A_SHELL}
+    sub, sub_names = imported["subprocess"]
     bare_run = [n for n, fn in sub_names.items() if fn in RUNNERS]
-    bare_sh = [n for n, fn in os_names.items() if fn in ("system", "popen")]
+    bare_sh = [n for module, (_, names) in imported.items() for n, fn in names.items() if fn in ALWAYS_A_SHELL[module]]
     alt = lambda names: "|".join(map(re.escape, sorted(names)))   # noqa: E731
-    parts = [rf"(?P<run>\b(?:{alt(sub)})\.(?:{'|'.join(RUNNERS)})\()", rf"(?P<sh>\b(?:{alt(os_)})\.(?:system|popen)\()"]
+    always = [rf"(?:{alt(names)})\.(?:{alt(ALWAYS_A_SHELL[module])})" for module, (names, _) in imported.items()]
+    parts = [rf"(?P<run>\b(?:{alt(sub)})\.(?:{'|'.join(RUNNERS)})\()", rf"(?P<sh>\b(?:{'|'.join(always)})\()"]
     if bare_run:
         parts[0] = parts[0][:-1] + rf"|(?<![\w.])(?<!def )(?:{alt(bare_run)})\()"
     if bare_sh:
@@ -369,8 +400,11 @@ def unsafe_deserialise(path, text, lines):
               if re.search(r"\ballow_pickle\s*=\s*True\b", _bracketed(text, m.start(), "("))]
     # ruamel.yaml's `yaml = YAML()` is safe or round-trip unless told otherwise, and its load takes no Loader
     if not RUAMEL.search(text):
-        spans += [m.start() for m in _calls_to(text, "yaml", ("load", "load_all"))
-                  if not re.search(r"SafeLoader|BaseLoader", _bracketed(text, m.start(), "("))]
+        safe = _safe_loaders(text)
+        for m in _calls_to(text, "yaml", ("load", "load_all")):
+            call = _bracketed(text, m.start(), "(")
+            if not re.search(r"SafeLoader|BaseLoader", call) and safe.isdisjoint(re.findall(r"[=,]\s*(\w+)\s*(?=[,)])", call)):
+                spans.append(m.start())
     strings = _python_strings(text)
     spans = [pos for pos in spans if not _within(strings, pos)]
     first = {_line(text, pos): pos for pos in sorted(spans, reverse=True)}          # one finding for a line
@@ -380,6 +414,18 @@ def unsafe_deserialise(path, text, lines):
 PICKLES = {"pickle": ("load", "loads", "Unpickler"), "cPickle": ("load", "loads", "Unpickler"), "_pickle": ("load", "loads", "Unpickler"),
            "dill": ("load", "loads", "Unpickler"), "joblib": ("load",), "pandas": ("read_pickle",), "pd": ("read_pickle",),
            "yaml": ("unsafe_load", "unsafe_load_all"), "shelve": ("open",)}       # a shelf unpickles what is read from it
+
+
+SAFE_LOADER = r"(?:\w+\.)?C?(?:Safe|Base)Loader\b"
+
+
+def _safe_loaders(text: str) -> set[str]:
+    """What the file calls a safe YAML loader of its own: a class made from one, or the C loader under another name, which
+    PyYAML's documentation imports with the Python one to fall back on. A name that is also given another loader is not one."""
+    named = re.finditer(rf"^[ \t]*class[ \t]+(\w+)\([ \t]*{SAFE_LOADER}|\bC?(?:Safe|Base)Loader[ \t]+as[ \t]+(\w+)"
+                        rf"|^[ \t]*(\w+)[ \t]*=[ \t]*(?:getattr\([^()\n]*[ \t])?{SAFE_LOADER}", text, re.M)
+    other = re.findall(r"\bC?(?:Full|Unsafe)?Loader[ \t]+as[ \t]+(\w+)", text)
+    return {next(filter(None, m.groups())) for m in named} - set(other)
 
 
 def _calls_to(text: str, module: str, functions: tuple[str, ...], *usual: str):
@@ -396,6 +442,10 @@ def _calls_to(text: str, module: str, functions: tuple[str, ...], *usual: str):
 RUAMEL = re.compile(r"""^[ \t]*yaml\s*=\s*(\w+\.)*YAML\((?![^)\n]*["']unsafe["'])""", re.M)
 
 
+# A setting given its value: DEBUG = True in a module or a class, app.config["DEBUG"] = True, or "DEBUG": True in a dict.
+SET = r"(?:[\"']\])?[\"']?\s*[=:]\s*"
+
+
 @rule("ACR-APP-005", "TLS certificate verification disabled", Severity.MEDIUM, "app-security", PY + JS + GO,
       fix="Keep verification on. If a private CA is needed, point the client at that CA bundle (RootCAs in Go) instead.")
 def tls_off(path, text, lines):
@@ -404,9 +454,10 @@ def tls_off(path, text, lines):
         return
     # requests' and httpx's verify, the Kubernetes client's verify_ssl, Elasticsearch's verify_certs; the ssl module's own
     # verify_mode, and urllib3's cert_reqs, which takes its name as a string too
-    pat = re.compile(r"(?P<name>\w*verify(?:_ssl|_tls|_certs?)?)\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0|ssl\._create_unverified_context"
+    pat = re.compile(r"(?<!\w)(?P<name>\w*verify(?:_ssl|_tls|_certs?)?)\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED" + SET + r"['\"]?0|ssl\._create_unverified_context"
                      r"|(?:\b(?:verify_mode\s*|cert_reqs)|\.cert_reqs\s*)=\s*['\"]?(?:ssl\.)?CERT_NONE\b"
-                     r"|InsecureSkipVerify:\s*true\b|\.InsecureSkipVerify\s*=\s*true\b|grpc\.WithInsecure\(\)")
+                     r"|InsecureSkipVerify:\s*true\b|\.InsecureSkipVerify\s*=\s*true\b|grpc\.WithInsecure\(\)"
+                     r"|\bTCPConnector\([^()\n]{0,200}\bssl\s*=\s*False\b")                         # aiohttp's; a database's ssl=False is no TLS at all
     # skip_verify=False leaves verification on, and jwt.decode's verify is about the token (ACR-APP-008).
     jwt = [(m.start(), m.start() + len(_bracketed(text, m.start(), "("))) for m in re.finditer(r"\bjwt\.decode\(", text)]
     on = {_line(text, m.start()) for m in pat.finditer(text)
@@ -422,7 +473,9 @@ NEGATED = re.compile(r"(?i)skip|disable|insecure|bypass|without|(?:^|_)(?:no|not
 def debug_on(path, text, lines):
     # asyncio's debug mode logs slow callbacks; it serves nobody a debugger.
     yield from _calls_with(debug_on.info, path, text, lines, r"(?<!\basyncio)\.run\(", r"\bdebug\s*=\s*True\b")
-    yield from _code_matches(debug_on.info, path, text, lines, re.compile(r"^\s*DEBUG\s*=\s*True\b"))
+    # and as Flask sets it on the application: app.debug = True, app.config["DEBUG"] = True; a test client shows nobody a debugger
+    flask = "" if _is_test(path) else r"|\bapp(?:lication)?\.(?:debug|config\[[\"']DEBUG[\"']\])\s*=\s*True\b"
+    yield from _code_matches(debug_on.info, path, text, lines, re.compile(r"^\s*DEBUG\s*=\s*True\b" + flask))
 
 
 @rule("ACR-APP-007", "Weak hash used for security", Severity.LOW, "app-security", PY + JS + GO,
@@ -435,7 +488,7 @@ def weak_hash(path, text, lines):
         return
     if path.endswith(".go") and _is_test(path):
         return
-    pat = re.compile(r"createHash\(\s*['\"](md5|sha1)['\"]|\b(md5|sha1)\.(New|Sum)\(")   # acr:ignore[ACR-APP-007]
+    pat = re.compile(r"createHash\(\s*['\"`](?i:md5|sha-?1)['\"`]|\b(md5|sha1)\.(New|Sum)\(")   # acr:ignore[ACR-APP-007]
     yield from _code_matches(weak_hash.info, path, text, lines, pat)
 
 
@@ -472,21 +525,31 @@ def jwt_unverified(path, text, lines):
         yield from _calls_with(jwt_unverified.info, path, text, lines, r"\bjwt\.decode\(", r"\bverify\s*=\s*False\b")
 
 
+# A response header given its value, by a call, in an object or through brackets: ("Name", "x"), "Name": "x", ["Name"] = "x".
+HEADER = r"[\"'](?:\]\s*=|\s*[,:])\s*"
+
+
 @rule("ACR-APP-009", "CORS allows any origin together with credentials", Severity.HIGH, "app-security", PY + JS + GO,
       fix="List the exact trusted origins. Never combine a wildcard or reflected origin with credentials (cookies, auth headers).",
       references=["https://developer.mozilla.org/en-US/docs/Web/HTTP/CORS"])
 def cors_wildcard(path, text, lines):
     """Go: rs/cors with every origin allowed, gin-contrib's allow-all flag, or the two response headers written by hand
     with a wildcard and credentials on. Browsers refuse that pair, but a server that reflects the Origin header
-    instead is the usual next step, so the intent is what is reported."""
+    instead is the usual next step, so the intent is what is reported. Not in a test, whose servers no browser visits."""
+    if _is_test(path):
+        return
     creds = re.compile(r"allow_credentials\s*=\s*True|supports_credentials\s*=\s*True|credentials\s*:\s*true"
-                       r"|AllowCredentials:\s*true|Access-Control-Allow-Credentials\",\s*\"true", re.I)
+                       r"|AllowCredentials:\s*true|Access-Control-Allow-Credentials" + HEADER + r"[\"']?true", re.I)
     if not creds.search(text):
         return
-    wildcard = re.compile(r"""allow_origins\s*=\s*\[\s*["']\*["']|origins\s*=\s*["']\*["']|origin\s*:\s*(["']\*["']|true\b)"""
+    wildcard = re.compile(r"""(?i:origins)\s*(?::[^=\n]{1,80})?=\s*\[\s*["']\*["']|origins\s*=\s*["']\*["']|origin\s*:\s*(["']\*["']|true\b)"""
                           r"""|CORS\([^)]*resources\s*=\s*\{[^}]*["']origins["']\s*:\s*["']\*["']"""
-                          r"""|AllowedOrigins:\s*\[\]string\{\s*"\*"|AllowAllOrigins:\s*true|Access-Control-Allow-Origin",\s*"\*\"""")   # acr:ignore[ACR-APP-009]
+                          r"""|AllowedOrigins:\s*\[\]string\{\s*"\*"|AllowAllOrigins:\s*true|Access-Control-Allow-Origin""" + HEADER + r"""["']\*["']""")   # acr:ignore[ACR-APP-009]
     yield from line_matches(cors_wildcard.info, path, lines, wildcard)
+    # Flask-CORS answers every origin with its own name unless the call or the application's settings list them
+    if path.endswith((".py", ".pyi")) and not re.search(r"\bCORS_(?:ORIGINS|RESOURCES)\b", text):
+        yield from _calls_with(cors_wildcard.info, path, text, lines, r"(?<![\w.])CORS\(",
+                               r"(?s)\A(?!.*(?:\borigins\b|\bresources\b|\*\*)).*\bsupports_credentials\s*=\s*True\b")
 
 
 @rule("ACR-APP-010", "Predictable random numbers used for a secret value", Severity.MEDIUM, "app-security", PY + JS + GO,
@@ -521,7 +584,8 @@ def weak_random(path, text, lines):
 JOIN = re.compile(r"""\s*["'][^"'\n]*["']\.join\(""")
 
 # A name that holds a secret, up to the = or : that gives it its value (:= in Go), not the == of a comparison.
-SECRET_NAME = re.compile(r"""(?i)\b(?P<name>\w*(?:token|secret|passw|nonce|(?<![a-z])otp|(?-i:Otp|OTP)|salt|session_?id|csrf|api_?key|reset_?code|"""
+# The whole word is looked past first: one with no = or : after it is no name, however often it says token.
+SECRET_NAME = re.compile(r"""(?i)\b(?=\w+["']?\s*[:=])(?P<name>\w*(?:token|secret|passw|nonce|(?<![a-z])otp|(?-i:Otp|OTP)|salt|session_?id|csrf|api_?key|reset_?code|"""
                          r"""verification_?code)\w*)["']?\s*(?::=|:(?!=)[^=\n,(){}\[\]]*=(?!=)|[:=](?!=))""")
 # What a language model reads and writes: num_tokens, max_tokens, token_count, token_ids, prompt_tokens, tokenizer.
 MODEL_TOKENS = re.compile(r"(?i)(?!.*(?:auth|access|csrf|refresh|reset|session|bearer|secret|api))"
@@ -559,8 +623,8 @@ def xxe(path, text, lines):
           "otherwise attackers use your domain to send users to phishing pages.",
       references=["https://cheatsheetseries.owasp.org/cheatsheets/Unvalidated_Redirects_and_Forwards_Cheat_Sheet.html"])
 def open_redirect(path, text, lines):
-    pat = re.compile(r"\b(redirect|HttpResponseRedirect|RedirectResponse)\(\s*request\.(args|GET|POST|form|values|query_params)\b"
-                     r"|\bres\.redirect\(\s*(\d{3}\s*,\s*)?req\.(query|params|body)\."
+    pat = re.compile(r"\b(redirect|HttpResponseRedirect|RedirectResponse)\(\s*(?:self\.)?request\.(args|GET|POST|form|values|query_params)\b"
+                     r"|\bres\.redirect\(\s*(\d{3}\s*,\s*)?req\.(query|params|body)[.\[]"
                      r"|\bhttp\.Redirect\(\s*\w+,\s*\w+,\s*(r|req|request)\.(URL\.Query\(\)\.Get|FormValue|PostFormValue|URL\.Query\(\)\[)"
                      r"|\bc\.Redirect\(\s*[\w.]+,\s*c\.(Query|Param|PostForm|DefaultQuery)\(")
     yield from line_matches(open_redirect.info, path, lines, pat)
@@ -572,14 +636,16 @@ def open_redirect(path, text, lines):
       references=["https://owasp.org/www-community/attacks/Path_Traversal"])
 def path_traversal(path, text, lines):
     # Joined to a directory it still says ../..: open(os.path.join(UPLOADS, request.args["name"])).
-    pat = re.compile(r"\b(open|send_file|FileResponse|os\.remove|os\.unlink|shutil\.rmtree)\(\s*(os\.path\.join\([^()\n]*,\s*)?(f[\"'][^\"']*\{\s*)?request\."
+    pat = re.compile(r"\b(open|send_file|FileResponse|os\.remove|os\.unlink|shutil\.rmtree)\(\s*(os\.path\.join\([^()\n]*,\s*)?(f[\"'][^\"']*\{\s*)?(?:self\.)?request\."
                      r"(args|GET|POST|form|values|query_params|files)\b"
-                     r"|\b(res\.(sendFile|download)|fs\.(readFile|readFileSync|createReadStream|unlink|unlinkSync))\(\s*"
-                     r"(path\.(join|resolve)\([^()\n]*,\s*)?(`[^`]*\$\{\s*)?req\.(query|params|body)\."
+                     r"|\b(res\.(sendFile|download)|(?:fs(?:\.promises)?|fsPromises|fsp)\.(?:(?:readFile|writeFile|appendFile|unlink)(?:Sync)?|createReadStream|createWriteStream))\(\s*"
+                     r"(path\.(join|resolve)\([^()\n]*,\s*)?(`[^`]*\$\{\s*)?req\.(query|params|body)[.\[]"
                      # Go: a file call or a path join whose argument is read from the request or the route
                      r"|\b(os\.(Open|ReadFile|Remove|RemoveAll|Create|WriteFile|Stat)|http\.ServeFile|filepath\.Join|path\.Join)\([^\n]*?"
-                     r"((r|req|request)\.(URL\.Query\(\)\.Get|FormValue|PostFormValue|URL\.Path|PathValue)\(|mux\.Vars\(|chi\.URLParam\(|"
-                     r"c\.(Param|Query|PostForm)\()")
+                     r"((r|req|request)\.(URL\.Query\(\)\.Get|FormValue|PostFormValue|PathValue)\(|mux\.Vars\(|chi\.URLParam\(|"
+                     r"c\.(Param|Query|PostForm)\()"
+                     # the request's own path; Clean of a path that starts at / leaves no .. in it, and path.Join is for URLs
+                     r"|\b(os\.(Open|ReadFile|Remove|RemoveAll|Create|WriteFile|Stat)|filepath\.Join)\((?:(?!Clean\()[^\n]){0,200}?\b(r|req|request)\.URL\.Path\b(?!\.)")
     yield from line_matches(path_traversal.info, path, lines, pat)
 
 
@@ -592,7 +658,7 @@ def weak_tls(path, text, lines):
     since Go 1.22 both clients and servers default to TLS 1.2. Tests pin old versions to test the rejection of them."""
     pat = re.compile(r"\bssl\.PROTOCOL_(SSLv2|SSLv3|TLSv1|TLSv1_1)\b|\bTLSVersion\.(SSLv3|TLSv1|TLSv1_1)\b"
                      r"|\bminVersion\s*:\s*['\"](TLSv1|TLSv1\.1)['\"]|\bsecureProtocol\s*:\s*['\"](SSLv2|SSLv3|TLSv1|TLSv1_1)_method"
-                     r"|\bMinVersion:\s*tls\.(VersionSSL30|VersionTLS10|VersionTLS11)\b")
+                     r"|\bMinVersion(?::|\s*=)\s*tls\.(VersionSSL30|VersionTLS10|VersionTLS11)\b")
     if path.endswith(".go") and _is_test(path):
         return
     yield from _code_matches(weak_tls.info, path, text, lines, pat)
@@ -604,7 +670,7 @@ def weak_tls(path, text, lines):
 def insecure_cookie(path, text, lines):
     """Go: an http.Cookie literal whose Name says session, auth, token, sid or jwt and which does not set both Secure
     and HttpOnly to true (Go's zero values are false, so leaving them out is leaving them off). Tests are skipped."""
-    pat = re.compile(r"\b(SESSION|CSRF)_COOKIE_(SECURE|HTTPONLY)\s*=\s*False\b|\bhttpOnly\s*:\s*false\b")
+    pat = re.compile(r"\b(SESSION|CSRF)_COOKIE_(SECURE|HTTPONLY)" + SET + r"False\b|\bhttpOnly\s*:\s*false\b")
     yield from line_matches(insecure_cookie.info, path, lines, pat)
     if path.endswith((".py", ".pyi")):
         yield from _calls_with(insecure_cookie.info, path, text, lines, r"\bset_cookie\(", r"\b(secure|httponly)\s*=\s*False\b")
@@ -626,9 +692,9 @@ def insecure_cookie(path, text, lines):
           "plain substring matching; a crafted pattern can pin a CPU for minutes.",
       references=["https://owasp.org/www-community/attacks/Regular_expression_Denial_of_Service_-_ReDoS"])
 def regex_injection(path, text, lines):
-    pat = re.compile(r"\bre\.(compile|search|match|fullmatch|findall|sub|split)\(\s*(f[\"'][^\"']*\{\s*)?request\."
+    pat = re.compile(r"\bre\.(compile|search|match|fullmatch|findall|sub|split)\(\s*(f[\"'][^\"']*\{\s*)?(?:self\.)?request\."
                      r"(args|GET|POST|form|values|query_params|json)\b"
-                     r"|\bnew RegExp\(\s*(`[^`]*\$\{\s*)?req\.(query|params|body)\.")
+                     r"|\bnew RegExp\(\s*(`[^`]*\$\{\s*)?req\.(query|params|body)[.\[]")
     yield from line_matches(regex_injection.info, path, lines, pat)
 
 
@@ -650,8 +716,11 @@ def django_allowed_hosts(path, text, lines):
           "with a token header (not a cookie), and say so in a comment.",
       references=["https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html"])
 def csrf_off(path, text, lines):
+    """A test client posts forms without a token, so a test turns the check off for itself."""
+    if _is_test(path):
+        return
     # a class-based view takes the decorator through method_decorator, alone or in a list
-    pat = re.compile(r"^\s*@csrf_exempt\b|^\s*@method_decorator\(\s*[\[(]?[^)\]]*\bcsrf_exempt\b|\bWTF_CSRF_ENABLED\s*[=:]\s*False\b|\bWTF_CSRF_CHECK_DEFAULT\s*[=:]\s*False\b")
+    pat = re.compile(r"^\s*@csrf_exempt\b|^\s*@method_decorator\(\s*[\[(]?[^)\]]*\bcsrf_exempt\b|\bWTF_CSRF_(?:ENABLED|CHECK_DEFAULT)" + SET + r"False\b")
     yield from line_matches(csrf_off.info, path, lines, pat)
 
 

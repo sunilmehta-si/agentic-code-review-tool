@@ -104,6 +104,13 @@ def _blocks(lines: list[str]):
             start = None
 
 
+def _inside(blocks: list[tuple[int, int]], line: int) -> bool:
+    """Whether one of the blocks, which are in order and do not overlap, holds the line. Found with bisect: a file can have
+    thousands of blocks, and thousands of findings to place in them."""
+    at = bisect.bisect_right(blocks, (line, float("inf")))
+    return at > 0 and line <= blocks[at - 1][1]
+
+
 def _open_sources(unit: str) -> list[int]:
     """The lines of `unit`, counted from 0, on which it names the whole internet as a source."""
     at = [m.start("value") + a.start() for m in SOURCES.finditer(unit) for a in ANYWHERE.finditer(m.group("value"))]
@@ -308,8 +315,7 @@ def cluster_endpoint(path, text, lines):
               for setting, networks in (("endpoint_public_access", "public_access_cidrs"),
                                         ("private_cluster_enabled", "authorized_ip_ranges"))}
     for f in _settings(cluster_endpoint.info, path, lines, pat):
-        if not any(setting in code[f.line - 1] and any(start <= f.line <= end for start, end in blocks)
-                   for setting, blocks in listed.items()):
+        if not any(setting in code[f.line - 1] and _inside(blocks, f.line) for setting, blocks in listed.items()):
             yield f
 
 
@@ -365,7 +371,7 @@ def db_protection(path, text, lines):
     pat = re.compile(r"\bdeletion_protection(_enabled)?\s*=\s*false|\bskip_final_snapshot\s*=\s*true|\bprevent_destroy\s*=\s*false")
     compute = [(start, end) for start, end, header in _blocks(lines) if NO_DATA.match(header)]
     for f in _settings(db_protection.info, path, lines, pat):
-        if not any(start <= f.line <= end for start, end in compute):
+        if not _inside(compute, f.line):
             yield f
 
 
@@ -412,7 +418,7 @@ def audit_logging(path, text, lines):
     pat = re.compile(r"\benable_logging\s*=\s*false\b|\binclude_global_service_events\s*=\s*false\b")
     trails = [(start, end) for start, end, header in _blocks(lines) if "aws_cloudtrail" in header]
     for f in _settings(audit_logging.info, path, lines, pat):
-        if any(start <= f.line <= end for start, end in trails):
+        if _inside(trails, f.line):
             yield f
 
 
@@ -431,7 +437,7 @@ def object_acls(path, text, lines):
 def public_function_url(path, text, lines):
     urls = [(start, end) for start, end, header in _blocks(lines) if "aws_lambda_function_url" in header]
     for f in _settings(public_function_url.info, path, lines, re.compile(r'\bauthorization_type\s*=\s*"NONE"')):
-        if any(start <= f.line <= end for start, end in urls):
+        if _inside(urls, f.line):
             yield f
 
 
