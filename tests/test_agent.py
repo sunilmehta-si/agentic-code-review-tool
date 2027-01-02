@@ -651,6 +651,14 @@ class UnquotedValuesTests(unittest.TestCase):
                      'passphrase = "Passphrase"', "cd -- \"$(dirname -- \"$0\")\" && pwd -P", 'private_key: "letsencrypt-account-key"', 'PWD = "base-1"'):
             self.assertEqual(redact(line), line)
 
+    def test_a_value_between_backticks_is_masked(self):
+        from agentic_code_review.agent.redact import redact
+        for line in ("const pass" + "word = `%s`;", "api" + "Key := `%s`", "- ClientSec" + "ret: `%s`", "{db_pass" + "word: `%s`}", "Tok" + "en: `'%s'`"):
+            self.assertEqual(redact(line % self.VALUE), line % "[REDACTED]")
+        for line in ("const token = `${prefix1}-${suffix2}`;", "want := Token: `\"progressToken\":12345`", "const tokenIDs = `[11,12,13,14,15]`", "token: `token-review-1`", "Set password: `<your-password1>`",
+                     "const secretPath = `/run/secrets/db1`", "the token = `Authorization` header", "password: `$DB_PASSWORD1`"):
+            self.assertEqual(redact(line), line)
+
     def test_settings_references_and_code_are_left_to_read(self):
         from agentic_code_review.agent.redact import redact
         for line in ("ENV MAX_TOKENS=4096", "ENV POSTGRES_PASSWORD_FILE=/run/secrets/pg", "ENV API_TOKEN=$API_TOKEN", "ARG GITHUB_TOKEN",
