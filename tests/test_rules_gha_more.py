@@ -35,6 +35,17 @@ class GithubScriptInjection(unittest.TestCase):
         self.assertNotIn("ACR-GHA-002", ids(WF, other, GHA))
 
 
+class ManyScripts(unittest.TestCase):
+    STEP = "      - uses: actions/github-script@v7\n        with:\n          script: |\n            core.info(`${{ github.event.issue.title }}`)\n"
+
+    def test_thousands_of_lines_called_script(self):
+        for body in ("    script: make\n" * 20_000, "      - name: a\n" + "        script: make\n" * 15_000):
+            src = "on: issues\njobs:\n  a:\n    runs-on: ubuntu-latest\n" + body + "    steps:\n" + self.STEP
+            start = time.perf_counter()
+            self.assertEqual([line for line, *_ in found(src, "ACR-GHA-002")], [src.count("\n")])
+            self.assertLess(time.perf_counter() - start, 10)                          # took 33 and 64 seconds
+
+
 class RunMappingsAreNotScripts(unittest.TestCase):
     def test_a_job_named_run_and_defaults_run_do_not_make_env_values_scripts(self):
         src = ("on:\n  issue_comment:\n    types: [created]\ndefaults:\n  run:\n    shell: bash\njobs:\n  run:\n"

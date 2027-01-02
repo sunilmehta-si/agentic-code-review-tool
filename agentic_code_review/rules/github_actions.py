@@ -176,7 +176,13 @@ def _script_block_lines(lines: list[str]) -> set[int]:
     """Line numbers of the `script:` input of actions/github-script steps: JavaScript, where an interpolated value is
     code exactly as it is in a shell `run:` block."""
     out: set[int] = set()
+    dashes: list[tuple[int, int]] = []           # (indent, line) of each `- ` above that no later one at its indent or less replaces
+    steps: dict[int, bool] = {}
     for i, line in enumerate(lines, start=1):
+        if re.match(r"^\s*-\s", line):
+            while dashes and dashes[-1][0] >= _indent(line):
+                dashes.pop()
+            dashes.append((_indent(line), i))
         m = re.match(r"^(\s*)script\s*:", line)
         if not m:
             continue
@@ -187,14 +193,14 @@ def _script_block_lines(lines: list[str]) -> set[int]:
             block.append(j)
         # The step this input belongs to: the nearest `- ` above it at a smaller indent, up to the next line at or
         # left of that dash.
-        start = next((j for j in range(i - 1, 0, -1) if re.match(r"^\s*-\s", lines[j - 1])
-                      and _indent(lines[j - 1]) < len(m.group(1))), None)
+        dash, start = next((above for above in reversed(dashes) if above[0] < len(m.group(1))), (0, None))
         if start is None:
             continue
-        dash = _indent(lines[start - 1])
-        end = next((j for j in range(start + 1, len(lines) + 1)
-                    if lines[j - 1].strip() and _indent(lines[j - 1]) <= dash), len(lines) + 1)
-        if any(re.search(r"\buses\s*:\s*['\"]?actions/github-script@", lines[k - 1]) for k in range(start, end)):
+        if start not in steps:
+            end = next((j for j in range(start + 1, len(lines) + 1)
+                        if lines[j - 1].strip() and _indent(lines[j - 1]) <= dash), len(lines) + 1)
+            steps[start] = any(re.search(r"\buses\s*:\s*['\"]?actions/github-script@", lines[k - 1]) for k in range(start, end))
+        if steps[start]:
             out.update(block)
     return out
 
