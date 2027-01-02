@@ -442,6 +442,10 @@ def _calls_to(text: str, module: str, functions: tuple[str, ...], *usual: str):
 RUAMEL = re.compile(r"""^[ \t]*yaml\s*=\s*(\w+\.)*YAML\((?![^)\n]*["']unsafe["'])""", re.M)
 
 
+# A setting given its value: DEBUG = True in a module or a class, app.config["DEBUG"] = True, or "DEBUG": True in a dict.
+SET = r"(?:[\"']\])?[\"']?\s*[=:]\s*"
+
+
 @rule("ACR-APP-005", "TLS certificate verification disabled", Severity.MEDIUM, "app-security", PY + JS + GO,
       fix="Keep verification on. If a private CA is needed, point the client at that CA bundle (RootCAs in Go) instead.")
 def tls_off(path, text, lines):
@@ -450,9 +454,10 @@ def tls_off(path, text, lines):
         return
     # requests' and httpx's verify, the Kubernetes client's verify_ssl, Elasticsearch's verify_certs; the ssl module's own
     # verify_mode, and urllib3's cert_reqs, which takes its name as a string too
-    pat = re.compile(r"(?P<name>\w*verify(?:_ssl|_tls|_certs?)?)\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0|ssl\._create_unverified_context"
+    pat = re.compile(r"(?P<name>\w*verify(?:_ssl|_tls|_certs?)?)\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED" + SET + r"['\"]?0|ssl\._create_unverified_context"
                      r"|(?:\b(?:verify_mode\s*|cert_reqs)|\.cert_reqs\s*)=\s*['\"]?(?:ssl\.)?CERT_NONE\b"
-                     r"|InsecureSkipVerify:\s*true\b|\.InsecureSkipVerify\s*=\s*true\b|grpc\.WithInsecure\(\)")
+                     r"|InsecureSkipVerify:\s*true\b|\.InsecureSkipVerify\s*=\s*true\b|grpc\.WithInsecure\(\)"
+                     r"|\bTCPConnector\([^()\n]{0,200}\bssl\s*=\s*False\b")                         # aiohttp's; a database's ssl=False is no TLS at all
     # skip_verify=False leaves verification on, and jwt.decode's verify is about the token (ACR-APP-008).
     jwt = [(m.start(), m.start() + len(_bracketed(text, m.start(), "("))) for m in re.finditer(r"\bjwt\.decode\(", text)]
     on = {_line(text, m.start()) for m in pat.finditer(text)
@@ -461,10 +466,6 @@ def tls_off(path, text, lines):
 
 
 NEGATED = re.compile(r"(?i)skip|disable|insecure|bypass|without|(?:^|_)(?:no|not|dont)_")
-
-
-# A setting given its value: DEBUG = True in a module or a class, app.config["DEBUG"] = True, or "DEBUG": True in a dict.
-SET = r"(?:[\"']\])?[\"']?\s*[=:]\s*"
 
 
 @rule("ACR-APP-006", "Debug mode enabled in application code", Severity.MEDIUM, "app-security", PY,

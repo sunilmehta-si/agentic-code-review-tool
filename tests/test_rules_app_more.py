@@ -490,6 +490,18 @@ class TlsVerification(unittest.TestCase):
         for src in ("configuration.verify_ssl = True\n", "no_verify_ssl = False\n", "verify_signature = False\n"):
             self.assertEqual(self.found(src), [], src)
 
+    def test_aiohttps_connector(self):
+        for src in ("conn = aiohttp.TCPConnector(ssl=False)\n", "s = ClientSession(connector=TCPConnector(limit=10, ssl = False))\n"):
+            self.assertEqual(self.found(src), [1], src)
+        for src in ("conn = aiohttp.TCPConnector(ssl=ctx)\n", "pool = asyncpg.create_pool(dsn, ssl=False)\n", "a = TCPConnector(limit=5); connect(ssl=False)\n"):
+            self.assertEqual(self.found(src), [], src)
+
+    def test_nodes_switch_however_it_is_set(self):
+        for line, off in (("process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';", True), ('process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0";', True),
+                          ("spawn(cmd, { env: { NODE_TLS_REJECT_UNAUTHORIZED: '0' } });", True), ('process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "1";', False),
+                          ("if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') warn();", False)):
+            self.assertEqual("ACR-APP-005" in ids("client.ts", line + "\n", {"app", "lang:typescript"}), off, line)
+
     def test_the_standard_librarys_way_to_check_no_certificate(self):
         for src in ("ctx.verify_mode = ssl.CERT_NONE\n", 'urllib3.PoolManager(cert_reqs="CERT_NONE")\n', "ssl.wrap_socket(s, cert_reqs=ssl.CERT_NONE)\n",
                     "ctx.verify_mode = CERT_NONE\n"):
