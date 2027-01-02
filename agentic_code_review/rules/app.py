@@ -290,7 +290,7 @@ def shell_injection(path, text, lines):
             f.end_line = last if last > line else None
         yield f
     built = {}                                          # line of the call -> where its command has a value put into it
-    for m in js.finditer(text) if not path.endswith((".py", ".pyi", ".go")) else ():
+    for m in [*js.finditer(text), *_promised_exec(text)] if not path.endswith((".py", ".pyi", ".go")) else ():
         joined = re.compile(r"[^)\n]*\+").match(text, m.end())
         end = _template_value(text, m.end()) if text.startswith("`", m.end()) else joined and joined.end()
         if end:
@@ -302,6 +302,12 @@ def shell_injection(path, text, lines):
             yield f
     calls = {_line(text, m.start()): m.start() for m in go.finditer(text)}
     yield from _report_spans(info, path, text, lines, calls.values(), "")
+
+
+def _promised_exec(text: str) -> list[re.Match[str]]:
+    """Calls of exec by the name that a file gives its promise form: const execAsync = promisify(exec)."""
+    names = set(re.findall(r"(?<![\w$.])([\w$]+)\s*=\s*(?:\w+\.)?promisify\(\s*(?:\w+\.)?exec\s*\)", text))
+    return [m for m in re.finditer(r"(?<![\w$.])([\w$]+)\(\s*", text) if m.group(1) in names] if names else []
 
 
 RUNNERS = ("run", "call", "Popen", "check_output", "check_call")

@@ -116,6 +116,15 @@ class JavaScriptExecOverLines(unittest.TestCase):
         self.assertEqual(self.found("exec(`\n  cd ${dir}\n  make\n`);\n"), [(1, 2)])
         self.assertEqual(self.found("exec(`ls ${dir}`);\n"), [(1, None)])
 
+    def test_the_promise_form_of_exec(self):
+        for made in ("const execAsync = promisify(exec);\n", "const execAsync = util.promisify(child_process.exec);\n", "export const execAsync =\n  promisify(exec);\n"):
+            at = made.count("\n") + 1
+            self.assertEqual(self.found(made + "await execAsync(`git log ${ref}`);\n"), [(at, None)], made)
+            self.assertEqual(self.found(made + "const { stdout } = await execAsync(\n  'git log ' + ref);\n"), [(at, at + 1)], made)
+            self.assertEqual(self.found(made + "await execAsync('git log');\nawait repo.execAsync(`git log ${ref}`);\n"), [], made)
+        for made in ("const execAsync = promisify(execFile);\n", "const execAsync = promisify(pipeline);\n", ""):
+            self.assertEqual(self.found(made + "await execAsync(`git log ${ref}`);\n"), [], made)
+
     def test_a_command_with_no_value_in_it(self):
         for src in ("execSync(\n  `git status`,\n  { cwd: `${root}/x` },\n);\n", "execSync(\n  'make',\n  { env: a + b },\n);\n",
                     "// execSync(\n//  `ls ${dir}`)\n", "pattern.exec(\n  `${a}`)\n"):
