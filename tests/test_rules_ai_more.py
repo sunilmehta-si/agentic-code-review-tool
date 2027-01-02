@@ -381,6 +381,13 @@ class SystemPromptBuiltFromValues(unittest.TestCase):
             self.assertEqual(self.found(src), [], src)
         self.assertEqual(self.found("const o = { system: `You are a bot.`, prompt: 'Hi ' + name };\n", "bot.ts"), [])
 
+    def test_langchains_pair_of_a_role_and_a_text(self):
+        for src, lines in (('p = ChatPromptTemplate.from_messages([("system", f"You help {user}"), ("human", "{input}")])\n', (1, None)),
+                           ('messages = [\n    (\n        "system",\n        "You help " + user,\n    ),\n]\n', (2, 4))):
+            self.assertEqual(self.found(src), [lines], src)
+        for src in ('ChatPromptTemplate.from_messages([("system", "You help {team}."), ("human", f"{question}")])\n', 'log("system", PROMPT, f"{a}")\n', 'x = ("human", f"{question}")\n'):
+            self.assertEqual(self.found(src), [], src)
+
     def test_the_other_names_of_a_system_prompt(self):
         for src in ('messages = [{"role": "developer", "content": f"You help {user}"}]\n', 'cfg = GenerateContentConfig(system_instruction=f"You help {user}")\n'):
             self.assertEqual(self.found(src), [(1, None)], src)

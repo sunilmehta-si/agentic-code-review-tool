@@ -43,6 +43,7 @@ def prompt_injection(path, text, lines):
 
 # OpenAI's reasoning models call the system message "developer", and Gemini calls the prompt system_instruction.
 SYSTEM_PROMPT_AT = re.compile(r"""(?:["']?\brole["']?\s*:\s*["'](?:system|developer)["']\s*,\s*["']?content["']?\s*:"""
+                              r"""|\(\s*["']system["']\s*,"""                     # LangChain's messages: ("system", "You are ...")
                               r"""|\bsystem(?:_prompt|_message|_instruction)?\s*=(?!=)"""
                               r"""|\bSystemMessage\(\s*(?:content\s*=)?"""
                               r"""|(?P<js>\bsystem\s*:|\bsystem(?:Prompt|Message|Instruction)\s*(?::|=(?!=))))\s*\(?\s*""")
