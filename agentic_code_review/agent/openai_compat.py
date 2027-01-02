@@ -78,6 +78,9 @@ class OpenAICompatReviewer:
             self.usage["input_tokens"] += int(usage.get("prompt_tokens", 0) or 0)
             self.usage["output_tokens"] += int(usage.get("completion_tokens", 0) or 0)
             choice = (data.get("choices") or [{}])[0]
+            if error := data.get("error") or choice.get("error"):        # with status 200, as a proxy such as OpenRouter sends it
+                said = error.get("message") if isinstance(error, dict) else None
+                raise AgentError(f"The model endpoint answered with an error: {str(said or error)[:200]}")
             msg = choice.get("message") or {}
             calls = msg.get("tool_calls") or []
             if calls:

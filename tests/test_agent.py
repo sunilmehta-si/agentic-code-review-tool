@@ -186,6 +186,16 @@ class OpenAICompatTests(unittest.TestCase):
         with self.assertRaisesRegex(AgentError, "both wrong"):
             OpenAICompatReviewer(model="m", transport=refused).review("m", tools)
 
+    def test_an_error_sent_in_place_of_an_answer_is_the_reason_given(self):
+        """A proxy that has already answered 200 when the model behind it fails puts the error into the body."""
+        tools = RepoTools(git_repo({"a.py": "x\n"}), {})
+        for answer in ({"error": {"message": "Provider returned error", "code": 502}}, {"choices": [], "error": "Provider returned error"},
+                       {"choices": [{"finish_reason": "error", "message": {"content": ""}, "error": {"message": "Provider returned error"}}]}):
+            with self.assertRaisesRegex(AgentError, "^The model endpoint answered with an error: Provider returned error$"):
+                OpenAICompatReviewer(model="m", transport=lambda payload: answer).review("m", tools)
+        fine = {"error": None, "choices": [{"finish_reason": "stop", "message": {"content": '{"summary": "fine"}'}}]}
+        self.assertEqual(OpenAICompatReviewer(model="m", transport=lambda payload: fine).review("m", tools)["summary"], "fine")
+
     def test_a_dropped_connection_is_retried(self):
         import http.client
         import io
